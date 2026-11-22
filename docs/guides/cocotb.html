@@ -67,7 +67,7 @@ async def test_wait_states(dut):
         wl.note('the slave stretched it', signal=dut.PREADY, label='wait')</code></pre>
 <table>
   <tr><th>Call</th><th>Does</th></tr>
-  <tr><td><code>@wl.test(…)</code></td><td><code>cocotb.test(…)</code> around the test: its number on <code>TEST_CASE</code>, a bookmark at its start and end, a span in the colour of its result</td></tr>
+  <tr><td><code>@wl.test(…)</code></td><td><code>cocotb.test(…)</code> around the test: its number on <code>TEST_CASE</code>, a bookmark at its start and end, a span in the colour of its result; over <code>@cocotb.parametrize(…)</code> each parameter set is a test, its parameters in its name</td></tr>
   <tr><td><code>wl.phase(label, signals=None)</code></td><td><code>with</code>, not awaited: the time inside it is <code>label</code> on <code>TEST_STEP</code>; <code>signals</code>: a span on those rows instead In <code>ReadOnly</code>, where nothing can be written, its time stays exact: begun there it is a span on the <code>TEST_STEP</code> row.</td></tr>
   <tr><td><code>wl.step(label, signals=None)</code></td><td>the same phase in one line, until the next <code>step</code> or the end of the test: nothing to re-indent</td></tr>
   <tr><td><code>wl.note(text, signal, label, color)</code></td><td>a bookmark now; <code>signal</code> a handle, a row's name or a pattern (<code>"*fifo_full"</code>: the first row it matches)</td></tr>
@@ -85,7 +85,8 @@ async def test_wait_states(dut):
   (<code>WAVELENS_MARKS</code>, default <code>wavelens.marks.json</code>):</p>
 <pre><code>python3 -I tools/mkhtml.py --config x.config.json --waves dump.vcd --marks wavelens.marks.json --out x.html</code></pre>
 <p>A config needs only the view's signals: the example's is one view by hand; one that <code>mkconfig.py</code> made from the whole dump works too. The buttons
-  <span class="ui">→ TC1</span> … in the bar's <b>go to</b> are the changes of <code>TEST_CASE</code> in the dump, so a marks file of another run shows at once.</p>
+  <span class="ui">→ TC1</span> … in the bar's <b>go to</b> are the changes of <code>TEST_CASE</code> in the dump, so a marks file of another run shows at once, and the build says it
+  (lint <code>marks-other-run</code>). Several test modules, each with its <code>wl = Marks()</code>, write one file: the numbers go on.</p>
 
 <h2 id="apart">Each test apart</h2>
 <p><code>--marks-views</code> (the config's <code>"marksViews"</code>) says how the tests are laid out:</p>
@@ -177,7 +178,7 @@ except ImportError:
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

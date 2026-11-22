@@ -3,15 +3,15 @@ window.DEMO_WAVES = {
 "cycle": {
   "signal": [
    {"name": "clk", "wave": "p.......|............", "abs": "demo_tb.clk"},
-   {"name": "rst_n", "wave": "1.......|............", "abs": "demo_tb.rst_n"},
-   {"name": "start", "wave": "10......|............", "abs": "demo_tb.start"},
-   {"name": "data", "wave": "=.......|............", "data": ["0xA5"], "width": 8, "abs": "demo_tb.data"},
+   {"name": "rst_n", "wave": "1.......|............", "pre": [[0, "1"]], "abs": "demo_tb.rst_n"},
+   {"name": "start", "wave": "10......|............", "pre": [[0, "0"]], "abs": "demo_tb.start"},
+   {"name": "data", "wave": "=.......|............", "data": ["0xA5"], "width": 8, "pre": [[0, "h00"]], "abs": "demo_tb.data"},
    ["tx",
-     {"name": "state", "wave": "4.......|5...........", "data": ["START", "DATA"], "width": 2, "enum": {"0": "IDLE", "1": "START", "2": "DATA", "3": "PARITY"}, "abs": "demo_tb.state"},
-     {"name": "bit_cnt", "wave": "=.......|.=.......=..", "data": ["0", "1", "2"], "width": 4, "abs": "demo_tb.bit_cnt"},
-     {"name": "txd", "wave": "01...0..|......1.....", "abs": "demo_tb.txd"}
+     {"name": "state", "wave": "4.......|5...........", "data": ["START", "DATA"], "width": 2, "raw": ["1", "2"], "pre": [[0, "h0"], [9, "h2"]], "enum": {"0": "IDLE", "1": "START", "2": "DATA", "3": "PARITY"}, "abs": "demo_tb.state"},
+     {"name": "bit_cnt", "wave": "=.......|.=.......=..", "data": ["0", "1", "2"], "width": 4, "pre": [[0, "h0"]], "abs": "demo_tb.bit_cnt"},
+     {"name": "txd", "wave": "01...0..|......1.....", "pre": [[0, "0"]], "abs": "demo_tb.txd"}
    ],
-   {"name": "done", "wave": "0.......|............", "abs": "demo_tb.done"}
+   {"name": "done", "wave": "0.......|............", "pre": [[0, "0"]], "abs": "demo_tb.done"}
   ],
   "head": {"text": "mc_tx · first byte 0xA5 · clock-sampled", "tick": 0},
   "time": {"t0": 25000, "t1": 375000, "cycle": 10000, "unit": "ps", "skip": [[8, 15]]},

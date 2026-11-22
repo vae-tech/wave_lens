@@ -572,6 +572,20 @@ class RowNames(unittest.TestCase):
             self.assertEqual((ctrl[1]['abs'], ctrl[2]['same']), ('tb.o_done', 'tb.o_done'), 'the copy finds its net by "abs"')
             self.assertNotIn('path', ctrl[1])
 
+    def test_a_signal_named_twice_is_one_row(self):
+        # clk and tb.clk: one row with its changes (review 2026-11-21 B-03: two rows, both "same" of themselves, no tv)
+        with H.tmp() as d:
+            vcd, cfg = os.path.join(d, 'x.vcd'), os.path.join(d, 'x.json')
+            with open(vcd, 'w', encoding='utf-8') as f:
+                f.write(self.VCD + ''.join(f'#{t}\n{t // 10 % 2}c\n{t // 20 % 2}d\n' for t in range(10, 80, 10)))
+            with open(cfg, 'w', encoding='utf-8') as f:
+                json.dump({'waves': vcd, 'scope': 'tb', 'exact': True, 'signals': ['clk', 'o_done', 'tb.clk']}, f)
+            rc, out, err = H.run_tool('vcd2wavedrom', '--config', cfg)
+            self.assertEqual(rc, 0, err)
+            rows = json.loads(out)['signal']
+            self.assertEqual([(x['name'], 'tv' in x, 'same' in x) for x in rows], [('clk', True, False), ('o_done', True, False)])
+            self.assertIn('tb.clk is a signal named before: one row', err)
+
     def test_a_config_name_or_a_dump_path_finds_a_row_in_a_group(self):
         with H.tmp() as d:
             for sig in ('o_done', 'tb.o_done'):

@@ -111,11 +111,25 @@ fn takes(cmd: &str, opt: &str) -> bool {
 fn opts(args: &[String]) -> Result<Opt, String> {
     let mut o = Opt { cmd: String::new(), pos: vec![], dir: None, name: None, tags: None, comment: None, json: false, all: false, runs: vec![],
                       diff: vec![], limit: 20, cases: None, case: None, against: None, page: false, cut_bytes: None, quiet: false };
-    // --opt=value as --opt value
-    let args: Vec<String> = args.iter().flat_map(|a| match a.split_once('=') {
-        Some((k, v)) if k.starts_with("--") && !k.contains(' ') => vec![k.to_string(), v.to_string()],
-        _ => vec![a.clone()],
-    }).collect();
+    // --opt=value as --opt value; not a value given to an option (`--comment "--seed=7"`: B-28 of review 2026-11-22)
+    let flags = ["--json", "--all", "--page", "--quiet", "-h", "--help"];
+    let mut split: Vec<String> = Vec::new();
+    let mut value_next = false;
+    for a in args {
+        if value_next {
+            split.push(a.clone());
+            value_next = false;
+            continue;
+        }
+        match a.split_once('=') {
+            Some((k, v)) if k.starts_with("--") && !k.contains(' ') => split.extend([k.to_string(), v.to_string()]),
+            _ => {
+                value_next = a.starts_with("--") && !flags.contains(&a.as_str());
+                split.push(a.clone());
+            }
+        }
+    }
+    let args = split;
     let mut i = 0;
     if let Some(c) = args.first().filter(|c| matches!(c.as_str(), "list" | "keep" | "set" | "rm" | "path" | "diff")) {
         o.cmd = c.clone();
@@ -464,7 +478,7 @@ fn line(r: &Value) -> String {
         }
         _ => String::new(),
     };
-    let mut s = format!("#{:<3} {kept}{of}  {}{}  {} ({}, {} … {})", r["id"].as_u64().unwrap_or(0),
+    let mut s = format!("#{:<3} {kept} UTC{of}  {}{}  {} ({}, {} … {})", r["id"].as_u64().unwrap_or(0),
                         r["name"].as_str().unwrap_or(""), if tags.is_empty() { String::new() } else { format!("  [{tags}]") },
                         r["dump"].as_str().unwrap_or(""), bytes_text(r["bytes"].as_u64().unwrap_or(0)),
                         crate::ns(r["start"].as_u64().unwrap_or(0)), crate::ns(r["end"].as_u64().unwrap_or(0)));
@@ -638,7 +652,8 @@ fn case_names(cases: &Value) -> String {
 /// The FST of a run: its header's times (ps) and the number of its signals.
 fn fst_facts(p: &Path) -> Result<(u64, u64, u64), String> {
     let f = std::io::BufReader::new(std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?);
-    let r = fst_reader::FstReader::open_and_read_time_table(f).map_err(|e| format!("{}: {e:?}", p.display()))?;
+    let r = fst_reader::FstReader::open_and_read_time_table(f)
+        .map_err(|e| format!("{}: not a whole FST ({e}): is it still being written?", p.display()))?;
     let h = r.get_header();
     let ps = 10f64.powi(i32::from(h.timescale_exponent) + 12);
     let last = r.get_time_table().and_then(|t| t.last().copied()).unwrap_or(0).max(h.end_time);
@@ -740,7 +755,11 @@ fn keep(o: &Opt) -> Result<u8, String> {
         (job.out, job.limit, job.quiet) = (Some(target.clone()), RUN_BLOCK, true);
         crate::fst::write_fst(job).map_err(|e| format!("{e} (not kept)"))?;
     }
-    let (start, end, signals) = fst_facts(&target)?;
+    // a dump that does not read (an FST still being written): its copy goes, as it came
+    let (start, end, signals) = fst_facts(&target).map_err(|e| {
+        let _ = std::fs::remove_file(&target);
+        format!("{} (not kept)", e.replace(&target.display().to_string(), dump))
+    })?;
     let source = std::fs::canonicalize(dump).map_or_else(|_| dump.clone(), |p| p.to_string_lossy().into_owned());
     let slice = slice.map(|(f, t)| {
         let d = parent.as_ref().and_then(|p| p["slice"]["from"].as_u64()).unwrap_or(0);

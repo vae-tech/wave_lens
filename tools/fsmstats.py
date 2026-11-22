@@ -101,11 +101,14 @@ def of_dump(w, signal, enum=None, frm=None, to=None, scope=''):
     width = w.width(p, sl)
     table = enum if enum is not None else (None if sl else w.decl.vars[p].enum)
     if not table:
-        raise WaveError(f'no state table for {p}: give --types (svtypes.py) or --enum {p}=0:IDLE,1:RUN')
+        raise WaveError(f'no state table for {p}: give the types file (--types / "types", svtypes.py makes it) or its states (--enum {p}=0:IDLE,1:RUN / "enum": {{"0": "IDLE", "1": "RUN"}})')
     w.load([p])
     whole = lambda t: int(t) if float(t).is_integer() else t
     t0 = whole(w.t_start if frm is None else frm)
     t1 = whole(w.t_end if to is None else to)
+    if t0 >= w.t_end or t1 <= w.t_start:   # (an entry of the last value was made up: review 2026-11-22 B-55)
+        import wavemcp
+        raise WaveError(f'the window {wavemcp.ns(t0):g} … {wavemcp.ns(t1):g} ns is outside the dump ({wavemcp.ns(w.t_start):g} … {wavemcp.ns(w.t_end):g} ns)')
     return p, stats(w.stream(p, sl), width, table, t0, t1)
 
 

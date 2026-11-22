@@ -124,7 +124,13 @@ const toolAts = v => {
   return o;
 };
 const compactOf = c => (c === true || c === 'on' || c === 'true' ? true : c === false || c === 'off' || c === 'false' ? false : 'auto');
-const prefixes = v => (Array.isArray(v) ? v : String(v ?? '').split(',')).map(s => String(s).trim()).filter(Boolean);
+// a list of names: an array, or a text of them with commas between (not inside ( ) [ ] { }: a row ƒ {PSEL, PENABLE} is one
+// name, review 2026-11-21 B-23)
+const splitTop = t => { const out = []; let d = 0, cur = '';
+  for (const ch of t) { if ('([{'.includes(ch)) d++; else if (')]}'.includes(ch)) d = Math.max(0, d - 1);
+    if (ch === ',' && !d) { out.push(cur); cur = ''; } else cur += ch; }
+  out.push(cur); return out; };
+const prefixes = v => (Array.isArray(v) ? v : splitTop(String(v ?? ''))).map(s => String(s).trim()).filter(Boolean);
 const jsonOr = t => { try { return JSON.parse(t); } catch (e) { return null; } };
 // your keys (the setting "keys": {"gx": "gm", "m": null, "ctrl+k": "ctrl+g"}): a key or a sequence typed -> the key it stands for (one of
 // the viewer's: a key, a sequence of g z y [ ], ctrl+g ctrl+f; null: none) -> {map: {typed: target | null}, bad: [why]}. A sequence of your
@@ -402,7 +408,9 @@ function fmtTime(ps, ref, unitRef) { // ref = resolution (axis step, span/1000 �
 // bookmarks read the same at any zoom (1234567 ps -> "1.234567 µs")
 function fmtExact(ps, unitRef) {
   const uref = Math.abs(unitRef || ps) || 1, [f, u] = UNITS.find(([f]) => uref >= f) || UNITS[UNITS.length - 1];
-  let s = (ps / f).toFixed(Math.max(0, Math.round(Math.log10(f))));
+  // a dump finer than 1 ps: three digits more, down to the fs (two edges 400 fs apart read alike: review 2026-11-22 B-05)
+  const sub = Math.abs(ps - Math.round(ps)) > 1e-4 ? Math.max(0, 3 + Math.min(0, Math.round(Math.log10(f)))) : 0;
+  let s = (ps / f).toFixed(Math.max(0, Math.round(Math.log10(f))) + sub);
   if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
   return s + ' ' + u;
 }
@@ -427,9 +435,12 @@ function parseT(v) { // "1.5us" -> 1.5e6 (ps); plain numbers are model units
   if (v == null || v === '') return undefined;
   const m = /^\s*(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(fs|ps|ns|us|µs|ms|s)?\s*$/i.exec(String(v));
   if (!m) return undefined;
-  const t = parseFloat(m[1]) * (m[2] ? UNIT_PS[m[2].toLowerCase()] : 1);
+  const t = m[2] ? fsRound(parseFloat(m[1]) * UNIT_PS[m[2].toLowerCase()]) : parseFloat(m[1]);   // (no unit: as it is, a state's number comes back the same)
   return isFinite(t) ? t : undefined;
 }
+// a time in ps from a decimal text times a unit, its float noise gone (15 significant digits): 1.005 × 1e6 is
+// 1004999.9999999999, a hair before the edge at 1005 ns it names (review 2026-11-22 B-11)
+function fsRound(t) { return isFinite(t) && t !== 0 ? Number(t.toPrecision(15)) : t; }
 function niceStep(target, cycles) { // smallest 1-2-5 step >= target
   const e = 10 ** Math.floor(Math.log10(Math.max(target, 1e-9)));
   const s = [1, 2, 5, 10].find(m => m * e >= target - 1e-12) * e;
@@ -767,6 +778,9 @@ function parse(src) {
         const r = it.tv ? parseTV(it, sig) : parseWave(it, C);
         if (!it.tv && num(it.width) > 1) sig.width = num(it.width);   // a clock-sampled bus: its width (signed search, analog, fields)
         sig.tr = r.tr; sig.gaps = r.gaps;
+        // a clock-sampled row's values just before its edges where they are not the cell before ("pre" [[cell, value]]: the
+        // assertions sample them; vcd2wavedrom.py, review 2026-11-22 B-33): by the edge's time
+        if (!it.tv && Array.isArray(it.pre)) sig.pre = new Map(it.pre.filter(p => Array.isArray(p) && p.length === 2).map(([k, v]) => [C(num(k)), String(v)]));
         if (r.end != null) { cyc = Math.max(cyc, r.end); sig.end = C(r.end); }
         if (sig.tr.length) { if (it.tv) tmin = Math.min(tmin, sig.tr[0].t); tmax = Math.max(tmax, sig.tr[sig.tr.length - 1].t); }
         if (it.node && !it.tv) {
@@ -897,8 +911,10 @@ function denseAt(p, a, b) {
 }
 // a row's changes over [a, b] are all held: read, and in a part row inside its window and in no dense span
 const exactIn = (r, a, b) => { if (!r || r.lazy) return false; const p = partOf(r); return !p || (p.a <= a && b <= p.b && !denseAt(p, a, b)); };
+// the group of a struct's whole value put together of its signals (an expression reads it as a row), any other row itself
+const wholeOf = (M, r) => (r.struct ? Object.values(M.groups).find(g => g.sig === r) || r : r);
 // the rows a row on the screen needs read (lazy): itself, the vector of a field, every signal of a struct
-const lazyOf = (M, r0, r = r0.dupOf || r0) => (r.type === 'sig' ? (r.lazy ? [r] : r.field && r.of && r.of.lazy ? [r.of] : []) :
+const lazyOf = (M, r0, r = wholeOf(M, r0.dupOf || r0)) => (r.type === 'sig' ? (r.lazy ? [r] : r.field && r.of && r.of.lazy ? [r.of] : []) :
   r.type === 'group' && r.sig && r.sig.struct ? M.rows.slice(M.rows.indexOf(r) + 1, r.last + 1).filter(q => q.lazy) :
     r.type === 'group' && r.sig && r.sig.lazy ? [r.sig] : []);
 // template.html's dump format ({ t0, t1, signals: [{ name, w, t: [[ps, value]] }] }) -> WaveJSON with the time extension
@@ -1013,7 +1029,7 @@ const cycTime = (ups, iz, n) => (Number.isInteger(n) && iz + n >= 0 && iz + n < 
 // long at least; its ends on the rising edges ups (sorted, if any): the cycle of p and keep more kept, keep before the cycle
 // of q -> the parts kept, [[from, to], …] ([[a, b]]: no gap)
 function idleCuts(ts, a, b, idle, keep, ups = [], min = 0, busy = null) {
-  const out = [];
+  const out = [], [kb, ka] = Array.isArray(keep) ? keep : [keep, keep];
   let st, en;   // the starts and ends of what goes on: the changes, and the busy stretches (gapBusy) as a whole
   if (busy && busy.length) {
     const S = mergeSpans([...ts.map(t => [t, t]), ...busy]).filter(([p, q]) => q > a && p < b);
@@ -1023,23 +1039,33 @@ function idleCuts(ts, a, b, idle, keep, ups = [], min = 0, busy = null) {
   for (let i = 1; i < st.length; i++) {
     const p = en[i - 1], q = st[i];
     if (!(q - p >= idle)) continue;
-    let hs = p + keep, he = q - keep;
+    let hs = p + ka, he = q - kb;   // after the change, before the next
     if (ups.length) { const j = lastBefore(ups.length, k => ups[k], hs) + 1, k = lastBefore(ups.length, k => ups[k], he);
       hs = j < ups.length ? ups[j] : Infinity; he = k >= 0 ? ups[k] : -Infinity; }
-    if (he - hs > 0 && he - hs >= min && hs > from) { out.push([from, hs]); from = he; }
+    // a gap that starts where the last one ended (keep 0, no clock to round to): one with it, no part of no length but
+    // the leading [a, a] (as keepCuts); it was left uncut, and the idle before the first change kept (review 2026-11-21 B-09)
+    if (he - hs > 0 && he - hs >= min && hs >= from) { if (hs > from || !out.length) out.push([from, hs]); from = he; }
   }
   out.push([from, b]);
-  return out;
+  return out.every(([p, q]) => q <= p) ? [[a, b]] : out;   // nothing left to show: no gap
 }
 // a gap's length: clock cycles (a number, "16") or a time ("2us"; model units when the waves have no time)
 const gapLen = (v, cyc) => (/^\s*[\d.]+(e[-+]?\d+)?\s*$/i.test(String(v ?? '')) ? +v * cyc : parseT(v));
+// keep before : after a change or a stretch ("2:4", each cycles or a time; one value: the same on both sides) -> [before, after],
+// NaN where one does not read
+const keepPair = (v, cyc) => { if (Array.isArray(v)) return v.length === 2 ? v.map(x => gapLen(x, cyc)) : [NaN, NaN];   // [2, 4] as "2:4"
+  const m = /^([^:]*):([^:]*)$/.exec(String(v ?? ''));
+  return m ? [gapLen(m[1], cyc), gapLen(m[2], cyc)] : [gapLen(v, cyc), gapLen(v, cyc)]; };
+const keepOk = v => keepPair(v, 1).every(n => isFinite(n) && n >= 0);
 // the signals the gaps follow (setting gapSignals: full paths, names or * patterns; none: []), one row per path (the first);
 // the clock they count cycles of (gapClock): gapRefs(rows, gapClock)[0]
-function gapRefs(rows, list) {
-  const ps = prefixes(list), rx = ps.filter(p => p.includes('*')).map(glob), at = new Set(ps.filter(p => !p.includes('*'))), seen = new Set();
+function gapRefs(rows, list, loaded = true) {
+  // a row ƒ is its expression's text: a * there is a product, no pattern (B-21)
+  const pat = p => p.includes('*') && !p.startsWith('ƒ ');
+  const ps = prefixes(list), rx = ps.filter(pat).map(glob), at = new Set(ps.filter(p => !pat(p))), seen = new Set();
   const abs = r => (r.src && r.src.abs) || r.full;
   const hit = r => at.has(r.full) || at.has(r.name) || at.has(abs(r)) || rx.some(x => x.test(r.full) || x.test(abs(r)));
-  return ps.length ? rows.filter(r => r.type === 'sig' && r.tr && hit(r) &&
+  return ps.length ? rows.filter(r => r.type === 'sig' && (r.tr || !loaded) && hit(r) &&
     !seen.has(r.full) && seen.add(r.full)) : [];
 }
 // a signal in a gap [p, q): its rising edges (kind "rise"), falling ("fall"), both ("edges"), or changes ("any"; a bus: its
@@ -1084,10 +1110,11 @@ function partPeriod(clk) {
 // cycle; ups: its edges, min: the shortest gap (two cycles), when it has any there
 function gapLens(S, clk, a, b, cycle) {
   const per = partPeriod(clk);   // a large dump's busy clock: its period from its summary, no edges to put the ends of a gap on
-  if (per) return { idle: gapLen(S.gapIdle, per), keep: Math.max(0, gapLen(S.gapKeep, per) || 0), ups: [], min: 2 * per };
+  const keep = c => keepPair(S.gapKeep, c).map(k => Math.max(0, k || 0));   // [before, after]
+  if (per) return { idle: gapLen(S.gapIdle, per), keep: keep(per), ups: [], min: 2 * per };
   const ups = clk ? riseTimes(clk) : [], u = ups.filter(t => t >= a && t <= b), d = u.slice(1).map((t, i) => t - u[i]).sort((x, y) => x - y);
   const cyc = d.length ? d[d.length >> 1] : cycle, ok = d.length > 0;
-  return { idle: gapLen(S.gapIdle, cyc), keep: Math.max(0, gapLen(S.gapKeep, cyc) || 0), ups: ok ? ups : [], min: ok ? 2 * cyc : 0 };
+  return { idle: gapLen(S.gapIdle, cyc), keep: keep(cyc), ups: ok ? ups : [], min: ok ? 2 * cyc : 0 };
 }
 // gaps around stretches of time (the matches of expressions; sorted, apart): between two of them for idle or longer, the
 // stretch from keep after the one to keep before the next is left out, and before the first and after the last up to the
@@ -1095,11 +1122,12 @@ function gapLens(S, clk, a, b, cycle) {
 // any), the first at or after and the last at or before -> the parts kept, [[from, to], …]
 function keepCuts(spans, a, b, idle, keep, ups = [], min = 0) {
   const out = [], S = spans.filter(([p, q]) => q >= a && p <= b), n = ups.length, edge = (t, strict) => lastBefore(n, k => ups[k], t, strict);
+  const [kb, ka] = Array.isArray(keep) ? keep : [keep, keep];   // before a stretch, after it (gapKeep "2:4")
   let from = a;
   for (let i = 0; i <= S.length; i++) {
     const first = !i, last = i === S.length, p = first ? a : S[i - 1][1], q = last ? b : S[i][0];
     if (!(q - p >= idle)) continue;
-    let hs = first ? a : p + keep, he = last ? b : q - keep;
+    let hs = first ? a : p + ka, he = last ? b : q - kb;
     if (n && !first) { const j = edge(hs, true) + 1; hs = j < n ? ups[j] : Infinity; }
     if (n && !last) { const k = edge(he); he = k >= 0 ? ups[k] : -Infinity; }
     if (he - hs > 0 && he - hs >= min && hs >= from) { out.push([from, hs]); from = he; }

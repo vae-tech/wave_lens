@@ -146,7 +146,7 @@ def gap_len_ok(v, zero):
     0 too) (model.js gapLen)."""
     if isinstance(v, bool) or not isinstance(v, (int, float, str)):
         return False
-    if re.fullmatch(r'\s*[\d.]+(e[-+]?\d+)?\s*', str(v), re.I):
+    if re.fullmatch(r'\s*[\d.]+(e[-+]?\d+)?\s*', str(v), re.I | re.ASCII):   # ASCII digits, as the page reads them (review B-15)
         try:
             n = float(v)
         except ValueError:
@@ -253,9 +253,25 @@ def tool_ats(v):
     return out
 
 
+def split_top(t):
+    """model.js splitTop: a text at its commas, not those inside ( ) [ ] { } (a row ƒ {PSEL, PENABLE} is one name)."""
+    out, d, cur = [], 0, ''
+    for ch in t:
+        if ch in '([{':
+            d += 1
+        elif ch in ')]}':
+            d = max(0, d - 1)
+        if ch == ',' and not d:
+            out.append(cur)
+            cur = ''
+        else:
+            cur += ch
+    return out + [cur]
+
+
 def prefixes(v):
-    """model.js prefixes: a list, or a text with commas -> [trimmed, non-empty]."""
-    items = v if isinstance(v, list) else str('' if v is None else v).split(',')
+    """model.js prefixes: a list, or a text with commas (at the top level: review 2026-11-21 B-23) -> [trimmed, non-empty]."""
+    items = v if isinstance(v, list) else split_top(str('' if v is None else v))
     return [str(s).strip() for s in items if str(s).strip()]
 
 
@@ -925,12 +941,20 @@ class Editor:
 
     # the commands, as edit.js has them
     def c_cursor(self, a):
-        self.st['cursor'] = self.in_waves(self.time(a.get('t')))
-        return {'t': self.st['cursor']}
+        t = self.time(a.get('t'))
+        self.st['cursor'] = self.in_waves(t)
+        return self.said_outside(t, self.st['cursor'])
 
     def c_cursor2(self, a):
-        self.st['cursor2'] = None if a.get('t') is None else self.in_waves(self.time(a['t']))
-        return {'t': self.st['cursor2']}
+        t = None if a.get('t') is None else self.time(a['t'])
+        self.st['cursor2'] = None if t is None else self.in_waves(t)
+        return self.said_outside(t, self.st['cursor2'])
+
+    @staticmethod
+    def said_outside(asked, got):
+        """{'t': got}, and outside: true when the time asked is past the waves' ends (it went to the end: a marker there is refused,
+        review 2026-11-22 B-63); the page's command the same."""
+        return {'t': got, **({'outside': True} if asked is not None and got is not None and abs(asked - got) > 1e-9 * max(1, abs(asked)) else {})}
 
     def c_view(self, a):
         if a.get('from') is not None or a.get('to') is not None:
@@ -979,7 +1003,7 @@ class Editor:
         n = a.get('n')
         if n is not None and not (n == 'all' and a.get('delete')):
             n = whole(n)
-            if n is None or n < 1:
+            if n is None or n < 1 or n > 1e6:
                 fail('n: a bookmark number (1, 2 …)')
         bms = self.bms()
         nums = ', '.join(str(b['n']) for b in bms) or 'none'
@@ -1190,10 +1214,17 @@ class Editor:
             xs = [] if xid == 'all' else xs[:xid - 1] + xs[xid:]
             self.st['exprs'] = [expr_json(x) for x in xs]
             self.follow_set(lambda p: p not in ['ƒ ' + y['text'] for y in gone])
+            for k in ('radix', 'analog'):   # its row's look goes with it (review 2026-11-21 B-29)
+                m = {n: v for n, v in (self.st.get(k) or {}).items() if n not in ['ƒ ' + y['text'] for y in gone]}
+                if m != (self.st.get(k) or {}):
+                    self.put_map(k, m)
             return {'id': xid, 'deleted': True}
         was = xs[xid - 1] if xid is not None else None
         if a.get('mark') is not None and a['mark'] not in EXPR_MARKS:
             fail(f'expr: mark is {", ".join(EXPR_MARKS)}, not {json.dumps(a["mark"])}')
+        for k in ('on', 'row', 'gap', 'follow'):   # "false" was true (B-24)
+            if a.get(k) is not None and not isinstance(a[k], bool):
+                fail(f'expr: {k} is true or false, not {json.dumps(a[k])}')
         text = expr_text(a['text']) if 'text' in a else was['text'] if was else ''
         if not text:
             fail('expr: text (an expression of the signals: PSEL && !PREADY)')
@@ -1202,9 +1233,9 @@ class Editor:
         if a.get('follow') and a.get('row') is False:
             fail('expr: follow draws its row: not with row false')
         scope = expr_text(a['scope']) if 'scope' in a else was['scope'] if was else ''
-        same = [i for i, y in enumerate(xs) if y is not was and y['text'] == text and y['scope'] == scope]
+        same = [i for i, y in enumerate(xs) if y is not was and y['text'] == text]   # any scope: its row ƒ is by the text (B-22)
         if same:
-            fail(f'expr: it is there already (id {same[0] + 1})')
+            fail(f'expr: it is there already (id {same[0] + 1}' + (f', scope {xs[same[0]]["scope"] or "the top"})' if xs[same[0]]['scope'] != scope else ')'))
         x = was or expr_norm({'expr': text, 'row': False})
         old = was['text'] if was else None
         x.update(text=text, scope=scope)
@@ -2040,9 +2071,11 @@ class Editor:
         for k in ('on', 'only', 'view'):
             if a.get(k) is not None and not isinstance(a[k], bool):
                 fail(f'gaps: {k}: true or false')
-        for k, lo in (('idle', 'more than 0'), ('keep', None)):
-            if k in a and not gap_len_ok(a[k], lo is None):
-                fail(f'gaps: {k}: clock cycles{f" ({lo})" if lo else ""} or a time ("100ns"), not {json.dumps(a[k], ensure_ascii=False)}')
+        if 'idle' in a and not gap_len_ok(a['idle'], False):
+            fail(f'gaps: idle: clock cycles (more than 0) or a time ("100ns"), not {json.dumps(a["idle"], ensure_ascii=False)}')
+        k = a.get('keep')   # one length, or before:after ("2:4": edit.js keepOk)
+        if 'keep' in a and not (isinstance(k, str) and k.count(':') == 1 and all(gap_len_ok(x, True) for x in k.split(':')) or gap_len_ok(k, True)):
+            fail(f'gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not {json.dumps(k, ensure_ascii=False)}')
         if a.get('count') is not None and a['count'] not in GAP_COUNTS:
             fail(f'gaps: count: one of {", ".join(GAP_COUNTS)}, not {json.dumps(a["count"], ensure_ascii=False)}')
         for k in ('signals', 'aux'):
@@ -2054,6 +2087,13 @@ class Editor:
 
     def c_gaps(self, a):
         self.gaps_ok(a)
+        if a.get('clock') is not None and self.m.doc:   # as the page's command (edit.js; review 2026-11-22 B-47): a 1-bit signal that is there
+            try:
+                r = self.m.pick(self.st, a['clock'], one=True)[0]
+            except WaveError:
+                fail(f'gaps: clock: no signal {json.dumps(a["clock"], ensure_ascii=False)}')
+            if r.get('width', 1) != 1:
+                fail(f'gaps: clock: {r["full"]} is not a 1-bit signal')
         c, xs = self.config(), self.exprs()
         by = any(x['gap'] for x in xs)
         if by and (a.get('reset') or a.get('on') is False or a.get('view') is False):   # look.js setGaps: the gaps off end the expressions'
@@ -2458,7 +2498,7 @@ def edit_page(path, ops, view=None):
     res = ed.run(ops)
     rev = None
     if json.dumps(tidy(ed.st), sort_keys=True) != before:
-        rev = p.put(key, ed.st)
+        rev = p.put(key, ed.st, json.loads(before))
         p.save()
     return res, key, rev
 
@@ -2583,7 +2623,34 @@ STATE_OPS = [k for k in COMMANDS if k not in LIVE_ONLY and k not in CONFIG_OPS a
 FROM_PAGE = ['groups', 'paint', 'radix', 'analog', 'hidden', 'order', 'dups', 'bits', 'markers', 'deltas', 'spans', 'bookmarks', 'arrows', 'exprs']
 
 
-def config_ops(view, ops):
+def config_model(cfg):
+    """The rows a config's commands name: its catalog ("signals": {path: {"width", "alias", …}}, the ones shown), nested by scope —
+    the names, tails, patterns and widths the page of it has (review 2026-11-22 B-45: none were known, a duplicate's bits were
+    refused, a pattern was written as it stood). A catalog that is a list or none: no rows, the names as they are."""
+    import svabuild
+    sigs = cfg.get('signals')
+    if not isinstance(sigs, dict) or not sigs:
+        return Model()
+    root = []
+    def add(arr, parts, path, st):
+        if len(parts) == 1:
+            arr.append({'name': st.get('alias') or parts[0], 'path': path, 'width': st.get('width') or 1, 'wave': '='})
+            return
+        g = next((x for x in arr if isinstance(x, list) and x and x[0] == parts[0]), None)
+        if g is None:
+            g = [parts[0]]
+            arr.append(g)
+        add(g, parts[1:], path, st)
+    for path, st in sigs.items():
+        st = st if isinstance(st, dict) else {}
+        if st.get('show', True) is not False:
+            add(root, svabuild.split_path(str(path)) or [str(path)], str(path), st)
+    m = Model({'signal': root}, cfg.get('config') if isinstance(cfg.get('config'), dict) else None)
+    m.timed, m.t0, m.t1 = True, None, None   # the waves are not read here: times in ps, none outside them
+    return m
+
+
+def config_ops(view, ops, model=None):
     """The commands on a view of a config: bookmark, arrow and span on its "bookmarks", "arrows", "spans", as written (a
     bookmark's "at" stays until a "t" replaces it, and the other way); the rest of a view's look (group, radix, analog, hide,
     duplicate, bits, paint, highlight, marker, deltas, expr, gaps, cycles, style …) on its "state", the state the page opens
@@ -2596,7 +2663,7 @@ def config_ops(view, ops):
                 res.append({'op': 'view', **cfg_view(view, {k: v for k, v in o.items() if k != 'op'})})
                 continue
             if isinstance(o, dict) and o.get('op') in STATE_OPS:
-                e = Editor(Model(), view.get('state') if isinstance(view.get('state'), dict) else {})
+                e = Editor(model or Model(), view.get('state') if isinstance(view.get('state'), dict) else {})
                 r = e.run([o])[0]
                 if 'error' in r:
                     fail(r['error'])
@@ -2622,7 +2689,7 @@ def edit_config(path, ops, view=None, from_page=None, keys=None):
     its keys and the other views as they were; bookmarks a view takes from the top level become its own. from_page: a
     page made of it, whose state (its edits: viewedit.py, Save page) goes into the view first (keys: only those of FROM_PAGE)."""
     try:
-        with open(path, encoding='utf-8') as f:
+        with open(path, encoding='utf-8-sig') as f:
             cfg = json.load(f)
     except OSError as e:
         fail(f'cannot read {path}: {e.strerror}')
@@ -2649,7 +2716,7 @@ def edit_config(path, ops, view=None, from_page=None, keys=None):
     res = []
     if from_page:
         res.append(page_into(work, from_page, view, keys, cfg.get('waves')))
-    res += config_ops(work, ops)
+    res += config_ops(work, ops, config_model(cfg))
     if any('error' in r for r in res):
         return res, view, []
     same = lambda a, b: (a or None) == (b or None)   # (none and [] alike)
@@ -2819,6 +2886,8 @@ def main():
         res, key, rev = edit_page(a.file, read_ops(a.ops), a.view)
         print(json.dumps(res, ensure_ascii=False))
         print(f'viewedit: {key}: ' + (f'revision {rev}' if rev else 'nothing changed'), file=sys.stderr)
+        if p.old_note():
+            print(f'viewedit: {p.old_note()}', file=sys.stderr)
         return 1 if any('error' in r for r in res) else 0
     if a.get:
         print(json.dumps({p.view(a.view): p.edits['views'].get(p.view(a.view))} if a.view else p.edits['views'], ensure_ascii=False, indent=1))

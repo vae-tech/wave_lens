@@ -4,8 +4,9 @@ merge(cfg, doc, split) adds them to every view of a config before the build (mkh
 "marks": false keeps it out); split "tests" or "both" (--marks-views) makes a view of each test, one shown at a time. The test's signal is what ties the two: its enum names the tests on the waves, and the jump
 buttons are its changes in the dump, so a page whose marks and dump are of different runs shows it at once.
 """
-import copy, json, re
+import copy, json, os, re
 
+import dumpscan
 from common import CSS_NAMES, WaveError, glob_re, parse_time
 
 RESULTS = {'pass': ('PASS', '#2f9e44'), 'fail': ('FAIL', '#e03131'), 'xfail': ('FAIL (expected)', '#e8590c'), 'run': ('NOT FINISHED', '#e03131')}
@@ -139,6 +140,34 @@ def drop_missing(doc, paths):
             for p in t.get('phases') or []:
                 p.pop('step', None)
     return gone
+
+
+def other_run(doc, dump, waves):
+    """Whether the marks are of another run than the dump (review 2026-11-22 B-53): the times the dump's test signal takes each
+    test's number (the marks' "from") -> a line, or None (the same, or not known). dump: dumpscan.read(waves, None)."""
+    sig = doc.get('signal')
+    paths = [p for p in dump.vars if sig and (p == sig or p.endswith('.' + sig))]
+    tests = [t for t in doc.get('tests') or [] if isinstance(t.get('from'), (int, float)) and isinstance(t.get('n'), int)]
+    if not paths or not tests or os.path.getsize(waves) > 512 << 20:
+        return None
+    v = dump.vars[paths[0]]
+    if len(v.members) != 1 or v.members[0][1] is not None:
+        return None
+    d = dumpscan.read(waves, 'collect', [v.members[0][0]])
+    at = {}
+    for t, raw in d.trans.get(v.members[0][0], []):
+        b = raw.decode(errors='replace')
+        try:
+            at.setdefault(int(b, 2), t * d.unit_ps)
+        except ValueError:
+            continue
+    bad = [(t['n'], t['from'], at.get(t['n'])) for t in tests if at.get(t['n']) is None or abs(at[t['n']] - t['from']) > 1.5 * max(d.unit_ps, 1)]
+    if not bad:
+        return None
+    n, want, got = bad[0]
+    return (f'marks-other-run: the marks are of another run than {os.path.basename(waves)}: test {n} starts at {fmt_ps(want)} in the marks, '
+            + (f'{sig} is {n} at {fmt_ps(got)} in the dump' if got is not None else f'{sig} is never {n} in the dump')
+            + (f' ({len(bad)} of {len(tests)} tests)' if len(tests) > 1 else ''))
 
 
 def summary(doc):

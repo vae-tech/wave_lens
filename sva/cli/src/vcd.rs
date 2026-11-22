@@ -36,12 +36,15 @@ use fst_reader::{FstFilter, FstHierarchyEntry, FstReader, FstScopeType, FstSigna
 use wellen::stream::{self, Filter};
 use wellen::{Hierarchy, ItemRef, LoadOptions, ScopeType, SignalRef, SignalValueRef, TimescaleUnit, VarRef, VarType};
 
-const USAGE: &str = "usage: sva vcd [--waves] DUMP [--out FILE.vcd] [--header | --codes FILE [--lod N [--keep K]]] [--from T] [--to T] [--zero] [--signals PAT,...]
+const USAGE: &str = "usage: sva vcd [--waves] DUMP [--out FILE.vcd] [--header | --counts | --codes FILE [--lod N [--keep K]]] [--from T] [--to T] [--zero]
+       [--signals PAT,...]
        [--signals-from FILE]
 The dump (FST or VCD) as VCD text, to FILE or stdout, as GTKWave's fst2vcd -e writes it: the names as the FST holds
 them, FST enum tables included, strings escaped as fstapi does (\\040 for a space), the end time of the dump kept.
-Of an FST a part: --header the declarations and the first and last times only; --codes FILE (- stdin) the variables
-of those id codes (as the whole text numbers them, apart by white space) with their changes.
+Of an FST a part: --header the declarations and the first and last times only; --counts those and a comment
+\"$comment wavelens counts\" of CODE COUNT lines, the values each variable takes (its first one too; a value written again
+is no change, as the text counts), read with no text of them (a large dump's reader); --codes FILE (- stdin) the variables of those id codes (as the whole text numbers them,
+apart by white space) with their changes.
 A window of them (a viewer of a large dump): --codes FILE --from T --to T --lod N: each variable's value at --from under
 #from as $dumpvars (none yet: no line), its changes after --from up to --to, #to. A variable with more than K changes
 there (--keep, 16384) is reduced: the window in N buckets (each ceil((to - from) / N) of the dump's unit, the first
@@ -103,7 +106,12 @@ pub(crate) fn real(x: f64) -> String {
     if x == 0.0 {
         return if x.is_sign_negative() { "-0".into() } else { "0".into() };
     }
-    let e = format!("{x:.15e}");   // d.ddddddddddddddde±N: 16 significant digits, rounded as printf rounds
+    // d.ddddddddddddddde±N: 16 significant digits, rounded as printf rounds; the largest double rounds up past itself (it
+    // would read back as inf: review 2026-11-22 B-09): its 17 digits
+    let mut e = format!("{x:.15e}");
+    if e.parse::<f64>().is_ok_and(|v| v.is_infinite()) {
+        e = format!("{x:.16e}");
+    }
     let (mant, exp) = e.split_once('e').unwrap();
     let exp: i32 = exp.parse().unwrap();
     let trim = |s: &str| if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s.to_string() };
@@ -216,6 +224,8 @@ fn index_of(code: &str) -> Option<usize> {
 pub(crate) enum Part {
     All,
     Header,
+    /// the header, the span and the values each variable takes (`--counts`: a large dump's reader, review 2026-11-21 I-05)
+    Counts,
     Codes(HashSet<usize>),
     Lod(Lod),
 }
@@ -643,11 +653,42 @@ fn fst_text<R: BufRead + Seek>(r: &mut FstReader<R>, path: Option<&str>, part: &
         // no clamp to the dump's start: a cut from before it has x until the first value, as a VCD's cut
         return fst_cut(r, path, part, &strings, &widths, from, to.min(end).max(from), o);
     }
-    if let Part::Header = part {
+    if let Part::Header | Part::Counts = part {
         // the span of the dump: its first and its last time, no value
         writeln!(o, "#{start}")?;
         if end > start {
             writeln!(o, "#{end}")?;
+        }
+        if let Part::Counts = part {
+            // the values of each variable (its first one too), its blocks read, no text of them: a comment of "code count" lines;
+            // a value written again is no change (dumpscan's text path, fst2vcd's text read so: review 2026-11-21 B-07 — a
+            // simulator writing a register on every assignment, sva fst keeping each value written)
+            let mut n = vec![0u64; h.max_handle as usize + 1];
+            let mut last: Vec<Option<Vec<u8>>> = vec![None; h.max_handle as usize + 1];
+            let r = r.read_signals(&FstFilter::all(), |_, handle, v| -> std::io::Result<()> {
+                let i = handle.get_index();
+                let now = match v {
+                    FstSignalValue::Real(x) => x.to_bits().to_le_bytes().to_vec(),
+                    FstSignalValue::String(s) => s.to_vec(),
+                };
+                if let (Some(x), Some(l)) = (n.get_mut(i), last.get_mut(i)) {
+                    if l.as_deref() != Some(now.as_slice()) {
+                        *x += 1;
+                        *l = Some(now);
+                    }
+                }
+                Ok(())
+            });
+            match r {
+                Ok(()) => {}
+                Err(ReadSignalsError::CallbackError(e)) => return Err(e),
+                Err(ReadSignalsError::ReadError(e)) => return Err(std::io::Error::other(e)),
+            }
+            writeln!(o, "$comment wavelens counts")?;
+            for (i, k) in n.iter().enumerate().filter(|(_, k)| **k > 0) {
+                writeln!(o, "{} {k}", code(i))?;
+            }
+            writeln!(o, "$end")?;
         }
         return o.flush();
     }
@@ -1159,8 +1200,10 @@ fn unit_ps(waves: &str) -> Result<f64, String> {
         let r = FstReader::open(f).map_err(|e| e.to_string())?;
         return Ok(10f64.powi(i32::from(r.get_header().timescale_exponent) + 12));
     }
-    let w = stream::read_from_file(waves, &LoadOptions::default()).map_err(|e| e.to_string())?;
-    Ok(ps_per_unit(w.hierarchy()))
+    match stream::read_from_file(waves, &LoadOptions::default()) {
+        Ok(w) => Ok(ps_per_unit(w.hierarchy())),
+        Err(e) => crate::fst::rescued_fst(waves).map_or(Err(crate::one_line(&e)), |t| unit_ps(&t.0.to_string_lossy())),
+    }
 }
 
 fn ps_per_unit(h: &Hierarchy) -> f64 {
@@ -1189,7 +1232,10 @@ fn convert(waves: &str, part: &Part, cut: Option<&Cut>, o: &mut impl Write) -> R
 fn convert_as(waves: &str, part: &Part, cut: Option<&Cut>, o: &mut impl Write) -> Result<Vec<String>, String> {
     // a VCD whose vectors are glued to their codes (Questa 2023's integers): wellen stops at one, its FST is read instead
     let glued = if matches!(part, Part::All) { crate::fst::glued_fst(waves)? } else { None };
-    let waves = glued.as_ref().map_or(waves.to_string(), |g| g.0.to_string_lossy().into_owned());
+    if let Some((_, what)) = glued.as_ref().filter(|g| !g.1.starts_with("values written without b")) {
+        eprintln!("sva: {waves}: {what}: read through an FST of it");
+    }
+    let waves = glued.as_ref().map_or(waves.to_string(), |g| g.0.0.to_string_lossy().into_owned());
     let waves = waves.as_str();
     let mut f = std::io::BufReader::new(std::fs::File::open(waves).map_err(|e| e.to_string())?);
     if fst_reader::is_fst_file(&mut f) {
@@ -1228,9 +1274,19 @@ fn convert_as(waves: &str, part: &Part, cut: Option<&Cut>, o: &mut impl Write) -
         return Ok(missing);
     }
     if !matches!(part, Part::All) {
-        return Err("--header and --codes read an FST (sva fst makes one of a VCD)".into());
+        return Err("--header, --counts and --codes read an FST (sva fst makes one of a VCD)".into());
     }
-    let mut w = stream::read_from_file(waves, &LoadOptions::default()).map_err(|e| e.to_string())?;
+    let mut w = match stream::read_from_file(waves, &LoadOptions::default()) {
+        Ok(w) => w,
+        // a dump cut short (still being written): by this reader's way, as the page and the tools read it (review 2026-11-22 B-02)
+        Err(e) => return match crate::fst::rescued_fst(waves) {
+            Some(t) => {
+                eprintln!("sva: {waves}: {}: read through an FST of it, up to the cut (still being written?)", crate::one_line(&e));
+                convert_as(&t.0.to_string_lossy(), part, cut, o)
+            }
+            None => Err(crate::one_line(&e)),
+        },
+    };
     let Some(c) = cut else { return header(w.hierarchy(), None, o).and_then(|_| body(&mut w, o)).map(|_| Vec::new()).map_err(io_text) };
     let h = w.hierarchy();
     let ppu = ps_per_unit(h);
@@ -1281,7 +1337,7 @@ pub(crate) fn signals_arg(flag: &str, v: Option<&String>, into: &mut Vec<String>
 }
 
 pub fn vcd_cmd(args: &[String]) -> ExitCode {
-    let (mut waves, mut out, mut header, mut codes) = (None::<String>, None::<String>, false, None::<String>);
+    let (mut waves, mut out, mut header, mut codes, mut counts) = (None::<String>, None::<String>, false, None::<String>, false);
     let (mut lod, mut keep) = (None::<String>, None::<String>);
     let mut cut = Cut { from: None, to: None, signals: Vec::new(), zero: false, lenient: false };
     let mut it = args.iter();
@@ -1290,6 +1346,7 @@ pub fn vcd_cmd(args: &[String]) -> ExitCode {
             "--waves" => waves = it.next().cloned(),
             "--out" | "-o" => out = it.next().cloned(),
             "--header" => header = true,
+            "--counts" => counts = true,
             "--zero" => cut.zero = true,
             "--codes" => codes = it.next().cloned(),
             "--lod" => lod = Some(it.next().cloned().unwrap_or_default()),
@@ -1371,7 +1428,16 @@ pub fn vcd_cmd(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     }
-    let part_of = match (header, codes) {
+    if counts && header {   // review 2026-11-21 B-16: taken silently as --counts
+        eprintln!("sva: --header or --counts, not both (--counts has the header too)\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    if counts && (codes.is_some() || cutting || lod.is_some()) {
+        eprintln!("sva: --counts is of the whole dump: not with --codes, --lod or a cut\n{USAGE}");
+        return ExitCode::from(2);
+    }
+    let part_of = match (header || counts, codes) {
+        (true, None) if counts => Part::Counts,
         (true, Some(_)) => {
             eprintln!("sva: --header or --codes, not both\n{USAGE}");
             return ExitCode::from(2);

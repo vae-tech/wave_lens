@@ -99,15 +99,18 @@ function* vcdRead(opts = {}, size = 0) {
     if (n <= VCD_SAME) log.push({ level, line: at != null ? lineAt(at) : null, msg }); };
   const fail = (at, msg) => { const line = lineAt(at), e = new Error(`${msg} (line ${line})`); e.line = line; throw e; };
   const upTo = () => { const s = i; for (let x = word(); x && x !== '$end'; x = word()); return text.slice(s, w0).trim(); };   // the words to $end
-  const decls = new Map(), scope = [], kinds = {};   // path -> {path, name, scope, kind, depth, enum, ds: [[code, [msb, lsb] | null, size, glued bit]]}
+  const scope = [], ups = [], kinds = {};   // ups: whether the scopes open have a name
+  const decls = new Map();   // path -> {path, name, scope, kind, depth, enum, ds: [[code, [msb, lsb] | null, size, glued bit]]}
   const codes = new Map();   // id code -> its widest size (0: a text; events too: a value of theirs is no stranger)
   const tables = {}; let pending = null;   // the enum tables of an FST as VCD text (fst2vcd -e, sva vcd): handle -> {value: label}
   // the header: $scope / $var / $upscope / $timescale / $attrbegin up to $enddefinitions
   for (;;) {
     const w = word(), at = w0; if (!w) fail(text.length, 'no $enddefinitions: not a VCD, or its header is cut off');
     if (w === '$enddefinitions') { word(); break; }
-    if (w === '$scope') { const kind = word(), n = word(); word(); scope.push(n); if (kind !== 'module') kinds[scope.join('.')] = kind; }
-    else if (w === '$upscope') { word(); if (!scope.length) note('warning', at, 'upscope', '$upscope without its $scope'); scope.pop(); }
+    // (one without a name: a level of its own in the paths' nesting, no part of them, as the tools read it: review 2026-11-22 B-08)
+    if (w === '$scope') { const t = []; for (let x = word(); x && x !== '$end'; x = word()) t.push(x);
+      ups.push(!!t[1]); if (t[1]) { scope.push(t[1]); if (t[0] !== 'module') kinds[scope.join('.')] = t[0]; } }
+    else if (w === '$upscope') { word(); if (!ups.length) note('warning', at, 'upscope', '$upscope without its $scope'); else if (ups.pop()) scope.pop(); }
     else if (w === '$timescale') { const t = upTo().replace(/\s+/g, ''), m = /^(\d+)(s|ms|us|ns|ps|fs|as|zs)$/.exec(t);
       unit = m ? +m[1] * VCD_UNIT[m[2]] : 1; info.timescale = m ? t : null;
       if (!m) note('warning', at, 'timescale', `$timescale "${t}" not understood: a step of 1 ps taken`); }
@@ -159,12 +162,14 @@ function* vcdRead(opts = {}, size = 0) {
   const vars = [...decls.values()];
   for (const v of vars) {
     const ds = v.ds, key = p => (p ? p.join(':') : '');
-    if (!ds.some(d => d[3]) && ds.every(d => key(d[1]) === key(ds[0][1]))) { v.width = ds[0][2]; v.members = ds.map(d => [d[0], null]); }
+    if (!ds.some(d => d[3]) && ds.every(d => key(d[1]) === key(ds[0][1]))) { v.width = ds[0][2]; v.members = ds.map(d => [d[0], null]);
+      const r = ds[0][1]; if (r && !v.kind && Math.abs(r[0] - r[1]) + 1 === v.width && !(r[0] === v.width - 1 && r[1] === 0)) v.range = r; }
     else {
       const ps = ds.map(([k, p, n]) => [k, p || [n - 1, 0]]), ix = ps.flatMap(x => x[1]);
       const lo = ix.reduce((a, b) => Math.min(a, b)), hi = ix.reduce((a, b) => Math.max(a, b));
       const asc = ps.some(x => x[1][0] < x[1][1]), pos = i => (asc ? hi - i : i - lo);   // ascending ([0:3] [4:7]): index 0 on the left
       v.width = hi - lo + 1; v.members = ps.map(([k, p]) => [k, [pos(p[0]), pos(p[1])]]);
+      if (asc) v.range = [lo, hi]; else if (lo) v.range = [hi, lo];   // the declared range, not [w-1:0]: an assertion's select names bits by it
     }
     const seen = new Set(); v.members = v.members.filter(x => !seen.has(x[0] + ' ' + key(x[1])) && seen.add(x[0] + ' ' + key(x[1])));
     v.codes = [...new Set(v.members.map(x => x[0]))];   // each code once: its changes counted once for the budget
@@ -270,9 +275,17 @@ function* vcdRead(opts = {}, size = 0) {
   const changes = v => v.codes.reduce((s, k) => s + (count.get(k) || 0), 0);
   const order = vars.slice().sort((a, b) => a.depth - b.depth);   // stable: declaration order inside a level
   const keep = new Set(); let used = 0;
-  // the levels nearest the top, as many as fit
+  // the levels nearest the top, as many of their signals as fit: the ones with fewer changes first, one too busy for the budget alone
+  // is left out (a clock declared first left every other signal of the dump out: review 2026-11-22 B-04)
   if (only) for (const v of vars) { if (only.has(v.path) || only.has(v.path.slice(v.path.lastIndexOf('.') + 1))) keep.add(v); }
-  else for (const v of order) { const n = changes(v); if (used + n > budget && keep.size) break; keep.add(v); used += n; }
+  else {
+    const lv = new Map(); for (const v of order) { if (!lv.has(v.depth)) lv.set(v.depth, []); lv.get(v.depth).push(v); }
+    for (const vs of lv.values()) {
+      const by = vs.map((v, i) => [changes(v), i, v]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      for (const [n, , v] of by) if (used + n <= budget) { keep.add(v); used += n; }
+    }
+    if (!keep.size && order.length) keep.add(order.reduce((a, b) => (changes(b) < changes(a) ? b : a)));
+  }
   // the transitions of the variables kept: per id code, then per variable (codes merged, bits put together)
   const raw = new Map(); for (const v of keep) for (const k of v.codes) raw.set(k, []);
   let t0 = null, t1 = 0;
@@ -298,7 +311,7 @@ function* vcdRead(opts = {}, size = 0) {
       return out;
     }
     const ev = v.codes.length === 1 ? raw.get(v.codes[0]) : v.codes.flatMap(k => raw.get(k)).sort((a, b) => a[0] - b[0]);
-    for (const [t, x] of ev) put(t, v.kind === 'real' ? vcdReal(x) : v.kind === 'string' ? x : vcdHex(x, v.width));
+    for (const [t, x] of ev) put(t, v.kind === 'real' ? vcdReal(x) : v.kind === 'string' ? vcdUnesc(x) : vcdHex(x, v.width));
     return out;
   };
   // WaveJSON: groups by scope in declaration order
@@ -307,7 +320,7 @@ function* vcdRead(opts = {}, size = 0) {
   for (const v of shownVars) {
     let key = '';
     for (const p of v.scope) { const k2 = key ? key + '.' + p : p; if (!node.has(k2)) { const g = [p]; node.get(key).push(g); node.set(k2, g); } key = k2; }
-    const s = { name: v.name, path: v.path, tv: tvOf(v) }; if (v.width > 1) s.width = v.width; if (v.kind) s.kind = v.kind;
+    const s = { name: v.name, path: v.path, tv: tvOf(v) }; if (v.width > 1) s.width = v.width; if (v.range) s.range = v.range; if (v.kind) s.kind = v.kind;
     if (lazy) s.lazy = v.codes;
     if (v.enum) s.enum = v.enum; else if (v.num) s.radix = 'signed';
     node.get(key).push(s);
@@ -334,6 +347,21 @@ function* vcdRead(opts = {}, size = 0) {
 }
 // the signals of vcdToWave's WaveJSON, out of their groups
 const vcdSignals = a => a.flatMap(x => (Array.isArray(x) ? vcdSignals(x.slice(1)) : [x]));
+// a VCD string value with its escapes read (\040 a space, \n, \x41, \303\251 the bytes of é; as tools/vcd2wavedrom.py
+// vcd_unescape and sva fst: review 2026-11-22 B-06)
+const VCD_ESC = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11 };
+const vcdUnesc = s => {
+  if (!s.includes('\\')) return s;
+  const out = [], enc = new TextEncoder();
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\' || i + 1 >= s.length) {
+      const c = s.codePointAt(i); if (c > 127) { out.push(...enc.encode(String.fromCodePoint(c))); if (c > 0xffff) i++; } else out.push(c); continue; }
+    const m = /^(?:[xX]([0-9a-fA-F]{1,2})|([0-7]{1,3})|([\s\S]))/.exec(s.slice(i + 1, i + 5)); i += m[0].length;
+    if (m[1]) out.push(parseInt(m[1], 16)); else if (m[2]) out.push(parseInt(m[2], 8) & 255);
+    else { const e = VCD_ESC[m[3]]; if (e != null) out.push(e); else out.push(...enc.encode(m[3])); }
+  }
+  return new TextDecoder().decode(new Uint8Array(out));
+};
 // a VCD vector value in w digits: a shorter one extended with 0, or x / z; a longer one its last w
 const vcdExt = (b, w) => (b.length < w ? (b[0] === 'x' || b[0] === 'z' ? b[0] : '0').repeat(w - b.length) + b : b.length > w ? b.slice(b.length - w) : b);
 // a real as written (r1.5, rinf, r-inf, rnan) -> its number as gfmt prints it (15 digits); not a number: as written (the
@@ -683,8 +711,9 @@ function svLookupKey(paths, p, tops = new Set()) {
   if (hasKey(paths, p)) return p;
   const k = p.indexOf('.');
   if (k > 0 && tops.has(p.slice(0, k)) && hasKey(paths, p.slice(k + 1))) return p.slice(k + 1);
-  const base = p.replace(/(\.?\[-?\d+\])+$/, '');
-  return base !== p ? svLookupKey(paths, base, tops) : null;
+  const base = p.replace(/(\.?\[-?\d+\])+$/, ''); if (base !== p) return svLookupKey(paths, base, tops);
+  const inst = p.replace(/\[-?\d+\](?=\.)/g, '');   // an element of an instance array (u_arr[0].state): the types name the array (B-51)
+  return inst !== p ? svLookupKey(paths, inst, tops) : null;
 }
 const svLookup = (paths, p, tops) => { const k = svLookupKey(paths, p, tops); return k != null ? paths[k] : null; };
 // a dump's path as the types name it: the longest prefix of the map ({"top.dut_i": "dut"}: top.dut_i.state -> dut.state)

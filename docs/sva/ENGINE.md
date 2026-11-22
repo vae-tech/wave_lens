@@ -215,12 +215,20 @@ either gates a CI flow.
 ```json
 { "cycles": 6, "times": [5000, 15000, 25000, 35000, 45000, 55000], "unit": "ps",
   "signals": { "rst_n": [0, 1, 1, 1, 1, 1], "req": ["0", "1", "0", "0", "1", "0"], "data": ["h1f", "hx0", null, 3, 4, 5] },
-  "widths": { "data": 8 }, "two_state": ["cnt"] }
+  "widths": { "data": 8 }, "ranges": { "lane": [0, 7] }, "two_state": ["cnt"] }
 ```
 
 A value is a number, `null` (x), a string of binary digits (`"10x1"`, `"z"` reads as x) or of hex digits after `h`. A
 value with fewer digits than the width is zero-extended unless its top digit is unknown, which fills the width (`"hx"`
-of an 8-bit bus is 8 unknown bits, as `'hx` would be). Without `widths` the widest value gives the width.
+of an 8-bit bus is 8 unknown bits, as `'hx` would be). Without `widths` the widest value gives the width. A width over 64
+(given, or the widest value) is held as its low 64 bits: such a signal is read only under a select of those bits
+(`data[63:0]`, `data[7:0]`); read whole, a bit above 63, or a concatenation / replication / part-select wider than 64
+bits is an error where it is written ("… is 73 bits wide: at most 64 bits are evaluated", review 2026-11-22 B-32), not a
+compare on the low bits. `ranges` gives a vector's declared `[msb, lsb]` when it is not `[width-1:0]` (`[0:7]`,
+`[8:1]`): its selects name its bits by it (`lane[0]` the leftmost bit of a `[0:7]`; a part-select the other way of the
+range is an error). A request's `"params": {"LAT": 3}` (or `"module.LAT"`) gives a checker's `parameter` (not a
+`localparam`) a value over its file's default: the instance's, as `sva eval` reads the dump's parameter under
+`--scope` (`--param NAME=V` over it) and the page the constant rows of the bound scope.
 
 Options (all optional): `vacuous` (list vacuous attempts too; default false), `lane` (default true), `x` (`"fail"`,
 default, or `"false"`), `max_threads` (per sequence of one attempt, default 256), `cover_traces` (matches of a cover
@@ -230,7 +238,9 @@ same state are stepped once; false steps each one, for tests), `passes` (default
 or assume listed; false counts them only, the failures and the attempts without verdict listed: `sva eval --no-pass`, a
 large dump's millions of passes), `max_listed` (default none: every attempt listed; N lists at most N of each assertion,
 the failures first, then the others, the first by start of each: `sva eval --max-attempts N`; the ones past it are
-counted and marked on the lane, never held with their traces).
+counted and marked on the lane, never held with their traces), `cover_traces` (default 100: a cover's matches listed,
+every one counted in `stats.matches`; `sva eval --max-matches N`, 0 none; a list cut so says it, a note and `listed`
+`{of}`: all the matches, review 2026-11-21 B-01).
 
 `sva eval` for a large dump (the page in VS Code evaluates so when a signal is too busy to read whole): `--no-pass`
 (`passes` false: the passes and the vacuous attempts are counted and marked on the lane, no record of them kept), `--max-attempts N`
@@ -244,8 +254,8 @@ report takes its First failure, Last failure and Longest from there, no latency 
 `[[first, step, count], ...]`, one run while the clock's period holds, not one number per cycle: a 5 M-cycle dump's
 results 2 MB instead of 180).
 
-A signal with fewer values than `cycles` reads its initial value after its last one, and a value wider than 64 bits
-keeps its low 64 bits; both give a note on the assertions that read the signal.
+A signal with fewer values than `cycles` reads its initial value after its last one: a note on the assertions that read
+the signal. A value wider than 64 bits makes the signal wide (above: only a select of its low 64 bits reads it).
 
 ## Results JSON
 
@@ -308,7 +318,7 @@ the CLI's output to it.
   compares the starts up to the last one it lists (the shorter list's of the two), `compared_to` in the JSON, `partial`
   counts such assertions; `a.fails` / `b.fails` are `stats.fail`, a cut side's `listed` what it lists.
 - `missing` (signals not in the trace: not evaluated) and `notes` (a thread limit was reached, a short column, values
-  cut to 64 bits) appear when not empty.
+  short) appear when not empty.
 
 ## How it evaluates
 
@@ -373,7 +383,8 @@ not one attempt per cycle. Paths are linked lists of steps in an arena; a path t
   cycle 0.
 - **`$rose` / `$fell`** look at the least significant bit: a rise is a change to a known 1 from 0, x or z; `$stable` /
   `$changed` compare the whole value exactly (x == x is stable).
-- **4-state values** (at most 64 bits; wider dump signals use their low 64 bits, with a warning; x and z are one
+- **4-state values** (at most 64 bits; a wider dump signal is read through a select of its low 64 bits, read whole it
+  is an error; x and z are one
   unknown state). Logical operators, `==` / `!=`, comparisons, bitwise operators, reductions, `?:` follow IEEE 4-state
   rules (`0 && x` is 0, `1 || x` is 1, `==` is 0 when known bits differ and x when unknown bits could decide, `===` /
   `!==` compare exactly); arithmetic and shifts by an unknown amount give all x; division by 0 gives x; a select outside
@@ -381,7 +392,9 @@ not one attempt per cycle. Paths are linked lists of steps in an arena; a path t
   `a + b == 9'h100` keeps the carry and `a + b == 8'h00` drops it), comparisons extend both sides; the argument of
   `$past` / `$sampled` is self-determined (the type of `$past(e)` is the type of `e`: with 8-bit `a` and `b`,
   `$past(a + b) == 9'h000` holds for `8'h80 + 8'h80`, as in a simulator), then extended; everything is unsigned,
-  selects assume `[N-1:0]` vectors.
+  a select goes by the vector's declared range (`[0:7]`, `[8:1]`: `sva eval` and the page give it; else `[N-1:0]`).
+- **Real and string signals** have no bits: an assertion or an expression that reads one is refused (`tb.temp is a real:
+  an assertion reads bits`), not valued on the text.
 - **An unknown boolean** (one that is x as a whole: no bit known 1 and some unknown) reads as false (the IEEE rule)
   and the attempt remembers the first one it read. When the attempt is decided, a non-vacuous pass stands (the unknown
   was in a branch that did not decide: `(b ##1 b) or (d ##1 e)` with `d` x, `b[->1]` with one x cycle before the

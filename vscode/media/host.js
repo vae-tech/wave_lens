@@ -27,6 +27,7 @@
   'use strict';
   const vscode = acquireVsCodeApi(), G = window;
   const H = JSON.parse(document.getElementById('wavelens-host').textContent);
+  G.WAVELENS_LINK = { name: H.name, link: H.link || H.name };   // Copy link of the dump's own waves: its path from the workspace (view.linkTo)
   G.WAVELENS_PATH = H.path;   // the page's path for the live link (edit.js liveHello): the dump's, as the agent names it
   // a page starts (the tab opened, or VS Code made its webview again: moved to a window of its own): the streams the page
   // before had opened are closed (this page numbers its own from 1 again)
@@ -281,17 +282,18 @@
     try { const r = await nativeFetch(s.src, { cache: 'no-store' }); if (r.ok) blob = await r.blob(); else why = `${r.status} ${r.statusText}`.trim(); }
     catch (e) { why = e.message; }
     if (!blob) {
-      const b = await call('bytes', {});
+      const b = await call('bytes', s.serial == null ? {} : { serial: s.serial });
       if (b.error || !(b.data instanceof ArrayBuffer || ArrayBuffer.isView(b.data))) throw new Error(`${s.name}: ${why}${b.error ? '; ' + b.error : ''}`);
       vscode.postMessage({ type: 'log', text: `${s.name}: the webview could not fetch it (${why}): read through the extension` });
       blob = new Blob([b.data]);
     }
     const f = new File([blob], s.name);
     noted = s.note || '';   // read whole, not lazy (no sva CLI here): said once the waves are shown
+    const sr = s.serial == null ? {} : { serial: s.serial };   // its values are read from this read's file, whatever is served since (B-69)
     // a large dump: its header now, the signals the viewer shows read by the extension as they are needed; wlLoad(codes, win):
     // win {from, to, lod, keep} a window of them; the promise has stop() (codes-stop: its CLI killed, the read answers stopped)
     if (s.lazy) Object.assign(f, { wlLazy: true, wlLoad: (codes, win) => { const rid = ++reads;
-      const p = call('codes', Object.assign({ codes, rid }, win || {})).then(x => {
+      const p = call('codes', Object.assign({ codes, rid }, win || {}, sr)).then(x => {
         if (x.error) throw Object.assign(new Error(x.error), { stopped: x.error === 'stopped' });
         return x.text; });
       p.stop = () => vscode.postMessage({ type: 'codes-stop', rid });
@@ -299,7 +301,7 @@
     // wlEval(req): assertions over the dump by the CLI (sva eval on its FST: a clock too busy to read whole), the results JSON
     // text; stop() as a read's
     wlEval: req => { const rid = ++reads;
-      const p = call('sva', Object.assign({ rid }, req)).then(x => {
+      const p = call('sva', Object.assign({ rid }, req, sr)).then(x => {
         if (x.error) throw Object.assign(new Error(x.error), { stopped: x.error === 'stopped' });
         return x.text; });
       p.stop = () => vscode.postMessage({ type: 'codes-stop', rid });
@@ -336,7 +338,11 @@
   };
   let RELOAD = null;
   on.changed = m => { const v = view(); if (!v) return;
-    if (m.auto) reload(); else v.toast(`${H.name} changed on the disk: ⟳ (or wavelens: Read the dump again) reads it, the view kept`); };
+    if (m.auto) { reload(); return; }
+    // a state that stays (a toast of 1.6 s was missed with the tab hidden: review 2026-11-22 B-71): the bar's ⟳ lit, a line of the log
+    v.toast(`${H.name} changed on the disk: ⟳ (or wavelens: Read the dump again) reads it, the view kept`);
+    v.log('warning', `${H.name} changed on the disk since it was read: ⟳ (R) reads it again, the view kept`);
+    if (v.reloadBtn) { v.reloadBtn.hidden = false; v.reloadBtn.classList.add('stale'); v.reloadBtn.title = `${H.name} changed on the disk: read it again (R)`; } };
   on.reload = () => reload();
   on['runs-panel'] = () => { const v = view(); if (v) v.runsPanel(true); };
   // runs.json changed (a keep in a shell, an agent's wave_runs, another tab): the list read again

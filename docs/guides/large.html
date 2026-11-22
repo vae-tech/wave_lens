@@ -172,15 +172,22 @@
 <p>The reads of the tab are commands you can run yourself (<a href="../USAGE.md">USAGE.md</a> § An FST as VCD text, § A VCD as an FST):</p>
 <pre>sva fst soc.vcd                                  # soc.fst beside it
 sva vcd soc.fst --header                         # every module and signal, no value
+sva vcd soc.fst --counts                         # and the values each one takes (the MCP server's start on an FST)
 sva vcd soc.fst --from 2720us --to 2722us --signals 'tb.u_bus.*' --out burst.vcd
 sva eval --waves soc.fst --sva bus_checks.sv --scope tb.u_bus --max-attempts 100
 sva diff golden.fst soc.fst --from 2ms --to 3ms  # two large dumps compared as streams</pre>
 <p>A piece cut with <code>sva vcd --from --to</code> is small enough to open whole, on a page or in a browser
   (<a href="pages.html">From a dump to a page</a>).</p>
+
+<h2 id="agent">An AI agent on a large dump</h2>
+<p>The MCP server (<a href="mcp.html">AI agents</a>) reads an FST by its parts as the tab does: <code>sva vcd --counts</code> for the
+  signals and their counts, then <code>--codes</code> for the signals a tool asks. A VCD has to be read as text, whole: past 64 MB
+  each answer's <code>notes</code> say to give its FST instead (the <code>.fst</code> beside it when it is newer, else
+  <code>wave_to_fst</code> makes one). A 100 MB VCD answers <code>wave_info</code> in 26 s, its FST in 5 s.</p>
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

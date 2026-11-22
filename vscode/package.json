@@ -72,7 +72,7 @@
           "markdownDescription": "More patterns of a time in a log or the terminal that go to the dump's WaveLens tab: regular expressions with the named groups `t` (a number), `unit` (`ns`, `us`, …) and `sig` (a signal's path), tried before the built-in ones (`@ 1234 ns`, `at 1.2 us`, `time=5ns`, a bare `1234 ns` with the first `a.b.c` of the line as the signal, and `dump.vcd#t=…&sel=…` of Copy link). Example: `\\[(?<t>\\d+)(?<unit>ns)\\] (?<sig>\\S+)`"
         },
         "wavelens.verilator": {
-          "type": "string", "default": "verilator",
+          "type": "string", "default": "verilator", "scope": "machine-overridable",
           "markdownDescription": "The Verilator 5 of *WaveLens: Make the types with Verilator* (`verilator --json-only`: nothing is built). On the host of the extension (Remote - WSL / SSH: there)."
         },
         "wavelens.keysToVSCode": {
@@ -102,6 +102,7 @@
         },
         "wavelens.runsDir": {
           "type": "string",
+          "scope": "resource",
           "default": "",
           "description": "Where the Runs panel (gu) keeps the runs of a dump: empty, .wavelens-runs beside the dump; a path relative to the workspace folder, or absolute (one directory for every dump). It has runs.json and a .gitignore of its own. Set in the workspace's settings, sva runs in a shell and an agent's wave_runs use it too. The Runs panel shows the directory in its last line; its ★ writes this setting (the directory of now for every dump), a click on a lit ★ clears it."
         },
@@ -126,6 +127,7 @@
         },
         "wavelens.sva": {
           "type": "string",
+          "scope": "machine-overridable",
           "default": "",
           "description": "The sva program: an FST as VCD text, a large VCD read lazy, Make an FST, Compare…, the runs kept (empty: the one inside the extension on a Linux x86_64 or Windows x86_64 host, else sva on the PATH; macOS or Linux arm64: one built there, cargo build --release -p sva-cli in sva/). WaveLens: Set the sva program… lists the ones found on this machine, each tried, and sets it."
         }

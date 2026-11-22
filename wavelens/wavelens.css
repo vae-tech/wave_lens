@@ -97,6 +97,7 @@
 .wv .bar .gapv { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); white-space: nowrap; }
 .wv .bar .gapv[hidden] { display: none; }
 .wv .bar .gapv input { width: 4em; }
+.wv .bar .gapv input.bgk { width: 7em; }   /* keep "20ns:40ns" (before:after) in sight */
 .wv .bar .gapv input.bad { outline: 2px solid var(--wave-x); outline-offset: -1px; }
 .wv .bar .cmpv button[data-run="b"][aria-pressed="true"], .wv .bar .cmpv button[data-run="overlay"][aria-pressed="true"] { border-color: var(--wave-run-b); color: var(--wave-run-b); }
 .wv .bar button[data-act="in"], .wv .bar button[data-act="out"] { min-width: 2.4em; font-weight: 600; }
@@ -191,6 +192,8 @@
 /* the find field, its count at its right end (room kept for it: typing does not move a thing, T-02) */
 .wv .bar .qw { position: relative; display: inline-flex; align-items: stretch; }
 .wv .bar input.q { font: inherit; font-family: var(--font-mono); font-size: 11.5px; width: 22ch; padding: 2px 9.5ch 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--fg); }
+.wv .bar button.stale { color: var(--wave-x); outline: 2px solid var(--wave-x); outline-offset: -2px; }
+.wv .bar input.q.bad { border-color: var(--wave-x); outline: 1px solid var(--wave-x); outline-offset: -2px; }
 .wv .bar input.q:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }   /* same width: buttons must not move under the pointer */
 .wv .bar .cnt { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); max-width: 9ch; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .wv .bar .cnt:empty { display: none; }
@@ -547,7 +550,7 @@
 .wv .wv-menu .mi.gp input[type=checkbox] { width: auto; height: auto; margin: 0; border: 0; }
 .wv .wv-menu .mi.gp > span { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }   /* a long line wraps in its box (M-16) */
 .wv .wv-menu .mi.gp select { max-width: 11em; }
-.wv .wv-menu .mi.gp input.gi, .wv .wv-menu .mi.gp input.gk { width: 4em; padding: 0 3px; color: var(--fg); cursor: text; }
+.wv .wv-menu .mi.gp input.gi, .wv .wv-menu .mi.gp input.gk, .wv .wv-menu .mi.gp input.gk2 { width: 4em; padding: 0 3px; color: var(--fg); cursor: text; }
 .wv .wv-menu .mi.gp button.gx { display: inline; padding: 0 4px; margin-left: 2px; color: var(--muted); }
 .wv .wv-menu .mi.gp button.gx:hover { color: var(--fg); }
 /* the roles in the gaps: a mark of the row between the name and the value, never cut with a long name or a bus's width */

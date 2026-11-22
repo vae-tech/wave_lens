@@ -184,6 +184,8 @@ Object.assign(WaveView.prototype, {
       for (const k of ['gapSignals', 'gapAux']) o[k] = g[k].filter(x => !fs.includes(x));
       if (key === 'gapClock') o.gapClock = on ? sig0.full : null; else { if (on) o[key].push(...fs); if (fs.includes(g.gapClock)) o.gapClock = null; }
       if (key === 'gapAux' && on && g.gapCount === 'off') o.gapCount = 'clock';   // counted: its counts in the picture
+      // gaps by a signal while ✂ cuts the waves to expressions: ✂ off (either), else its gaps: true was dropped (B-31)
+      if (key === 'gapSignals' && on && this.extraKeep && this.extraKeep.by().length) this.extraKeep.off();
       this.setGaps(o); };
     // an item: its keys from TIPS beside it; a tip of its own (title) when TIPS has none
     const b = (m, label, tip) => { const k = (TIPS['m:' + m] || [])[1];
@@ -282,12 +284,17 @@ Object.assign(WaveView.prototype, {
         b('png', 'Save image as PNG') + b('svg', 'Save image as SVG') + '<hr>' + b('wdjson', 'Save as WaveDrom') + b('wdcopy', 'Copy WaveDrom') +
         (this.M.timed ? b('wlpiece', 'Save as WaveLens (JSON)') : ''));
     // the gaps: a submenu (its settings, the role of the signals clicked, a reset)
+    const kp = String(gp.gapKeep ?? '').split(':');   // keep "2:4": before and after apart (the menu's second field)
     const gapsB = menuSub('subh', gn(),
       (`<div class="mi gp"><label><input type="checkbox" class="gon"${gp.gaps ? ' checked' : ''}> <span class="gn">${gn()}</span></label>` +
         `<label><input type="checkbox" ` +
         `class="gview"${gp.gapView ? ' checked' : ''}> on the waves</label></div><div class="mi gp"><span>idle ` +
         `<input class="gi" value="${esc(gp.gapIdle)}" aria-label="idle this long: clock cycles or a time"> keep <input class="gk" ` +
-        `value="${esc(gp.gapKeep)}" aria-label="kept around a change: clock cycles or a time"></span></div>`) +
+        `value="${esc(kp[0])}" aria-label="kept around a change (before it, when apart): clock cycles or a time">` +
+        `<span class="gk2w"${kp.length > 1 ? '' : ' hidden'}>` +
+        ` after <input class="gk2" value="${esc(kp[1] ?? kp[0])}" aria-label="kept after a change: clock cycles or a time"></span></span>` +
+        ` <label title="Keep one length before a change and another after it (a trigger's pre- and post-capture)">` +
+        `<input type="checkbox" class="gkx"${kp.length > 1 ? ' checked' : ''}> before and after apart</label></div>`) +
       (`<div class="mi gp"><span>${gby ? `✂ ${gby} expression${gby === 1 ? '' : 's'} <button type="button" class="gx" data-m="gbyx" ` +
         `aria-label="the gaps of the expressions off">✕</button>` : nref ? `by ${nref} signal${nref === 1 ? '' : 's'} <button type="button" class="gx" ` +
         `data-m="grefx" aria-label="the gaps by the signals drawn">✕</button>` : 'by the signals drawn'}` +
@@ -445,12 +452,16 @@ Object.assign(WaveView.prototype, {
     if (qfEl) qfEl.addEventListener('input', () => { const k = el.querySelector('select:not(.gcnt)').value; if (k === 'q' || k === 'sq') fixed(k); });
     el.addEventListener('input', e => { if (e.target.type === 'color' && sigs.length) { sigs.forEach(r => this.painted.set(r.full, e.target.value));
       this.savePaint(); this.renderNames(); this.draw(); } });
+    const gk2 = () => { const w = el.querySelector('.gk2w'); return w && !w.hidden ? el.querySelector('.gk2') : null; };   // keep after, when apart
     el.addEventListener('change', e => {   // the gaps: kept for this viewer, the menu stays open
       if (!e.target.closest('.gp')) return;
       const gon = el.querySelector('.gon'), gv = el.querySelector('.gview'), only = el.querySelector('.gonly');
       if (e.target === gv && gv.checked) gon.checked = true;   // on the waves: the gaps on
+      if (e.target.matches('.gkx')) { el.querySelector('.gk2w').hidden = !e.target.checked;   // keep before and after apart, or one again
+        const k = el.querySelector('.gk'), kp2 = k.value.split(':');   // a pair typed in the first: its two halves (review B-14)
+        if (e.target.checked) { k.value = kp2[0]; el.querySelector('.gk2').value = kp2[1] ?? kp2[0]; } }
       clearTimeout(this.gapTypeT);
-      this.setGaps({ gaps: gon.checked, gapView: gv.checked, ...this.gapFields(el.querySelector('.gi'), el.querySelector('.gk')),
+      this.setGaps({ gaps: gon.checked, gapView: gv.checked, ...this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), false, gk2()),
         ...(only ? { gapOnly: only.checked } : {}), gapCount: el.querySelector('.gcnt').value });
       for (const x of el.querySelectorAll('.gn, .gh')) x.textContent = gn();
     });
@@ -468,8 +479,8 @@ Object.assign(WaveView.prototype, {
       el.querySelector('.mkc').addEventListener('change', e => this.run({ op: 'marker', id: mkId, color: e.target.value }));
     }
     el.addEventListener('input', e => {   // idle, keep: as they are typed, on the waves at once
-      if (!e.target.matches('.gi, .gk') || !this.gapLive()) return;
-      this.gapType(() => this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), true));
+      if (!e.target.matches('.gi, .gk, .gk2') || !this.gapLive()) return;
+      this.gapType(() => this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), true, gk2()));
     });
     menuKeys(el, done, subs);
     // Windows sends contextmenu on the release of the button: by then this menu is under the pointer (no browser menu over it)
@@ -756,7 +767,8 @@ Object.assign(WaveView.prototype, {
   closeMenu() {
     if (this.askAc) { this.askAc.abort(); this.askAc = null; } this.askPlace = null;   // a box that follows its row (bookmarkKey)
     if (!this.menuEl) return;
-    this.menuEl.remove(); this.menuEl = null;
+    // (null before it goes: the change its own removal fires comes back here, review 2026-11-22 B-21)
+    const el = this.menuEl; this.menuEl = null; el.remove();
     document.removeEventListener('pointerdown', this.offMenu, true); window.removeEventListener('blur', this.offMenu);
   },
 });

@@ -44,12 +44,20 @@ const leafOf = r => String(r.src && r.src.path ? r.src.path.split('.').pop() : r
 // whole diagram, so the channels of a hand-made view in groups of their own make one port)
 const scopeOf = r => (r.src && r.src.path && r.src.path.includes('.') ? r.src.path.slice(0, r.src.path.lastIndexOf('.')) : '');
 function byScope(M) {
-  const out = new Map();
+  const out = new Map(), put = r => { const k = scopeOf(r); if (!out.has(k)) out.set(k, []); out.get(k).push(r); };
+  const have = new Set();
   for (const r of M.rows) {
     if (r.type !== 'sig' || !r.tr || r.x || r.bus) continue;
-    const k = scopeOf(r);
-    if (!out.has(k)) out.set(k, []);
-    out.get(k).push(r);
+    put(r); if (r.src && r.src.path) have.add(r.src.path);
+  }
+  // the signals the build left out for never changing (meta.constants {path: value}: a PWRITE, a we, a ready tied off,
+  // review 2026-11-22 B-78): a port reads its role there, no row drawn
+  const C = M.src && M.src.meta && M.src.meta.constants;
+  if (C && typeof C === 'object') for (const [path, v] of Object.entries(C)) {
+    if (have.has(path) || typeof v !== 'string') continue;
+    const w = /^[01xz]$/i.test(v) ? 1 : v.startsWith("'b") ? v.length - 2 : Math.max(1, v.length * 4);
+    const o = w === 1 ? { t: M.t0, k: v.toLowerCase() } : { t: M.t0, k: '=', raw: v.startsWith("'b") ? null : v, v: v };
+    put({ type: 'sig', name: path.split('.').pop(), full: path, src: { path }, width: w, tr: [o], gaps: [], constant: true });
   }
   return out;
 }
@@ -74,12 +82,17 @@ function clockOf(scope, rows, proto, prefix, scopes) {
     for (const n of names) for (const d of DIRS) { const r = by.get(pfx + n + d); if (r) return r; } return null; };
   let r = look(rows, prefix) || look(rows, '');
   for (let s = scope; !r && s; ) { s = s.includes('.') ? s.slice(0, s.lastIndexOf('.')) : ''; r = look(scopes.get(s) || [], ''); if (!s) break; }
-  return r || (rows.find(x => /(^|_)(a|h|p)?clk(_i)?$|^clock$/.test(leafOf(x)) && x.width === 1) || null);
+  r = r || rows.find(x => /(^|_)(a|h|p)?clk(_i)?$|^clock$/.test(leafOf(x)) && x.width === 1);
+  if (r) return r;
+  // else the only signal of the scope that reads as a clock (sys_ck, clk_100m: review 2026-11-22 B-85), not an enable of one
+  const no = /(^|_)(en|ena|enable|sel|req|ack|gate|gated|ok|valid|locked|lock|div|rst|stop|mux)\d*(_|$)|clken|clkena/;
+  const like = rows.filter(x => x.width === 1 && /clk|clock|(^|_)ck\d*(_|$)/.test(leafOf(x)) && !no.test(leafOf(x)));
+  return like.length === 1 ? like[0] : null;
 }
 // every port of a model: the ones its names show (busDetect) and the ones the setting "buses" lists
 // -> [{key, proto, name, scope, g (its group, null: the top), prefix, sig: {role: row}, clk}]
 function findPorts(M, S) {
-  const scopes = byScope(M), out = new Map();
+  const scopes = byScope(M), out = new Map(), noClk = [];
   const add = p => { if (!out.has(p.key)) out.set(p.key, Object.assign(p, { g: groupOf(M, p.scope) })); };
   for (const b of Array.isArray(S.buses) ? S.buses : []) {   // the listed ones first: their names win
     const proto = String(b.protocol || '').toLowerCase(); if (!PROTO[proto]) continue;
@@ -93,7 +106,7 @@ function findPorts(M, S) {
       M.rows.find(r => r.full === b.clock) : clockOf(scope, rows, proto, prefix, scopes);
     if (clk) add({ key: `${proto}:${scope}:${prefix}`, proto, name: b.name, scope, prefix, sig, clk });
   }
-  if (S.busDetect === false) return [...out.values()];
+  if (S.busDetect === false) return Object.assign([...out.values()], { noClk: [] });
   for (const [scope, rows] of scopes) for (const proto of Object.keys(PROTO)) {
     for (const r of rows) {
       const leaf = leafOf(r);
@@ -104,12 +117,15 @@ function findPorts(M, S) {
         if (out.has(key)) continue;
         const sig = rolesOf(rows, proto, prefix, isUpper(r));
         if (!complete(proto, sig) || Object.values(sig).every(x => x.same || (x.src && x.src.same))) continue;   // the same port seen from another level: once
+        if (Object.values(sig).every(x => x.constant)) continue;   // nothing of it on the page: no port
         const clk = clockOf(scope, rows, proto, prefix, scopes);
         if (clk) add({ key, proto, scope, prefix, sig, clk });
+        else if (!noClk.some(x => x.key === key)) noClk.push({ key, name: `${join(scope, prefix.replace(/_$/, '')) || '(top)'} (${PROTO[proto].label})` });
       }
     }
   }
-  return [...out.values()];
+  // the ports left out for want of a clock: said once in the log (Buses.list)
+  return Object.assign([...out.values()], { noClk: noClk.filter(x => !out.has(x.key)).map(x => x.name) });
 }
 const join = (a, b) => (a && b ? a + '.' + b : a || b);
 
@@ -148,9 +164,12 @@ const num = v => (v != null && /^[0-9a-f]+$/.test(v) ? parseInt(v, 16) : 0);
 function decode(p, view) {
   const E = edges(p.clk), n = E.length; if (n < 2) { p.name = p.name || join(p.scope.split('.').pop(), p.prefix || PROTO[p.proto].label);
     return { tx: [], ch: [], E, lanes: 1, maxDur: 0, tip: () => '' }; }
-  const per = (E[n - 1] - E[0]) / (n - 1), c = k => (k > 0 ? E[k - 1] : E[0] - per), V = {};
+  // (the cycle before the first edge: not before the waves, review 2026-11-22 B-83)
+  const per = (E[n - 1] - E[0]) / (n - 1), c0 = Math.max(E[0] - per, Math.min(E[0], p.clk.tr[0].t)), c = k => (k > 0 ? E[k - 1] : c0), V = {};
   for (const [role, r] of Object.entries(p.sig)) V[role] = column(r, E);
-  const on = (role, k, dflt = false) => (V[role] ? V[role][k] === '1' : dflt);
+  // a control that is a vector (a master's psel[1:0]): on when any bit of it is (B-84)
+  const wide = role => p.sig[role].width > 1, some = v => v != null && /^[0-9a-f]+$/.test(v) && /[1-9a-f]/.test(v);
+  const on = (role, k, dflt = false) => (V[role] ? V[role][k] === '1' || (wide(role) && some(V[role][k])) : dflt);
   const at = (role, k) => (V[role] ? V[role][k] : null);
   const when = t => (view ? view.when(t) : String(t));
   const D = { tx: [], ch: [], E };
@@ -208,7 +227,8 @@ const DECODE = {
       q.a.k <= x.k); if (wr) wr.b = x; }
     for (const q of writes) {
       const k0 = Math.min(q.a.k0, q.d ? q.d[0].k0 : q.a.k0), nb = q.d ? q.d.length : 0, rsp = q.b ? num(q.b.bresp) : 0;
-      D.tx.push(fin({ kind: 'W', err: rsp >= 2, label: `W ${hex(q.a.awaddr)} ← ${q.d ? hex(q.d[0].wdata) : '?'}${nb > 1 ? ' ×' + nb : ''}`,
+      D.tx.push(fin({ kind: 'W', err: rsp >= 2, addr: hex(q.a.awaddr), data: q.d ? hex(q.d[0].wdata) : '?', len: nb || 1,
+        label: `W ${hex(q.a.awaddr)} ← ${q.d ? hex(q.d[0].wdata) : '?'}${nb > 1 ? ' ×' + nb : ''}`,
         tip: (`write ${hex(q.a.awaddr)}${q.id != null ? ' id ' + hex(q.id) : ''}: ` +
             `${q.d ? q.d.map(x => hex(x.wdata)).join(' ') : 'no data'}${q.b ? ' → ' + q.b.label : ' (no response)'}`),
         phases: [q.a, ...(q.d || []), ...(q.b ? [q.b] : [])] }, k0, q.b ? q.b.k : null));
@@ -221,7 +241,8 @@ const DECODE = {
     }
     for (const q of reads) {
       const last = q.d[q.d.length - 1], err = q.d.some(x => num(x.rresp) >= 2);
-      D.tx.push(fin({ kind: 'R', err, label: `R ${hex(q.a.araddr)} → ${q.d.length ? hex(q.d[0].rdata) : '?'}${q.d.length > 1 ? ' ×' + q.d.length : ''}`,
+      D.tx.push(fin({ kind: 'R', err, addr: hex(q.a.araddr), data: q.d.length ? hex(q.d[0].rdata) : '?', len: q.d.length || 1,
+        label: `R ${hex(q.a.araddr)} → ${q.d.length ? hex(q.d[0].rdata) : '?'}${q.d.length > 1 ? ' ×' + q.d.length : ''}`,
         tip: `read ${hex(q.a.araddr)}${q.id != null ? ' id ' + hex(q.id) : ''}: ${q.d.map(x => hex(x.rdata)).join(' ') || 'no data'}${err ? ' (error)' : ''}`,
           phases: [q.a, ...q.d] }, q.a.k0, q.done ? last.k : null));
     }
@@ -233,30 +254,32 @@ const DECODE = {
     const last = x => (s ? x.tlast === '1' : x.endofpacket === '1'), hasLast = s ? !!p.sig.tlast : true;
     for (const x of bs) x.label = hex(s ? x.tdata : x.data);
     let pk = [];
-    const flush = open => { if (!pk.length) return; D.tx.push(fin({ kind: 'P', label: `${pk.length === 1 ? '' : pk.length + ' beats '}${pk[0].label}`,
+    const flush = open => { if (!pk.length) return; D.tx.push(fin({ kind: 'P', data: pk[0].label, len: pk.length,
+      label: `${pk.length === 1 ? '' : pk.length + ' beats '}${pk[0].label}`,
       tip: `${pk.length} beat${pk.length === 1 ? '' : 's'}: ${pk.slice(0, 16).map(x => x.label).join(' ')}${pk.length > 16 ? ' …' : ''}`, phases: pk.slice() },
       pk[0].k0, open ? null : pk[pk.length - 1].k)); pk = []; };
     for (const x of bs) { if (!s && x.startofpacket === '1') flush(true); pk.push(x); if (!hasLast || last(x)) flush(false); }
     flush(true);
   },
   apb({ p, n, E, c, V, on, at, D, chan, beats, fin }) {
-    const ph = chan('phase'); let ks = null;
+    const ph = chan('phase'); let ks = null, cut = false;   // cut: the dump begins inside the access, its setup not in it
     for (let k = 0; k < n; k++) {
       if (!on('psel', k)) { if (ks != null) aborted(k - 1); ks = null; continue; }
-      if (!on('penable', k)) { ks = k; ph.beats.push({ t0: c(k), t1: E[k], label: 'setup' }); continue; }
-      if (ks == null) ks = k;
+      if (!on('penable', k)) { ks = k; cut = false; ph.beats.push({ t0: c(k), t1: E[k], label: 'setup' }); continue; }
+      if (ks == null) { ks = k; cut = k === 0; }
       if (!on('pready', k, true)) continue;
-      const wr = on('pwrite', k), d = at(wr ? 'pwdata' : 'prdata', k), err = on('pslverr', k), waits = k - ks - 1;
-      ph.beats.push({ t0: E[ks], t1: E[k], label: waits ? `access +${waits}` : 'access' });
-      D.tx.push(fin({ kind: wr ? 'W' : 'R', err, label: `${wr ? 'W' : 'R'} ${hex(at('paddr', k))} ${wr ? '←' : '→'} ${hex(d)}`,
+      const wr = on('pwrite', k), d = at(wr ? 'pwdata' : 'prdata', k), err = on('pslverr', k), waits = Math.max(0, cut ? k - ks : k - ks - 1);
+      ph.beats.push({ t0: cut ? c(ks) : E[ks], t1: E[k], label: waits ? `access +${waits}` : 'access' });
+      D.tx.push(fin({ kind: wr ? 'W' : 'R', err, addr: hex(at('paddr', k)), data: hex(d),
+        label: `${wr ? 'W' : 'R'} ${hex(at('paddr', k))} ${wr ? '←' : '→'} ${hex(d)}`,
         tip: (`${wr ? 'write' : 'read'} ${hex(at('paddr', k))} ${wr ? '←' : '→'} ${hex(d)}, ${waits} wait ` +
-            `state${waits === 1 ? '' : 's'}${err ? ', PSLVERR' : ''}`) }, ks, k));
-      ks = null;
+            `state${waits === 1 ? '' : 's'}${err ? ', PSLVERR' : ''}${cut ? ', began before the dump' : ''}`) }, ks, k));
+      ks = null; cut = false;
     }
     // a transfer that does not end: PSEL dropped before PREADY (an error), or still waiting when the dump ends (open)
     function aborted(k1) {
       const wr = on('pwrite', ks), a = hex(at('paddr', ks)), d = wr ? ` ← ${hex(at('pwdata', ks))}` : ' → ?';
-      D.tx.push(fin({ kind: wr ? 'W' : 'R', err: k1 != null, label: `${wr ? 'W' : 'R'} ${a}${d}`,
+      D.tx.push(fin({ kind: wr ? 'W' : 'R', err: k1 != null, addr: a, data: wr ? hex(at('pwdata', ks)) : '?', label: `${wr ? 'W' : 'R'} ${a}${d}`,
         tip: `${wr ? 'write' : 'read'} ${a}${d}: ${k1 != null ? 'PSEL dropped before PREADY' : 'no PREADY by the end of the dump'}` }, ks, k1));
     }
     if (ks != null) aborted(null);
@@ -265,7 +288,7 @@ const DECODE = {
     const ad = chan('address'), da = chan('data'), rdy = k => (p.sig.hready ? on('hready', k) : on('hreadyout', k, true));
     let dp = null, burst = null, as = null;
     const close = () => { if (!burst) return; const x = burst, wr = x.wr, nb = x.d.length;
-      D.tx.push(fin({ kind: wr ? 'W' : 'R', err: x.err, label:
+      D.tx.push(fin({ kind: wr ? 'W' : 'R', err: x.err, addr: hex(x.addr), data: nb ? hex(x.d[0]) : '?', len: nb || 1, label:
         `${wr ? 'W' : 'R'} ${hex(x.addr)} ${wr ? '←' : '→'} ${nb ? hex(x.d[0]) : '?'}${nb > 1 ? ' ×' + nb : ''}`,
         tip: `${wr ? 'write' : 'read'} ${hex(x.addr)}${nb > 1 ? ` burst of ${nb}` : ''}: ${x.d.map(hex).join(' ')}${x.err ? ' (ERROR)' : ''}` }, x.k0, x.k1));
           burst = null; };
@@ -282,17 +305,20 @@ const DECODE = {
         if (tr === 2 || !burst) { close(); burst = { addr: at('haddr', k), wr: on('hwrite', k), d: [], k0: as, k1: null, err: false }; }
         ad.beats.push({ t0: c(as), t1: E[k], label: hex(at('haddr', k)) });
         dp = { k, wr: on('hwrite', k) }; as = null;
-      } else if (!act) { as = null; if (!dp) close(); }
+      } else if (!act) { as = null; if (!dp && !(tr === 1 && on('hsel', k, true))) close(); }   // BUSY (1): the burst goes on (B-85)
     }
     close();
   },
   avmm({ p, n, E, c, V, on, at, D, chan, beats, fin }) {
-    const cmd = chan('command'), rsp = chan('response'), pend = []; let ks = null;
+    const cmd = chan('command'), rsp = chan('response'), pend = []; let ks = null, wb = null;   // wb: a burst write, its beats come with no address
+    const wrote = k1 => { const q = wb, nb = q.d.length; wb = null; D.tx.push(fin({ kind: 'W', addr: hex(q.addr), data: hex(q.d[0]), len: nb,
+      label: `W ${hex(q.addr)} ← ${hex(q.d[0])}${nb > 1 ? ' ×' + nb : ''}`,
+      tip: `write ${hex(q.addr)} ← ${q.d.map(hex).join(' ')}${nb < q.want ? ` (${nb} of ${q.want} beats)` : ''}` }, q.k0, k1)); };
     for (let k = 0; k < n; k++) {
       const rd = on('read', k), wr = on('write', k);
       if (V.readdatavalid && on('readdatavalid', k) && pend.length) {   // a read beat to the oldest read
         const q = pend[0], v = at('readdata', k); q.d.push(v); rsp.beats.push({ t0: c(k), t1: E[k], label: hex(v) });
-        if (q.d.length >= q.want) { pend.shift(); D.tx.push(fin({ kind: 'R', label:
+        if (q.d.length >= q.want) { pend.shift(); D.tx.push(fin({ kind: 'R', addr: hex(q.addr), data: hex(q.d[0]), len: q.d.length, label:
           `R ${hex(q.addr)} → ${hex(q.d[0])}${q.d.length > 1 ? ' ×' + q.d.length : ''}`, tip: `read ${hex(q.addr)}: ${q.d.map(hex).join(' ')}` }, q.k0, k)); }
       }
       if (!rd && !wr) { ks = null; continue; }
@@ -300,19 +326,25 @@ const DECODE = {
       if (on('waitrequest', k)) continue;
       const a = at('address', k);
       cmd.beats.push({ t0: c(ks), t1: E[k], label: `${wr ? 'W' : 'R'} ${hex(a)}` });
-      if (wr) D.tx.push(fin({ kind: 'W', label: `W ${hex(a)} ← ${hex(at('writedata', k))}`, tip: `write ${hex(a)} ← ${hex(at('writedata', k))}` }, ks, k));
+      if (wr) {
+        if (!wb) wb = { addr: a, k0: ks, d: [], want: Math.max(1, num(at('burstcount', k)) || 1) };
+        wb.d.push(at('writedata', k)); if (wb.d.length >= wb.want) wrote(k);
+      }
       else if (V.readdatavalid) pend.push({ addr: a, k0: ks, d: [], want: Math.max(1, num(at('burstcount', k)) || 1) });
-      else D.tx.push(fin({ kind: 'R', label: `R ${hex(a)} → ${hex(at('readdata', k))}`, tip: `read ${hex(a)} → ${hex(at('readdata', k))}` }, ks, k));
+      else D.tx.push(fin({ kind: 'R', addr: hex(a), data: hex(at('readdata', k)), label: `R ${hex(a)} → ${hex(at('readdata', k))}`,
+        tip: `read ${hex(a)} → ${hex(at('readdata', k))}` }, ks, k));
       ks = null;
     }
-    for (const q of pend) D.tx.push(fin({ kind: 'R', label: `R ${hex(q.addr)} → ?`, tip: `read ${hex(q.addr)}: no data yet` }, q.k0, null));
+    if (wb) wrote(null);
+    for (const q of pend) D.tx.push(fin({ kind: 'R', addr: hex(q.addr), data: '?', label: `R ${hex(q.addr)} → ?`,
+      tip: `read ${hex(q.addr)}: no data yet` }, q.k0, null));
   },
   wb({ p, n, E, c, V, on, at, D, chan, beats, fin }) {
     const slave = /_i$/.test(leafOf(p.sig.cyc)), wd = slave ? 'dat_i' : 'dat_o', rdn = slave ? 'dat_o' : 'dat_i';
     const req = chan('request'), ack = chan('ack'), pipe = !!p.sig.stall, pend = []; let ks = null;
     const done = k => on('ack', k) || on('err', k) || on('rty', k);
     // requests without their ack: CYC dropped (an error at k1), or the dump ended (open)
-    const unacked = (qs, k1) => { for (const q of qs) D.tx.push(fin({ kind: q.wr ? 'W' : 'R', err: k1 != null,
+    const unacked = (qs, k1) => { for (const q of qs) D.tx.push(fin({ kind: q.wr ? 'W' : 'R', err: k1 != null, addr: hex(q.a), data: q.wr ? hex(q.d) : '?',
       label: `${q.wr ? 'W' : 'R'} ${hex(q.a)} ${q.wr ? '← ' + hex(q.d) : '→ ?'}`,
       tip: `${q.wr ? 'write' : 'read'} ${hex(q.a)}: ${q.stalled ? 'stalled, never accepted' : 'no ack'}` +
         (k1 != null ? ', CYC dropped' : ' by the end of the dump') },
@@ -325,9 +357,9 @@ const DECODE = {
           if (!on('stall', k)) { const wr = on('we', k), a = at('adr', k); req.beats.push({ t0: c(ks), t1: E[k], label: `${wr ? 'W' : 'R'} ${hex(a)}` });
             pend.push({ a, wr, d: at(wd, k), k0: ks }); ks = null; } } else ks = null;
         if (done(k) && pend.length) {
-          const q = pend.shift(), v = q.wr ? q.d : at(rdn, k), err = !on('ack', k);
+          const q = pend.shift(), err = !on('ack', k), v = q.wr ? q.d : err ? null : at(rdn, k);   // a read ended by ERR / RTY has no data (B-85)
           ack.beats.push({ t0: c(k), t1: E[k], label: on('ack', k) ? 'ack' : on('err', k) ? 'err' : 'rty' });
-          D.tx.push(fin({ kind: q.wr ? 'W' : 'R', err, label: `${q.wr ? 'W' : 'R'} ${hex(q.a)} ${q.wr ? '←' : '→'} ${hex(v)}`,
+          D.tx.push(fin({ kind: q.wr ? 'W' : 'R', err, addr: hex(q.a), data: hex(v), label: `${q.wr ? 'W' : 'R'} ${hex(q.a)} ${q.wr ? '←' : '→'} ${hex(v)}`,
             tip: `${q.wr ? 'write' : 'read'} ${hex(q.a)} ${q.wr ? '←' : '→'} ${hex(v)}${err ? ' (' + (on('err', k) ? 'ERR' : 'RTY') + ')' : ''}` }, q.k0, k));
         }
         continue;
@@ -336,9 +368,9 @@ const DECODE = {
       if (ks == null) ks = k;
       const wr = on('we', k), a = at('adr', k);
       if (!done(k)) continue;   // classic: the strobe until ack / err / rty
-      const v = at(wr ? wd : rdn, k), err = !on('ack', k);
+      const err = !on('ack', k), v = wr ? at(wd, k) : err ? null : at(rdn, k);
       req.beats.push({ t0: c(ks), t1: E[k], label: `${wr ? 'W' : 'R'} ${hex(a)}` });
-      D.tx.push(fin({ kind: wr ? 'W' : 'R', err, label: `${wr ? 'W' : 'R'} ${hex(a)} ${wr ? '←' : '→'} ${hex(v)}`,
+      D.tx.push(fin({ kind: wr ? 'W' : 'R', err, addr: hex(a), data: hex(v), label: `${wr ? 'W' : 'R'} ${hex(a)} ${wr ? '←' : '→'} ${hex(v)}`,
         tip: (`${wr ? 'write' : 'read'} ${hex(a)} ${wr ? '←' : '→'} ${hex(v)}, ${k - ks} wait ` +
           `state${k - ks === 1 ? '' : 's'}${err ? ' (' + (on('err', k) ? 'ERR' : 'RTY') + ')' : ''}`) }, ks, k));
       ks = null;
@@ -354,10 +386,12 @@ const DECODE = {
       const q = A[i]; if (!q || q.k > x.k) continue;
       i++;
       const wr = q.we === '1', v = wr ? q.wdata : x.rdata;
-      D.tx.push(fin({ kind: wr ? 'W' : 'R', err: x.err === '1', label: `${wr ? 'W' : 'R'} ${hex(q.addr)} ${wr ? '←' : '→'} ${hex(v)}`,
+      D.tx.push(fin({ kind: wr ? 'W' : 'R', err: x.err === '1', addr: hex(q.addr), data: hex(v),
+        label: `${wr ? 'W' : 'R'} ${hex(q.addr)} ${wr ? '←' : '→'} ${hex(v)}`,
         tip: `${wr ? 'write' : 'read'} ${hex(q.addr)} ${wr ? '←' : '→'} ${hex(v)}${x.err === '1' ? ' (err)' : ''}` }, q.k0, x.k));
     }
-    for (; i < A.length; i++) D.tx.push(fin({ kind: A[i].we === '1' ? 'W' : 'R', label: A[i].label + ' …', tip: 'no response yet' }, A[i].k0, null));
+    for (; i < A.length; i++) D.tx.push(fin({ kind: A[i].we === '1' ? 'W' : 'R', addr: hex(A[i].addr),
+      data: A[i].we === '1' ? hex(A[i].wdata) : '?', label: A[i].label + ' …', tip: 'no response yet' }, A[i].k0, null));
   },
 };
 DECODE.avst = DECODE.axis;
@@ -432,11 +466,8 @@ function portRows(st, p, D, opt) {
 
 /* ---------------- the list of transfers under the waves, bus_list ---------------- */
 const TX_MAX = 500, KINDS = ['R', 'W', 'P', 'err'];   // the rows the list draws (the rest: CSV, bus_list); its kind filter
-// a transfer's columns, out of its label ("W 0x4 ← 0xcafe ×2", "R 0x8 → 0x1 …"; a packet: its label is the data)
-const txCols = x => {
-  const m = /^([RW]) (\S+) [←→] (\S+?)(?: ×(\d+))?(?: …)?$/.exec(x.label || '');
-  return { addr: m ? m[2] : '', data: m ? m[3] : x.kind === 'P' ? x.label : '', len: m && m[4] ? +m[4] : 1 };
-};
+// a transfer's columns, as its decoder gives them: the address, the (first) data, its beats
+const txCols = x => ({ addr: x.addr || '', data: x.data || '', len: x.len || 1 });
 const csvCell = v => { const t = v == null ? '' : String(v); return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
 class TxList {
   constructor(b) {
@@ -536,7 +567,7 @@ class Buses {
   list() {
     if (this.ports) return this.ports;
     const v = this.v, ports = findPorts(v.M, v.S), base = r => { const q = r.orig || r; return q.dupOf || q.of || q; };
-    const rowsOf = p => Object.values(p.sig).concat(p.clk ? [p.clk] : []).filter(Boolean).map(base);
+    const rowsOf = p => Object.values(p.sig).concat(p.clk ? [p.clk] : []).filter(r => r && !r.constant).map(base);
     if (v.lazy && v.needWhole && !this.read && ports.some(p => rowsOf(p).some(r => r.lazy || r.sum))) {
       // once: the rows read whole port by port (one that cannot be read or is too busy leaves the others theirs: review
       // 2026-11-18 B-17), the ports found and decoded again then
@@ -546,6 +577,9 @@ class Buses {
         this.ports = null; if (this.txl) this.txl.render(); v.renderNames(); v.draw(); });
       return [];
     }
+    if (ports.noClk.length && !this.saidClk) { this.saidClk = true;
+      v.log('info', `buses: no clock found for ${ports.noClk.slice(0, 5).join(', ')}${ports.noClk.length > 5 ? ` and ${ports.noClk.length - 5} more` : ''}: ` +
+        'not decoded; "buses" with "clock" names it', { quiet: true }); }
     this.ports = ports.map(p => {
       p.D = decode(p, v);
       const busy = rowsOf(p).find(r => r.lazy || r.sum);
@@ -573,7 +607,7 @@ class Buses {
   // a transaction: the cursor at its start, its range measured, the port's signals highlighted
   select(p, x) {
     const v = this.v; this.sel = x; this.selPort = p;
-    v.extraPicks = new Map(Object.values(p.sig).concat(p.clk).map(r => [r, 'hl8']));
+    v.extraPicks = new Map(Object.values(p.sig).concat(p.clk).filter(r => r && !r.constant).map(r => [r, 'hl8']));
     v.moveTo(x.t0, x.t0 < v.t0 || x.t1 > v.t0 + v.span ? { left: x.t0 - v.span * 0.2 } : {});
     v.renderNames(); v.setRange(x.t0, x.t1); if (this.txl) this.txl.mark();
     v.toast(`${p.name}: ${x.label}${x.lat != null ? ` · ${x.lat} cycles` : ''}${x.err ? ' · error' : ''}`);

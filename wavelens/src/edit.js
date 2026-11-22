@@ -87,8 +87,13 @@ const idOk = (x, what) => { if (x != null && x !== 'all' && !isNum(x)) fail(`id:
   `not ${JSON.stringify(x)}; a new one: no id`); };
 
 const cmdColor = a => { if (a.color && !colorOk(a.color)) fail(`"${a.color}" is no colour`); return a.color || null; };
-command('cursor', 't', 'the cursor to t; the window follows', (v, a) => { v.setCursor(cmdTime(v, a.t)); return { t: v.cursor }; });
-command('cursor2', 't', 'the second cursor at t (null: none)', (v, a) => { v.setCursor2(a.t == null ? null : cmdTime(v, a.t)); return { t: v.cursor2 }; });
+// the time a cursor went to, outside: true when the one asked is past the waves' ends (a marker there is refused: review 2026-11-22 B-63)
+const saidOutside = (asked, got) => ({ t: got, ...(asked != null && got != null && Math.abs(asked - got) > 1e-9 * Math.max(1, Math.abs(asked)) ?
+  { outside: true } : {}) });
+command('cursor', 't', 'the cursor to t; the window follows -> {t, outside: true when t is past the waves (it goes to their end)}', (v, a) => {
+  const t = cmdTime(v, a.t); v.setCursor(t); return saidOutside(t, v.cursor); });
+command('cursor2', 't', 'the second cursor at t (null: none)', (v, a) => { const t = a.t == null ? null : cmdTime(v, a.t); v.setCursor2(t);
+  return saidOutside(t, v.cursor2); });
 command('view', 'from? to? at? span?', 'the window: from … to, or span around at (default the cursor)', (v, a) => {
   const full = v.M.t1 - v.M.t0;
   if (a.from != null || a.to != null) {
@@ -123,7 +128,8 @@ command('bookmark', 'n? t? signal? text? label? color? lift? top? link? go? dele
   'of the waves (a signal\'s or module\'s path; null: none; the view\'s own bookmarks take the row at the top); go: the waves to it as 1–9 go; ' +
   'delete: bookmark n goes ' +
   '(n "all": every one, with the arrows)', (v, a) => {
-  if (a.n != null && !(a.n === 'all' && a.delete) && !isNum(a.n)) fail(`n: a bookmark number (1, 2 …), not ${JSON.stringify(a.n)}`);
+  if (a.n != null && !(a.n === 'all' && a.delete) && !(isNum(a.n) && Number.isInteger(+a.n) && +a.n >= 1 && +a.n <= 1e6))
+    fail(`n: a bookmark number (1, 2 …), not ${JSON.stringify(a.n)}`);
   if (a.delete) {
     if (a.n === 'all') { v.bms = []; v.arrows = []; v.changed(true); return { deleted: 'all' }; }
     const b = v.bms.find(x => x.n === +a.n); if (!b) fail(`no bookmark ${a.n} (there are: ${nums(v)})`);
@@ -268,6 +274,7 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
     if (s.bit != null && s.of && !w.bitsOpen.has(s.of.full)) { w.setBits(s.of, true, true); w.saveRows(); }   // a bit of a bus folded: shown
     if (s.anc.some(id => w.collapsed.has(id))) { s.anc.forEach(id => w.collapsed.delete(id)); w.foldTouched = true; }
     w.select(s); w.renderNamesNow(); w.draw();
+    if (w.sel !== s) w.toast(`${s.full} is hidden (or left out by Only): not selected`);   // (USAGE: said: review 2026-11-22 B-22)
     if (w.vis.includes(s) && !w.inSight(s)) w.centerRow(s);
   }
   w.draw();
@@ -698,25 +705,34 @@ command('find', 'query case? word? regex? highlight? open? mask?', 'the find fie
 const gapLenOk = (x, zero) => (typeof x === 'number' || typeof x === 'string') && (n => isFinite(n) && (zero ? n >= 0 : n > 0))(gapLen(x, 1));
 function gapsOk(a) {
   for (const k of ['on', 'only', 'view']) if (a[k] != null && typeof a[k] !== 'boolean') fail(`gaps: ${k}: true or false`);
-  for (const [k, lo] of [['idle', 'more than 0'], ['keep', null]]) if (a[k] !== undefined && !gapLenOk(a[k], !lo))
-    fail(`gaps: ${k}: clock cycles${lo ? ` (${lo})` : ''} or a time ("100ns"), not ${JSON.stringify(a[k])}`);
+  if (a.idle !== undefined && !gapLenOk(a.idle, false)) fail(`gaps: idle: clock cycles (more than 0) or a time ("100ns"), not ${JSON.stringify(a.idle)}`);
+  if (a.keep !== undefined && !((typeof a.keep === 'number' || typeof a.keep === 'string') && keepOk(a.keep)))
+    fail(`gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not ${JSON.stringify(a.keep)}`);
   if (a.count != null && !GAP_COUNTS.includes(a.count)) fail(`gaps: count: one of ${GAP_COUNTS.join(', ')}, not ${JSON.stringify(a.count)}`);
   for (const k of ['signals', 'aux']) if (a[k] != null && typeof a[k] !== 'string' && !(Array.isArray(a[k]) && a[k].every(s => typeof s === 'string')))
     fail(`gaps: ${k}: names or * patterns (a list, or a text with commas), not ${JSON.stringify(a[k])}`);
   if (a.clock != null && typeof a.clock !== 'string') fail(`gaps: clock: a signal's name, not ${JSON.stringify(a.clock)}`);
 }
 command('gaps', 'on? idle? keep? signals? clock? aux? only? count? view? reset?', 'the gaps of the picture and WaveDrom (the menu\'s Gaps): on, ' +
-  'idle and keep (cycles or a time), the signals they follow, the clock they count, aux (changes counted), only, count (clock edges off), view (on the ' +
-  'waves too); reset. Expressions with gap (expr) have them on, gapBy says which; on or view false, or reset, takes it off them', (v, a) => {
+  'idle and keep (cycles or a time; keep "2:4": two before a change, four after), the signals they follow, the clock they count, ' +
+  'aux (changes counted), only, count (clock edges off), view (on the waves too); reset. Expressions with gap (expr) have them on, ' +
+  'gapBy says which; on or view false, or reset, takes it off them', (v, a) => {
   gapsOk(a);
+  v.flushHeld();   // the rows as they are now (an expression's row ƒ the gaps follow, made in this run)
+  // a clock that is no 1-bit signal of the page: refused, nothing changed; the names that find no row: said (they were taken
+  // without a word, the gaps by every row, review 2026-11-21 B-27)
+  const all = [...v.M.rows, ...(v.rowsAll || v.allRows())];
+  if (a.clock != null) { const c = gapRefs(all, [a.clock], false)[0];   // (a row of a large dump not read yet too)
+    if (!c) fail(`gaps: clock: no signal ${JSON.stringify(a.clock)}`); if (c.width !== 1) fail(`gaps: clock: ${c.full} is not a 1-bit signal`); }
+  const missing = ['signals', 'aux'].flatMap(k => (a[k] != null ? prefixes(a[k]) : []).filter(n => !gapRefs(all, [n], false).length));
   if (a.reset) v.setGaps(null);
   const map = { on: 'gaps', idle: 'gapIdle', keep: 'gapKeep', signals: 'gapSignals', clock: 'gapClock', aux: 'gapAux', only: 'gapOnly', count: 'gapCount',
     view: 'gapView' };
   const o = Object.fromEntries(Object.entries(map).filter(([k]) => a[k] !== undefined).map(([k, g]) => [g, a[k]]));
   if (Object.keys(o).length) v.setGaps(o);
-  v.flushHeld();   // the rows as they are now (an expression's row ƒ the gaps follow, made in this run)
+  v.flushHeld();
   const cut = v.gapParts(50);   // on the waves: what they leave
-  return { gaps: v.gapOpt(), ...(cut ? { cut } : {}) };
+  return { gaps: v.gapOpt(), ...(cut ? { cut } : {}), ...(missing.length ? { missing } : {}) };
 });
 command('cycles', 'on? clock? zero? reset?', 'the clock cycles in a band under the time axis (the menu\'s Cycles): on, the clock counted (a ' +
   '1-bit signal), zero: the time of cycle 0 (the rising edge at or after it), null the first edge; reset: as the page sets them', (v, a) => {
@@ -833,6 +849,13 @@ Object.assign(WaveView.prototype, {
     if (p === this.undoCur) return;
     this.undoS.push(this.undoCur); if (this.undoS.length > UNDO_N) this.undoS.shift();
     this.redoS = []; this.undoCur = p; this.undoShow();
+  },
+  // the history of the viewer before (⟳, a new dump over the view, the sources read again): it goes on; the base is what the kept
+  // state gave (review 2026-11-22 B-14: ctrl+Z took back the Only and the highlight that ⟳ itself restored)
+  undoTake(old) {
+    if (old && Array.isArray(old.undoS)) { this.undoS = [...old.undoS]; this.redoS = [...(old.redoS || [])]; }
+    this.undoCur = this.undoPart(); this.undoShow();
+    return this;
   },
   async undo(dir = -1) {   // -1: undo, 1: redo -> what changed back ('' nothing done)
     if (this.undoCur == null || this.undoing) return '';
@@ -1021,7 +1044,7 @@ Object.assign(WaveView.prototype, {
     for (const g of this.ugroups) {
       let c = cache.get(g);
       if (!c) { c = { row: { type: 'group', id: ++XID, user: true }, kids: new Map() }; cache.set(g, c); }
-      const gr = c.row, kids = g.signals.map(f => by.get(f)).filter(Boolean);
+      const gr = c.row, kids = g.signals.map(f => by.get(f) || (/\[\d+\]$/.test(f) ? this.sigByPath(f) : null)).filter(Boolean);   // a bit of a bus too
       Object.assign(gr, { name: g.name, path: '@' + g.name, full: '@' + g.name, title: g.divider ? 'a divider of your groups' :
         `your group: ${kids.length} signal${kids.length === 1 ? '' : 's'}` });
       if (g.divider) gr.cls = 'ugdiv'; else delete gr.cls;
@@ -1089,6 +1112,37 @@ if (typeof document !== 'undefined') {
   window.addEventListener('blur', undoLater);
   document.addEventListener('keydown', undoKey);
 }
+// a state with a revision's delta applied (tools/wavepage.py state_delta): {key: {"=": value} | {"+": [...], "-": [...]} |
+// {"{}": {k: v}, "x": [k]}}; a list's items by their JSON (a bookmark by its number too: the delta's wins), the rest as given
+function stateDelta(st, delta) {
+  const J = x => (Array.isArray(x) ? `[${x.map(J).join(',')}]` : x && typeof x === 'object' ?
+    `{${Object.keys(x).sort().map(k => JSON.stringify(k) + ':' + J(x[k])).join(',')}}` : JSON.stringify(x ?? null));
+  const out = Object.assign({}, st);
+  for (const [k, d] of Object.entries(delta || {})) {
+    if (!d || typeof d !== 'object') continue;
+    if ('=' in d) { out[k] = d['=']; continue; }
+    if ('+' in d || '-' in d) {
+      // a bookmark the delta changed (its number among the gone ones) is replaced; one of yours with the number of a new one
+      // keeps it, the new one takes the next free number
+      const gone = new Set((d['-'] || []).map(J)), add = d['+'] || [], bm = k === 'bookmarks';
+      const goneN = new Set((d['-'] || []).map(x => x && x.n).filter(n => n != null));
+      const list = (Array.isArray(out[k]) ? out[k] : []).filter(x => !gone.has(J(x)) && !(bm && x && goneN.has(x.n) && add.some(y => y && y.n === x.n)));
+      for (let x of add) {
+        if (list.some(y => J(y) === J(x))) continue;
+        if (bm && x && list.some(y => y && y.n === x.n)) x = Object.assign({}, x, { n: Math.max(...list.map(y => +y.n || 0)) + 1 });
+        list.push(x);
+      }
+      out[k] = k === 'bookmarks' ? list.sort((a, b) => a.n - b.n) : list;
+      continue;
+    }
+    if ('{}' in d || 'x' in d) {
+      const o = Object.assign({}, out[k] && typeof out[k] === 'object' && !Array.isArray(out[k]) ? out[k] : {}, d['{}'] || {});
+      for (const x of d.x || []) delete o[x];
+      out[k] = o;
+    }
+  }
+  return out;
+}
 let EDITS;
 function pageEdits() {
   if (EDITS !== undefined) return EDITS;
@@ -1135,8 +1189,16 @@ Object.assign(WaveView.prototype, {
   async applyEdits() {
     const E = pageEdits(), e = E && E[this.editKey()], key = 'wavelens.edits:' + this.storeId;
     if (!e || !e.state) return null;
-    let st = e.state, seen = false;
-    try { seen = localStorage.getItem(key) === String(e.rev); } catch (err) { /* no storage: all of it every time */ }
+    let st = e.state, seen = false, had = null;
+    try { had = localStorage.getItem(key); seen = had === String(e.rev); } catch (err) { /* no storage: all of it every time */ }
+    // a revision after the one this browser applied, with what each changed (viewedit.py's "deltas"): only that, over what
+    // you did here since — a bookmark of an agent added to yours, not your view replaced (review 2026-11-22 B-42)
+    const ds = !seen && had && Array.isArray(e.deltas) ? e.deltas : null, at = ds ? ds.findIndex(d => d && d.from === had) : -1;
+    if (at >= 0) {
+      let cur = this.state(); const keys = new Set();
+      for (const d of ds.slice(at)) { cur = stateDelta(cur, d.delta || {}); Object.keys(d.delta || {}).forEach(k => keys.add(k)); }
+      st = Object.fromEntries([...keys].filter(k => k in cur).map(k => [k, cur[k]]));
+    }
     const w = this.M.src && this.M.src.meta && this.M.src.meta.waves, stamp = x => String(x.rev).split('@')[1] || '';
     if (this.S.sharedMarkers && w && st.markers !== undefined && typeof WAVES !== 'undefined') {   // shared: the newest edits of the dump's markers win
       const best = Object.entries(E).filter(([k, x]) => x && x.state && x.state.markers !== undefined && WAVES[k] && WAVES[k].meta && WAVES[k].meta.waves === w)
@@ -1156,7 +1218,8 @@ Object.assign(WaveView.prototype, {
         this.center(this.cursor); this.draw(); }
       try { localStorage.setItem(key, String(e.rev)); } catch (err) { /* private mode */ }
       const cfg = String(e.rev).startsWith('cfg-');   // its config's state: no toast unless a name of it is not here
-      if (!seen && (!cfg || miss.length)) this.toast((cfg ? 'the config\'s state' : `the page's edits applied (${String(e.rev).split('@')[0]})`) +
+      if (!seen && (!cfg || miss.length)) this.toast((cfg ? 'the config\'s state' : `the page's edits applied (${String(e.rev).split('@')[0]}` +
+        `${at >= 0 ? `: ${Object.keys(st).join(', ')}, over yours` : ''})`) +
         (miss.length ? ` · not in these waves: ${miss.slice(0, 3).join(', ')}` : ''));
       if (!seen && miss.length) this.log('warning', `${cfg ? 'the config\'s state' : 'the page\'s edits'}: not in these waves: ${miss.join(', ')}`);
       return miss;
@@ -1168,7 +1231,8 @@ Object.assign(WaveView.prototype, {
 // WaveLens.live('8742:<token>' or 'http://127.0.0.1:8742/?token=…'); a page that carries the link (view_live writes
 // <script type="application/json" id="wavelens-live">{"port", "token"}</script>) or is opened with #wavelens-live=8742:<token>
 // connects by itself. The page says which viewers it has (POST /hello), takes commands as server-sent events (GET
-// /events: {rid, view, ops}) and answers each with the results of view.run (POST /reply). Plain-text bodies (no CORS
+// /events: {rid, view, ops}), says it starts each (POST /ack: the server may have withdrawn it) and answers it with the results of
+// view.run (POST /reply). Plain-text bodies (no CORS
 // preflight), the token in every request; the server listens on 127.0.0.1 only. No agent there: five tries, then the
 // button in the bar (○ live) tries again. WaveLens.live(null): off. The page's path is its file's, or WAVELENS_PATH (the VS Code
 // extension's tab: the dump's path on the host).
@@ -1190,7 +1254,7 @@ let liveT = 0;
 function liveHello() {   // the viewers again (a lazy one built, a dump opened): once per frame
   if (!LIVE.es || liveT) return;
   liveT = setTimeout(() => { liveT = 0; if (LIVE.es) livePost('hello', { path: G.WAVELENS_PATH || decodeURIComponent(location.pathname),
-    url: location.href.split('#')[0], title: document.title, views: liveViews() }); }, 0);
+    url: location.href.split('#')[0], title: document.title, views: liveViews(), ack: true }); }, 0);
 }
 function liveShow() {
   for (const v of VIEWS) {
@@ -1220,6 +1284,9 @@ function live(url) {
       let m = {}, results;
       try {
         m = JSON.parse(e.data);
+        // it starts: the server is told; withdrawn meanwhile (it took too long to come: the page's file has it), it is not run (B-59)
+        const a = await livePost('ack', { rid: m.rid }), j = a && a.ok ? await a.json().catch(() => null) : null;
+        if (j && j.go === false) return;
         const vs = [...VIEWS].filter(v => v.root.isConnected);
         const v = m.view != null && m.view !== '' ? vs.find(x => x.editKey() === m.view) : vs.length === 1 ? vs[0] : null;
         if (!v) fail(m.view ? `no viewer "${m.view}" here (${vs.map(x => x.editKey()).join(', ')})` : `${vs.length} viewers here: give view (${vs.map(x =>

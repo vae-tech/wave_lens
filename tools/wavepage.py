@@ -85,6 +85,29 @@ def tidy(x):
     return x
 
 
+DELTAS = 20   # the revisions' deltas a page keeps (a browser that saw an older one takes the whole state)
+
+
+def state_delta(old, new):
+    """What turns state old into new, key by key (edit.js stateDelta applies it to a browser's state): {key: {"=": value}}
+    a value set (null: none); a list {"+": [items], "-": [items]} its items added and gone (by their JSON; a bookmark by its
+    number too); an object {"{}": {k: value}, "x": [k]} its entries set and gone."""
+    J = lambda x: json.dumps(x, sort_keys=True)
+    out = {}
+    for k in sorted(set(old) | set(new)):
+        a, b = old.get(k), new.get(k)
+        if J(a) == J(b):
+            continue
+        if isinstance(a, list) and isinstance(b, list):
+            sa, sb = {J(x) for x in a}, {J(x) for x in b}
+            out[k] = {'+': [x for x in b if J(x) not in sa], '-': [x for x in a if J(x) not in sb]}
+        elif isinstance(a, dict) and isinstance(b, dict):
+            out[k] = {'{}': {x: b[x] for x in b if x not in a or J(a[x]) != J(b[x])}, 'x': [x for x in a if x not in b]}
+        else:
+            out[k] = {'=': b}
+    return out
+
+
 # ---------------- pages ----------------
 OLD_PAGE_RE = re.compile(r'window\.WAVEFW_CONFIG|id="wavefw-edits"|\bWaveFW\.')
 
@@ -110,6 +133,8 @@ class Page:
             fail(f'{path}: its waves are not JSON ({e})')
         s = re.search(r'<script>window\.WAVELENS_CONFIG = (.*?);</script>', self.text, re.S)
         self.settings = json.loads(s.group(1)) if s else {}
+        v = re.search(r"WaveLens = \{ version: '([\d.]+)'", self.text)   # the viewer the page was built with
+        self.version = v.group(1) if v else None
         e = EDITS_RE.search(self.text)
         try:
             self.edits = json.loads(e.group(1)) if e else {}
@@ -119,6 +144,17 @@ class Page:
         if not isinstance(views, dict) or not all(isinstance(x, dict) and isinstance(x.get('state', {}), dict) for x in views.values()):
             fail(f'{path}: its edits are not {{"views": {{view: {{"rev", "state"}}}}}}: make it again or remove the wavelens-edits block')
         self.edits.setdefault('views', {})
+
+    def old_note(self):
+        """A page of an older WaveLens than this tool: what its viewer does not know (a command newer than it) does nothing there, the
+        answer being the same (review 2026-11-22 B-54) -> the line, or None."""
+        from common import version
+        mine, page = version(), self.version
+        n = lambda v: tuple(int(x) for x in v.split('.')) if v and re.fullmatch(r'\d+(\.\d+)+', v) else None
+        if n(mine) and n(page) and n(page) < n(mine):
+            return (f'{os.path.basename(self.path)} is a page of WaveLens {page}, this tool is of {mine}: a command newer than the page does nothing '
+                    'there (make html / mkhtml.py makes it again)')
+        return None
 
     def view(self, key=None):
         """The key of a view: the one named, else the only one (an interactive one first)."""
@@ -137,12 +173,20 @@ class Page:
     def rev(self, key):
         return (self.edits['views'].get(key) or {}).get('rev')
 
-    def put(self, key, state):
-        """The view's edits replaced, a new revision (the viewer applies it once): -> the revision."""
+    def put(self, key, state, before=None):
+        """The view's edits replaced, a new revision (the viewer applies it once): -> the revision. before: the state these
+        commands began from — the revision also says what they changed ("deltas", the last DELTAS of them, each from the
+        revision before it), so a browser that applied that one changes only that, over what its user did since (review
+        2026-11-22 B-42: the whole state applied wiped it)."""
         old = str(self.rev(key) or '')
         n = int(old.split('@')[0].lstrip('r')) + 1 if re.match(r'r\d+@', old) else 1
         rev = f'r{n}@{datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}'
-        self.edits['views'][key] = {'rev': rev, 'state': tidy(state)}
+        prev = self.edits['views'].get(key) or {}
+        entry = {'rev': rev, 'state': tidy(state)}
+        if before is not None and old:
+            hist = [d for d in prev.get('deltas') or [] if isinstance(d, dict)] if isinstance(prev.get('deltas'), list) else []
+            entry['deltas'] = (hist + [{'from': old, 'delta': state_delta(tidy(before), tidy(state))}])[-DELTAS:]
+        self.edits['views'][key] = entry
         return rev
 
     def save(self):

@@ -31,9 +31,13 @@ function roots() {
 // The bundled ones only on the host they are built for: on macOS or Linux arm64 neither starts (B-67)
 const OS_DIR = { linux: 'linux', win32: 'windows' };
 const hostOf = () => `${process.platform} ${process.arch}`;
+let SVA_AWAY = null;   // the setting wavelens.sva of another machine, said once
 function svaBin() {
   const set = vscode.workspace.getConfiguration('wavelens').get('sva');
-  if (set) return set;
+  // (a path of another machine — a Windows setting in a Remote-SSH / WSL window, and back: not there, the bundled one, said once;
+  // review 2026-11-22 B-70)
+  if (set && (!/[\\/]/.test(set) || exists(set))) return set;
+  if (set && SVA_AWAY !== set) { SVA_AWAY = set; log(`wavelens.sva: ${set} is not on this host (${hostOf()}): the bundled sva, or the PATH's`); }
   if (!OS_DIR[process.platform] || process.arch !== 'x64') return 'sva';   // none bundled for this host: the PATH's
   const ext = CTX.extensionPath, exe = process.platform === 'win32' ? 'sva.exe' : 'sva';
   for (const p of [path.join(ext, 'bin', exe), path.join(ext, '..', 'bin', `${OS_DIR[process.platform]}-x86_64`, exe)]) {
@@ -87,7 +91,9 @@ async function svaCandidates() {
   catch (e) { /* no workspace */ }
   if (win) add('C:\\Tools\\wavelens\\sva.exe', 'C:\\Tools\\wavelens');
   const list = [...seen.values()];
-  await Promise.all(list.map(async c => { c.why = await svaCheck(c.path); }));
+  // a program of an untrusted workspace is not run to ask it (review 2026-11-22 B-77)
+  const trusted = vscode.workspace.isTrusted !== false;
+  await Promise.all(list.map(async c => { c.why = !trusted && c.from === 'the workspace' ? 'not tried: a file of an untrusted workspace' : await svaCheck(c.path); }));
   return list.sort((a, b) => (a.why ? 1 : 0) - (b.why ? 1 : 0));   // the ones that run first
 }
 // the setting where it is set: the workspace's when it has one, else the user's
@@ -184,6 +190,17 @@ function lazyFor(file, size) {
   if (/\.json$/i.test(file)) return false;   // a piece of waves (x.wavelens.json): read whole
   return set === 'always' || (set !== 'never' && size >= (/\.fst$/i.test(file) ? LAZY_FST : LAZY_VCD));
 }
+// more value changes in an FST than a tab reads whole (sva vcd --counts; a CLI that cannot: not known)
+const FST_CHANGES = 3e6;
+function fstLong(file) {
+  return new Promise(ok => {
+    const p = cp.spawn(svaBin(), ['vcd', file, '--counts'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    let n = 0, buf = '', on = false;
+    p.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (l === '$comment wavelens counts') on = true; else if (l === '$end') on = false; else if (on) n += +(l.split(' ').pop()) || 0; } });
+    p.on('error', () => ok(false)); p.on('close', code => ok(code === 0 && n > FST_CHANGES));
+  });
+}
 const stamp = st => `${st.size}:${st.mtimeMs}`;   // a file's size and time: the same file, or written since
 // the setting wavelens.runsDir as a directory (review 2026-11-18 V-07): ~ and ${userHome} your home, ${workspaceFolder} the dump's
 // workspace folder (none: the dump's directory, base), a relative path under base; a Windows path (C:\runs) on a host of
@@ -218,7 +235,8 @@ async function convert(file, ext, what, args) {
           const p = cp.spawn(bin, args(bin, tmp), { stdio: ['ignore', 'ignore', 'pipe'] });
           let err = ''; p.stderr.on('data', d => { err += d; });
           p.on('error', e => no(new Error(noCli(bin, e))));
-          p.on('close', code => (code === 0 ? ok() : no(new Error(err.trim() || `${bin} ${args(bin, tmp)[0]}: exit ${code}`))));
+          p.on('close', code => (code === 0 ? ok() : no(new Error((err.trim() || `${bin} ${args(bin, tmp)[0]}: exit ${code}`) +
+            (/I\/O operation|unexpected end|UnexpectedEof|failed to fill/i.test(err) && /\.fst$/i.test(file) ? ' (is it still being written?)' : '')))));
         }));
       await fs.promises.rename(tmp, out);   // a revision's file is whole or not there (other windows share the directory)
     } catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e; }
@@ -231,13 +249,18 @@ async function convert(file, ext, what, args) {
 
 // the newest 16 conversions kept; one an open tab reads, or younger than ten minutes (another window's), stays
 async function evict(dir) {
-  const used = new Set([...TABS].flatMap(t => [t.src, t.fst])), now = Date.now(), all = [];
+  const used = new Set([...TABS].flatMap(t => [t.src, t.fst, ...[...t.served.values()].flatMap(x => [x.src, x.fst])])), now = Date.now(), all = [];
   for (const f of await fs.promises.readdir(dir).catch(() => [])) {
     const p = path.join(dir, f);
     try { const st = await fs.promises.stat(p); if (/\.(vcd|fst)$/.test(f) || now - st.mtimeMs > 86400e3) all.push([p, st.mtimeMs]); } catch (e) { /* gone */ }
   }
   all.sort((a, b) => b[1] - a[1]);
   for (const [p, t] of all.slice(16)) if (!used.has(p) && now - t > 600e3) await fs.promises.unlink(p).catch(() => {});
+  // the revisions of one file (a dump the simulation writes, read again each pause): the newest three, an older one gone a minute after it
+  const by = new Map();   // the source's key and the kind of file
+  for (const [p, t] of all) { const m = /^(.*?)-[^-]*(\.[^/\\]*)$/.exec(path.basename(p)), k = m ? m[1] + m[2] : p;
+    if (!by.has(k)) by.set(k, []); by.get(k).push([p, t]); }
+  for (const l of by.values()) for (const [p, t] of l.slice(3)) if (!used.has(p) && now - t > 60e3) await fs.promises.unlink(p).catch(() => {});
 }
 
 /* ---------------- a VCD as an FST beside it: sva fst (tb.vcd -> tb.fst, the FSM states of tb.types.json in it) ---------------- */
@@ -250,6 +273,10 @@ async function toFst(file, opts = {}) {
     return { ok: false, notes: [] };
   }
   const bin = svaBin(), fst = file.replace(/\.vcd$/i, '.fst'), notes = [];
+  if (!opts.quiet && exists(fst)) {   // an FST made another way (GTKWave, the simulator) is not written over unasked (review 2026-11-22 B-77)
+    const yes = 'Write over it', a = await vscode.window.showWarningMessage(`WaveLens: ${path.basename(fst)} is there already`, { modal: true }, yes);
+    if (a !== yes) return { ok: false, notes: [] };
+  }
   log(`${file} → ${path.basename(fst)}: ${bin} fst`);
   let said = '';
   // its lines of progress (sva: tb.vcd: progress: 40% …) in the log and the notification, not counted as notes; a run
@@ -345,12 +372,14 @@ const typesFile = f => f.replace(/\.(vcd|fst)$/i, '') + '.types.json';
 const LAST_STATE = 'lastState';   // workspaceState: the path of the state loaded last
 const PICKED = 'picked';   // workspaceState: the files the tabs' picks gave (the .sv files of Load assertions…), the ones reread reads
 const PICKED_MAX = 500;
+const SERVED = 6;   // the reads a tab still reads values of (the page of an earlier one until it is replaced)
 const GLOBAL_BAR = 'wavelens.bar';   // globalState: the bar of every tab {bar: the text of wavelens.bar, look: {toolsHidden, toolsFolded}}
 class Tab {
   constructor(uri, panel) {
     this.uri = uri; this.file = uri.fsPath; this.panel = panel; this.wait = new Map(); this.rid = 0; this.streams = new Map(); this.procs = new Set();
     this.reads = new Map(); this.codesQ = []; this.codesN = 0;   // the reads of signals (codes): by rid, waiting, running
     this.storeKey = 'store:' + uri.toString(); this.changed = new Map();
+    this.asks = 0; this.served = new Map();   // srcOf: its asks numbered, the reads served by their number (SERVED of them)
     // the tab's first page takes the last state when the dump has no view of its own; a page VS Code makes again later (the
     // tab moved to a window of its own: the html of when it opened) does not (source() says it, B-66)
     this.fresh = !Object.keys(this.storeNow()).length;
@@ -370,7 +399,9 @@ class Tab {
     const u = (root, f) => w.asWebviewUri(vscode.Uri.file(path.join(root, f))).toString();
     const name = path.basename(this.file), esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
     const json = s => JSON.stringify(s).replace(/</g, '\\u003c');
-    const host = { name, path: this.file, store: this.storeNow(), autoReload: !!vscode.workspace.getConfiguration('wavelens').get('autoReload'),
+    const folder = vscode.workspace.getWorkspaceFolder(this.uri), base = folder && folder.uri && folder.uri.fsPath;
+    const rel = typeof base === 'string' && path.relative(base, this.file);
+    const host = { name, path: this.file, link: rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : name, store: this.storeNow(), autoReload: !!vscode.workspace.getConfiguration('wavelens').get('autoReload'),
       theme: themeOf(), build: buildOf(), keysLeft: vscode.workspace.getConfiguration('wavelens').get('keysToVSCode') || [],
       lastState: CTX.workspaceState.get(LAST_STATE) || null, openLastState: !!vscode.workspace.getConfiguration('wavelens').get('openLastState'),
       config: cfgNow(), global: CTX.globalState.get(GLOBAL_BAR) || {} };
@@ -407,10 +438,9 @@ ${scripts}
   }
   // -> {src, name, lazy, store}: the URI the webview fetches now (an FST: its VCD text, converted when it changed; a large dump:
   // the header of its FST, lazy), the dump's store. The dump of now: a run shown (runs open) is A no more
-  async source() {
-    this.shown = null;
+  async source(ask = ++this.asks) {
     let o;
-    try { o = await this.srcOf(this.file, path.basename(this.file)); } catch (e) { this.report({ error: e.message }); throw e; }
+    try { o = await this.srcOf(this.file, path.basename(this.file), null, ask); } catch (e) { if (!e.superseded) this.report({ error: e.message }); throw e; }
     this.whole = !!o.note;   // read whole for want of the CLI: Set the sva program… offers a read again
     return Object.assign(o, { store: this.storeNow() });
   }
@@ -418,9 +448,14 @@ ${scripts}
   // its signals are read from when lazy (codes()), this.fstAt its size and time when its header was read -> {src, name, lazy}
   // A large VCD the CLI cannot make lazy (no sva on this host: Windows without wavelens.sva; one that fails on it): read whole,
   // as before the lazy reading, the reason in the log and on the page (note) -> the waves shown, never an empty tab
-  async srcOf(file, name) {
+  // The asks are numbered: one that ends after a later one was made changes nothing (the page shows the later ask's answer), and
+  // each answer's number (serial) is what the page's reads of its values name: the file it shows, not the one served last (B-69)
+  // ask: its number, taken when its message came (the order the page asked in, not the order the answers' reads got here)
+  async srcOf(file, name, shown, ask) {
     const size = (await fs.promises.stat(file)).size;
     let lazy = lazyFor(file, size), fst = null, at = null, f = null, note = '';
+    // a small FST of a long run is a large VCD text (105 kB of FST, 215 MB of it: review 2026-11-22 B-72): by its value changes
+    if (!lazy && /\.fst$/i.test(file) && (vscode.workspace.getConfiguration('wavelens').get('lazy') || 'auto') === 'auto' && await fstLong(file)) lazy = true;
     if (lazy) {
       try {
         fst = await fstOf(file);
@@ -430,8 +465,9 @@ ${scripts}
         if (/\.fst$/i.test(file)) throw e;   // an FST is read through the CLI only
         if (size > WHOLE_MAX) {
           offerSva(true);
-          throw new Error(`${name} is ${mb(size)}: too large to read whole (over ${mb(WHOLE_MAX)}) and no sva to read it lazy: ` +
-            `${e.message.replace(/^sva: /, '')}`);
+          const cli = /no sva CLI|cannot run on this host|ENOENT/.test(e.message);   // (another reason — a broken VCD, a full disk — is not "no sva")
+          throw new Error(`${name} is ${mb(size)}: too large to read whole (over ${mb(WHOLE_MAX)})` +
+            `${cli ? ' and no sva to read it lazy' : ' and sva could not make it lazy'}: ${e.message.replace(/^sva: /, '')}`);
         }
         lazy = false; fst = null; at = null;
         note = `${name}: read whole (not lazy): ${e.message.replace(/^sva: /, '')}`;   // its fix: Set the sva program… (the tab's ⋯)
@@ -439,15 +475,25 @@ ${scripts}
       }
     }
     if (!f) f = await vcdOf(file);
-    this.fst = fst; this.fstAt = at; this.src = f;
+    if (ask !== this.asks) throw Object.assign(new Error(`${name}: another dump or run was asked meanwhile`), { superseded: true });
+    this.fst = fst; this.fstAt = at; this.src = f; this.shown = shown;
+    this.served.set(ask, { fst, at, src: f, name, whole: !!note });
+    while (this.served.size > SERVED) this.served.delete(this.served.keys().next().value);
     if (lazy) log(`${name}: large: its modules and signals first, the values of the ones shown as they are needed`);
-    return Object.assign({ src: this.panel.webview.asWebviewUri(vscode.Uri.file(f)).toString(), name, lazy }, note ? { note } : {});
+    return Object.assign({ src: this.panel.webview.asWebviewUri(vscode.Uri.file(f)).toString(), name, lazy, serial: ask }, note ? { note } : {});
+  }
+  // the read a page's values are asked of: its serial's (none: an older page's, the one served last) -> {fst, at, src} | {error}
+  servedOf(serial) {
+    if (serial == null) return { fst: this.fst, at: this.fstAt, src: this.src };
+    return this.served.get(serial) || { error: 'the waves shown were read before the ones served now: ⟳ (R) reads them again' };
   }
   // the bytes of what source() named, for a webview that could not fetch its URI (a tab moved to a window of its own over a
   // remote connection: its resource loads answer 404) -> {data: Uint8Array}
-  async bytes() {
-    if (!this.src) return { error: 'no dump read yet' };
-    const b = await fs.promises.readFile(this.src);
+  async bytes(serial) {
+    const sv = this.servedOf(serial);
+    if (sv.error) return { error: sv.error };
+    if (!sv.src) return { error: 'no dump read yet' };
+    const b = await fs.promises.readFile(sv.src);
     return { data: new Uint8Array(b.buffer, b.byteOffset, b.length) };
   }
   proc(p) { this.procs.add(p); p.on('close', () => this.procs.delete(p)); p.on('error', () => this.procs.delete(p)); return p; }   // killed with the tab
@@ -457,8 +503,9 @@ ${scripts}
   // win {from, to, lod, keep} (ps; any of them): a window of them, reduced where they change more than keep times (sva vcd
   // --codes --from --to --lod --keep); rid: the page's number of this read (codes-stop). At most CODES_PROCS at once, the
   // rest in turn; every read answered: its text, or why not (too large, too late, stopped, an older sva)
-  async codes(list, win, rid) {
-    const bin = svaBin(), fst = this.fst;
+  async codes(list, win, rid, serial) {
+    const bin = svaBin(), sv = this.servedOf(serial), fst = sv.fst;
+    if (sv.error) return { error: sv.error };
     if (!fst) return { error: 'this dump is read whole' };
     // registered before the first await: a codes-stop that comes meanwhile finds it, and it never starts (review 2026-11-18 V-05)
     const job = { rid, stopped: false, p: null, started: false };
@@ -466,7 +513,7 @@ ${scripts}
     const r = await (async () => {
       const now = await fs.promises.stat(fst).then(stamp, () => 'gone');
       if (job.stopped) return { stopped: true };
-      if (now !== this.fstAt) return { error: `${path.basename(this.file)} changed on the disk since it was read: ⟳ (R) reads it again` };
+      if (now !== sv.at) return { error: `${path.basename(this.file)} changed on the disk since it was read: ⟳ (R) reads it again` };
       const args = ['vcd', fst, '--codes', '-'];
       for (const [k, flag] of [['from', '--from'], ['to', '--to'], ['lod', '--lod'], ['keep', '--keep']]) {
         const v = win && win[k];
@@ -500,17 +547,18 @@ ${scripts}
   // the names resolved as the page does (--resolve scope, its prefixes) -> {text: the results JSON} | {error}. passes false:
   // the failures listed alone (--no-pass), max: --max-attempts, from / to (ps): a window; stopped as a read (codes-stop rid)
   async svaEval(m) {
-    const bin = svaBin(), fst = this.fst;
+    const bin = svaBin(), sv = this.servedOf(m.serial), fst = sv.fst;
+    if (sv.error) return { error: sv.error };
     if (!fst) return { error: 'this dump is read whole' };
     // registered before the first await (V-05); an evaluation, in its slot (codesNext: the reads go first, V-06)
     const job = { rid: m.rid, stopped: false, p: null, started: false, eval: true };
     if (m.rid != null) this.reads.set(m.rid, job);
-    try { return await this.svaEvalJob(m, bin, fst, job); } finally { if (m.rid != null && this.reads.get(m.rid) === job) this.reads.delete(m.rid); }
+    try { return await this.svaEvalJob(m, bin, fst, sv.at, job); } finally { if (m.rid != null && this.reads.get(m.rid) === job) this.reads.delete(m.rid); }
   }
-  async svaEvalJob(m, bin, fst, job) {
+  async svaEvalJob(m, bin, fst, at, job) {
     const now = await fs.promises.stat(fst).then(stamp, () => 'gone');
     if (job.stopped) return { error: 'stopped' };
-    if (now !== this.fstAt) return { error: `${path.basename(this.file)} changed on the disk since it was read: ⟳ (R) reads it again` };
+    if (now !== at) return { error: `${path.basename(this.file)} changed on the disk since it was read: ⟳ (R) reads it again` };
     const files = (Array.isArray(m.files) ? m.files : []).filter(f => f && typeof f.name === 'string' && typeof f.source === 'string');
     if (!files.length) return { error: 'no SystemVerilog file to evaluate' };
     const n = (k, v) => (v == null ? null : typeof v !== 'number' || !isFinite(v) || v < 0 || v > 2 ** 53 || Math.floor(v) !== v ?
@@ -584,9 +632,9 @@ ${scripts}
     const reply = o => this.post(Object.assign({ id: m.id }, o));
     switch (m.type) {
       case 'source': return reply(Object.assign(await this.source(), { fresh: this.fresh, lastState: CTX.workspaceState.get(LAST_STATE) || null }));
-      case 'bytes': return reply(await this.bytes());
+      case 'bytes': return reply(await this.bytes(m.serial));
       case 'codes': return reply(await this.codes(Array.isArray(m.codes) ? m.codes : [],
-        { from: m.from, to: m.to, lod: m.lod, keep: m.keep }, m.rid));
+        { from: m.from, to: m.to, lod: m.lod, keep: m.keep }, m.rid, m.serial));
       case 'codes-stop': this.codesStop(m.rid); return;
       case 'sva': return reply(await this.svaEval(m));
       case 'store': {   // a localStorage key of this dump (null: removed), kept in the workspace: the keys changed, not a snapshot
@@ -613,7 +661,9 @@ ${scripts}
       case 'reread': return reply(await this.reread(String(m.path || '')));
       case 'compare': return reply(await this.compare(Array.isArray(m.signals) ? m.signals.map(String) : [], +m.from, +m.to,
         typeof m.path === 'string' && m.path ? m.path : null, m.of, !!m.pick));
-      case 'runs': return reply(await this.runs(m));
+      case 'runs':
+        if (m.op === 'open') m.ask = ++this.asks;   // the ask's number where the message came: the page keeps the later ask
+        return reply(await this.runs(m));
       case 'open': {   // a piece of waves Load… picked: in a tab of its own (the path is the host's dialog's, a .json only)
         const p = String(m.path || '');
         if (!/\.json$/i.test(p) || !fs.existsSync(p)) return reply({ error: `not a piece of waves: ${p}` });
@@ -891,12 +941,14 @@ ${scripts}
         return { dir: now, dirOf: of };
       }
       case 'open': {   // A: a run's waves served as the dump's are (converted once: its FST does not change); 0 the dump of now
-        if (!(parseInt(m.run, 10) > 0)) return this.source();
+        const ask = m.ask || ++this.asks;   // taken where the message came (message())
+        if (!(parseInt(m.run, 10) > 0)) return this.source(ask);
         const l = json(await this.sva(['runs', 'list', '--dir', dir, '--json'])), run = l && (l.runs || []).find(x => String(x.id) === id);
         if (!run) return { error: `no run #${id} in ${dir}` };
         const file = path.join(dir, run.file), nm = `#${run.id} ${run.name}`;
-        let o; try { o = await this.srcOf(file, nm); } catch (e) { return { error: `${nm}: ${e.message}` }; }
-        this.shown = { id: run.id, file, name: nm, run, dir };   // its file and directory: A stays this file if the directory moves
+        // its file and directory: A stays this file if the directory moves; shown with the file served (srcOf), never before or after
+        const shown = { id: run.id, file, name: nm, run, dir };
+        let o; try { o = await this.srcOf(file, nm, shown, ask); } catch (e) { return { error: e.superseded ? e.message : `${nm}: ${e.message}` }; }
         log(`${name}: ${nm} (${run.file}) shown in the tab`);
         return o;
       }
@@ -1181,7 +1233,7 @@ async function verilatorTypes(tab, opts = {}) {
 // (WaveLens.live): the newest bridge, or the one that asked to open it; its EventSource and POSTs to that bridge, and to
 // nothing else, come here (media/host.js). view_live with a dump writes open-*.json there: the window that has the file
 // in its folders opens it first, another after a few seconds; the request goes once its tab is open.
-const LIVE_PATHS = { events: 'GET', hello: 'POST', reply: 'POST', bye: 'POST' };
+const LIVE_PATHS = { events: 'GET', hello: 'POST', ack: 'POST', reply: 'POST', bye: 'POST' };
 const liveOn = () => !!vscode.workspace.getConfiguration('wavelens').get('live');
 function liveUrlOk(tab, url, want) {
   try {
@@ -1252,7 +1304,9 @@ async function liveOpens() {   // view_live {page: a dump, open: true}: the tab 
       const age = Date.now() - (req.at || 0);
       if (age > 120e3) { fs.unlink(p, () => {}); continue; }   // nobody took it
       if (req.host && req.host !== os.hostname()) continue;
-      const mine = (vscode.workspace.workspaceFolders || []).some(w => (req.path + '/').startsWith(w.uri.fsPath.replace(/\/?$/, '/')));
+      // (Windows: backslashes, a drive letter in either case — review 2026-11-22 B-76)
+      const slash = p => { const x = p.replace(/\\/g, '/').replace(/\/?$/, '/'); return process.platform === 'win32' ? x.toLowerCase() : x; };
+      const mine = (vscode.workspace.workspaceFolders || []).some(w => slash(req.path).startsWith(slash(w.uri.fsPath)));
       if (!mine && age < 4000) continue;   // a window with the file in its folders first
       const claimed = `${p}.${process.pid}`;
       try { fs.renameSync(p, claimed); } catch (e) { continue; }   // another window took it
@@ -1369,9 +1423,20 @@ const linkTip = l => (l.hash ? `WaveLens: open ${path.basename(l.dump)} at ${l.h
 // the tab a link goes to: the dump it names (opened if it is not), else the tab in sight, else the one used last, else one of the
 // dumps opened in this workspace before, picked
 async function linkTab(l, base) {
-  const wait = async file => { for (let i = 0; i < 100; i++) { const t = [...TABS].find(x => x.file === file); if (t && t.ready) return t;
-    await new Promise(r => setTimeout(r, 100)); } return null; };
+  // a dump that takes long to open (a large FST: its header first) is waited for, then said (it was dropped without a word after 10 s: B-74)
+  const wait = async file => { for (let i = 0; i < 1200; i++) { const t = [...TABS].find(x => x.file === file); if (t && t.ready) return t;
+    if (i === 100) vscode.window.setStatusBarMessage(`WaveLens: waiting for ${path.basename(file)} to open…`, 20000);
+    if (i > 100 && i % 100 === 0 && ![...TABS].some(x => x.file === file)) break;   // the tab closed meanwhile
+    await new Promise(r => setTimeout(r, 100)); }
+    vscode.window.showWarningMessage(`WaveLens: ${path.basename(file)} did not open: the link was not followed`); return null; };
   let file = l.dump ? (path.isAbsolute(l.dump) ? l.dump : path.resolve(base || ((vscode.workspace.workspaceFolders || [])[0] || { uri: { fsPath: os.homedir() } }).uri.fsPath, l.dump)) : null;
+  // a dump named as its tab names it (Copy link: the name, or its path from the workspace), not beside the file the link stands in: the
+  // open tab of that dump, by its path's end (review 2026-11-22 B-73)
+  if (file && !fs.existsSync(file)) {
+    const tail = l.dump.replace(/\\/g, '/').replace(/^\.\//, '');
+    const named = [...TABS].filter(x => { const p = x.file.replace(/\\/g, '/'); return p === tail || p.endsWith('/' + tail); });
+    if (named.length === 1) return wait(named[0].file);
+  }
   if (file && !fs.existsSync(file)) { const w = (vscode.workspace.workspaceFolders || []).map(f => path.join(f.uri.fsPath, l.dump)).find(f => fs.existsSync(f));
     if (!w) { vscode.window.showWarningMessage(`WaveLens: no dump ${l.dump}`); return null; } file = w; }
   if (file) file = vscode.Uri.file(file).fsPath;   // as a tab's (its URI's): on Windows the drive letter lower case (B-68)
@@ -1458,8 +1523,14 @@ function activate(ctx) {
       else if (t) { t.sent = false; liveTo(t); }
     }));
   // the stores of dumps that are no more (each dump opened keeps one in the workspace's state)
+  // the kept view of a dump that is not on the disk (make clean, then make sim) stays 30 days from when it was first missed (it was
+  // deleted at the next start of the window: review 2026-11-22)
+  const gone = Object.assign({}, ctx.workspaceState.get('storesGone') || {}), now = Date.now(); let changed = false;
   for (const k of ctx.workspaceState.keys()) { if (!k.startsWith('store:')) continue;
-    try { if (!fs.existsSync(vscode.Uri.parse(k.slice(6)).fsPath)) ctx.workspaceState.update(k, undefined); } catch (e) { log(`the store of ${k}: ${e.message}`); } }
+    try { if (fs.existsSync(vscode.Uri.parse(k.slice(6)).fsPath)) { if (gone[k]) { delete gone[k]; changed = true; } continue; }
+      if (!gone[k]) { gone[k] = now; changed = true; } else if (now - gone[k] > 30 * 86400e3) { ctx.workspaceState.update(k, undefined); delete gone[k]; changed = true; }
+    } catch (e) { log(`the store of ${k}: ${e.message}`); } }
+  if (changed) ctx.workspaceState.update('storesGone', gone);
   const timer = setInterval(liveCheck, 1500); ctx.subscriptions.push({ dispose: () => clearInterval(timer) });
   liveCheck();
   return { events: EVENTS.event, tabs: () => [...TABS], vcdOf, problems: uri => DIAG.get(uri) || [], svaCandidates, locateSva };   // for the tests (vscode/test)

@@ -17,18 +17,26 @@ pub struct Column {
     pub v: Vec<u64>,
     pub x: Vec<u64>,
     pub two_state: bool,
+    /// The signal's declared width when it is more than the 64 bits held (its values are its low 64 bits), else 0
+    pub wide: u32,
+    /// Its declared range `[msb:lsb]` when it is not `[width-1:0]` (`[0:7]`, `[8:1]`)
+    pub range: Option<(i64, i64)>,
 }
 
 impl Column {
     pub fn new(width: u32, vals: &[V]) -> Column {
         let x: Vec<u64> = if vals.iter().any(|v| v.x != 0) { vals.iter().map(|v| v.x).collect() } else { Vec::new() };
-        Column { width: width.clamp(1, 64), v: vals.iter().map(|v| v.v).collect(), x, two_state: false }
+        Column { width: width.clamp(1, 64), v: vals.iter().map(|v| v.v).collect(), x, two_state: false, wide: if width > 64 { width } else { 0 }, range: None }
     }
     pub fn known(width: u32, vals: &[u64]) -> Column {
-        Column { width: width.clamp(1, 64), v: vals.to_vec(), x: Vec::new(), two_state: false }
+        Column { width: width.clamp(1, 64), v: vals.to_vec(), x: Vec::new(), two_state: false, wide: if width > 64 { width } else { 0 }, range: None }
     }
     pub fn len(&self) -> usize {
         self.v.len()
+    }
+    /// The width a compiler sees: the declared one (more than 64: refused unless under a select of its low bits).
+    pub fn declared(&self) -> u32 {
+        if self.wide > 64 { self.wide } else { self.width }
     }
     pub fn is_empty(&self) -> bool {
         self.v.is_empty()
@@ -78,6 +86,8 @@ impl<'de> Deserialize<'de> for Trace {
             #[serde(default)]
             widths: BTreeMap<String, u32>,
             #[serde(default)]
+            ranges: BTreeMap<String, (i64, i64)>,
+            #[serde(default)]
             two_state: Vec<String>,
         }
         let r = Raw::deserialize(d)?;
@@ -88,6 +98,7 @@ impl<'de> Deserialize<'de> for Trace {
         for (name, vals) in r.signals {
             let mut out = Vec::with_capacity(vals.len());
             let mut w = 1u32;
+            let mut wide = 0u32;   // the widest value written (more than 64 bits: the signal is wide)
             for (k, v) in vals.iter().enumerate() {
                 let (val, vw) = match v {
                     serde_json::Value::Null => (V::unknown(64), 0),
@@ -99,9 +110,7 @@ impl<'de> Deserialize<'de> for Trace {
                         Some(x) => {
                             let digits = s.trim().trim_start_matches(['h', 'H']).chars().filter(|c| *c != '_').count();
                             let bits = if s.trim().starts_with(['h', 'H']) { 4 * digits } else { digits };
-                            if bits > 64 {
-                                t.warnings.insert(name.clone(), format!("{name}: values wider than 64 bits keep their low 64 bits (cycle {k})"));
-                            }
+                            wide = wide.max(bits as u32);
                             x
                         }
                         None => return Err(serde::de::Error::custom(format!("signal {name}, cycle {k}: '{s}' is not a value"))),
@@ -111,7 +120,8 @@ impl<'de> Deserialize<'de> for Trace {
                 w = w.max(vw);
                 out.push((val, vw));
             }
-            let w = r.widths.get(&name).copied().unwrap_or(w).clamp(1, 64);
+            let declared = r.widths.get(&name).copied().unwrap_or(w).max(wide);
+            let w = declared.clamp(1, 64);
             let m = crate::value::mask(w);
             // a value written with fewer digits than the width: an unknown top digit fills the rest (like 'hx)
             let fit = |(v, vw): &(V, u32)| {
@@ -120,6 +130,9 @@ impl<'de> Deserialize<'de> for Trace {
             };
             let mut col = Column::new(w, &out.iter().map(fit).collect::<Vec<_>>());
             col.two_state = r.two_state.contains(&name);
+            col.wide = if declared > 64 { declared } else { 0 };
+            // a range of the declared width that is not [w-1:0]
+            col.range = r.ranges.get(&name).copied().filter(|&(m, l)| m.abs_diff(l) + 1 == declared as u64 && (m, l) != (declared as i64 - 1, 0));
             t.add(&name, col);
         }
         t.cycles = r.cycles.unwrap_or(t.cycles);

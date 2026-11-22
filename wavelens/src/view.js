@@ -123,6 +123,7 @@ class WaveView {
     Object.assign(this, this.loadBookmarks()); root.waveView = this;   // this.bms, this.arrows, this.umarks
     this.markers = this.pageMarks.concat(this.umarks);
     this.build(); this.fit();
+    if (this.bmMerged) { this.log('info', this.bmMerged); this.saveBookmarks(); }   // a page built again: said, the copy of now kept
     if (opts.from != null || opts.to != null) { // initial view window (Fit still shows everything); an end that is no time: as not given
       const end = (k, d) => { const t = opts[k] == null ? d : tOf(opts[k]); if (isFinite(t)) return t; said.push(noTime(k, null, opts[k])); return d; };
       const a = end('from', M.t0), b = end('to', M.t1);
@@ -631,6 +632,7 @@ class WaveView {
       this.cntEl.textContent = badRe ? 'bad regex' : terms.length ? (n ? `${n} found` : 'no match') + (out ? ` · ${out} outside Only` : '') +
         (miss.length ? ` · ${miss.length} not in the page` : '') : '';
       this.cntEl.classList.toggle('none', badRe || (!!terms.length && !n));
+      if (this.qEl) this.qEl.classList.toggle('bad', badRe);   // the field of a pattern that is none (review 2026-11-22 B-22)
       if (miss.length) { const why = this.M.src.meta.omitted.why === 'dumpBudget' ? `past the dumpBudget (${this.S.dumpBudget} changes) of the page's ` +
           'reader: open the dump with a larger budget' : '"show": false in the config: set it true and make html again';
         this.cntEl.dataset.tip = ''; this.cntEl.dataset.ttl = `In the dump, not in this page (${why}):\n` + miss.slice(0, 12).map(r => r.full).join('\n') +
@@ -675,7 +677,7 @@ class WaveView {
   parseIn(v, sel, at = false) {   // at: a time on the waves (the cursor), where c147 is cycle 147's edge
     v = String(v ?? '').trim();
     if (!v) return undefined;
-    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return parseFloat(v) * (this.M.timed && sel ? UNIT_PS[sel.value] : 1) - (at ? this.tickOff() : 0);
+    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * (this.M.timed && sel ? UNIT_PS[sel.value] || 1 : 1)) - (at ? this.tickOff() : 0);
     const c = /^(?:c|cycle\s*)(-?\d+)$/i.exec(v);   // c147: the rising edge of cycle 147 of the cycles' clock (the band off: the clock found)
     if (c) { const d = at && this.cycData(true); return d ? cycTime(d.ups, d.iz, +c[1]) ?? undefined : undefined; }
     return this.M.timed ? parseT(v) : undefined;
@@ -699,8 +701,9 @@ class WaveView {
   }
   syncCursorFields(force) { // the fields show the cursor and the span, except while one is being typed in
     if (!this.ctEl) return;
-    const show = (inp, sel, t) => { if (force || document.activeElement !== inp) inp.value = String(Number((t / (this.M.timed &&
-      sel ? UNIT_PS[sel.value] : 1)).toPrecision(7))); };
+    // every digit down to the waves' resolution (7 digits put the cursor at 123456789 ns as 123456800: review 2026-11-22 B-17)
+    const show = (inp, sel, t) => { if (force || document.activeElement !== inp) inp.value = String(fsRound(t / (this.M.timed &&
+      sel ? UNIT_PS[sel.value] || 1 : 1))); };
     show(this.ctEl, this.cuEl, this.cursor + this.tickOff()); show(this.csEl, this.cuEl, this.span);
     this.ctSaid = `${this.ctEl.value}|${this.cuEl && this.cuEl.value}`;
   }
@@ -756,7 +759,7 @@ class WaveView {
   // the radix of a signal (a row or its path; one of RADIX, null: the page's) and hidden rows (signals, modules: all of
   // them), from the right button's menu; kept in this browser and in the saved state
   setRadix(row, radix, quiet = false) {   // quiet: no save / render / draw (a loop that does them once after)
-    if (typeof row === 'string') row = this.sigPool().find(r => r.type === 'sig' && r.full === row); else if (row && row.orig) row = row.orig;
+    if (typeof row === 'string') row = this.sigByPath(row); else if (row && row.orig) row = row.orig;
     if (!row || row.type !== 'sig') return this;
     if (!('radix0' in row)) row.radix0 = row.radix;
     if (row.dupOf) row.enum = isRadix(radix) ? undefined : row.enum0;   // a copy of an enum in a radix: the numbers under the names
@@ -765,7 +768,7 @@ class WaveView {
   }
   // a bus drawn analog (a step plot, n rows high; true: 3, 0 / false: as a bus; null: the page's own), kept like the radix
   setAnalog(row, n, quiet = false) {   // a bus only: a 1-bit signal has no values to plot (null: back to its own)
-    if (typeof row === 'string') row = this.sigPool().find(r => r.type === 'sig' && r.full === row); else if (row && row.orig) row = row.orig;
+    if (typeof row === 'string') row = this.sigByPath(row); else if (row && row.orig) row = row.orig;
     if (!row || row.type !== 'sig' || (n && (row.width || 1) < 2 && row.kind !== 'real')) return this;
     if (!('analog0' in row)) row.analog0 = row.analog;
     if (n == null) { row.analog = row.analog0; this.analogs.delete(row.full); } else { row.analog = n || false; this.analogs.set(row.full, n || false); }
@@ -820,8 +823,9 @@ class WaveView {
     if (!st || typeof st !== 'object' || Array.isArray(st) || st.wavelens !== 'state') throw new Error(st &&
       st.signal ? 'WaveDrom waves, not a saved viewer state (open them as a page)' : 'not a saved viewer state');
     const bad = stateKinds(st); if (bad) throw new Error(bad);   // before anything is applied: never half of it (B-45)
-    if (!(st.version <= STATE_VERSION)) this.log('warning', `a state of version ${st.version} (this viewer reads ${STATE_VERSION}): what it does not know is ` +
-      'left out');
+    if (st.version != null && !(st.version <= STATE_VERSION)) {
+      this.log('warning', `a state of version ${st.version} (this viewer reads ${STATE_VERSION}): what it does not know is left out`);
+    }
     // a colour this browser does not read ("blu", B-86) is left out, the rest of its entry kept: said once, no error
     const noCol = Object.entries(st.paint && typeof st.paint === 'object' ? st.paint : {}).filter(([, c]) => !colorOk(c)).map(([p, c]) => `paint ${p}: ${c}`);
     for (const k of ['bookmarks', 'arrows', 'markers', 'spans', 'groups']) for (const x of Array.isArray(st[k]) ? st[k] : [])
@@ -832,7 +836,11 @@ class WaveView {
     for (const x of this.extraState) if (st[x.key] !== undefined) {
       try { const r = await x.set(st[x.key]); if (Array.isArray(r)) r.forEach(p => miss.add(String(p))); } catch (e) { this.toast(`${x.key}: ${e.message}`); } }
     if (st.dups !== undefined) { this.setDups(st.dups).forEach(p => miss.add(p)); this.saveRows(); }   // first: all that follows may name a copy
-    const sigs = new Set(this.sigPool().map(r => r.full));
+    // then the buses shown bit by bit: a group, a colour, a radix names their bits (review 2026-11-22 B-13: a bit in your group went)
+    if (st.bits !== undefined) {
+      this.bitsOpen = new Set((Array.isArray(st.bits) ? st.bits : []).map(String).filter(p => isVec(this.sigByPath(p)) || (miss.add(p), false)));
+      this.ugMemo = null; this.rowsStale = true; this.saveRows(); }
+    const pool = new Set(this.sigPool().map(r => r.full)), sigs = { has: p => pool.has(p) || !!this.sigByPath(p) };   // (a bit: "data[3]")
     if (st.groups !== undefined) {   // a group of the same name stays the same object: its rows, folding and selection stay
       // a group found by its uid (undo's, over a rename), else by its name
       const old = new Map(this.ugroups.map(g => [g.name, g])), byUid = new Map(this.ugroups.filter(g => g.uid).map(g => [g.uid, g]));
@@ -857,8 +865,14 @@ class WaveView {
     if (C.toolAt !== undefined) this.setToolAt(C.toolAt ?? null, { only: !this.undoing });
     if (C.cursorStrip !== undefined) this.setCursorStrip(C.cursorStrip, { only: !this.undoing });
     if (C.cursorStripAt !== undefined) this.setStripAt(C.cursorStripAt, { only: !this.undoing });   // (0.53's states)
-    const gk = GAP_KEYS.filter(k => C[k] !== undefined);
-    if (gk.length) this.setGaps(Object.fromEntries(gk.map(k => [k, C[k]])), true);   // null: the clock found (not the page's)
+    // a keep that does not read (a state's "2:x", a list not of two) left out and said, not 0 on a side (review 2026-11-21 B-15);
+    // [2, 4] as "2:4"
+    const keepIn = v => (Array.isArray(v) && v.length === 2 ? `${v[0]}:${v[1]}` : v);
+    if (C.gapKeep != null && !keepOk(C.gapKeep)) {
+      this.log('warning', `the setting gapKeep: ${JSON.stringify(C.gapKeep)} not taken (cycles or a time, "2:4" before:after)`);
+    }
+    const gk = GAP_KEYS.filter(k => C[k] !== undefined && !(k === 'gapKeep' && C[k] !== null && !keepOk(C[k])));
+    if (gk.length) this.setGaps(Object.fromEntries(gk.map(k => [k, k === 'gapKeep' ? keepIn(C[k]) : C[k]])), true);   // null: the clock found (not the page's)
     const ck = CYC_KEYS.filter(k => C[k] !== undefined);
     if (ck.length) this.setCycles(Object.fromEntries(ck.map(k => [k, C[k]])));   // null: the clock found, the first edge (not the page's)
     if (C.sort !== undefined || C.sortIgnore !== undefined) {
@@ -893,8 +907,6 @@ class WaveView {
     if (st.radix !== undefined || st.analog !== undefined) this.saveRows();   // once (renderNames and draw: find() below)
     if (st.order !== undefined) { this.order = ownOrder(st.order); this.orderWas = null; this.rowsStale = true; this.saveRows(); }
     if (st.hidden !== undefined) { this.hiddenRows = new Set((st.hidden || []).filter(p => seen(p))); this.rowsStale = true; this.saveRows(); }
-    if (st.bits !== undefined) { this.bitsOpen = new Set((st.bits || []).map(String).filter(p => seen(p) && isVec(this.sigByPath(p)))); this.rowsStale = true;
-      this.saveRows(); }
     // the highlight after the bits (a bit of a bus shown bit by bit: its row); a path not found (a bit of a bus folded) left out, said
     if (C.highlight !== undefined) { const pk = this.picks = hlPick(M, C.highlight, this.rowPool().concat(this.ugRows().filter(r => r.type === 'group')));
       const got = new Set([...pk.keys()].flatMap(r => [r.full, r.name]));
@@ -997,16 +1009,26 @@ class WaveView {
         const m = `${name}: of other waves (${fit.found} of the ${fit.named} signals and modules it names are here): not applied · r applies it`;
         this.toast(m); this.log('warning', m, { items: fit.miss.slice(0, 50) }); return null;
       }
-      const miss = await this.setState(j);
+      const miss = await this.setState(j), out = this.marksOutside();
       this.undoTick();   // the load is one step to undo
       if (handle && handle.then) handle = await handle.catch(() => null);
       if (typeof file !== 'string') this.keepState(handle || { name, getFile: async () => file });
       this.toast((`${name} ` +
-          `loaded${miss.length ? ` · not in these waves: ${miss.length} (${miss.slice(0, 3).join(', ')}${miss.length > 3 ? ', …' : ''})` : ''}`));
-      this.log(miss.length ? 'warning' : 'ok', `${name} loaded${miss.length ? `: ${miss.length} not in these waves, left out` : ''}`, { items: miss });
+          `loaded${miss.length ? ` · not in these waves: ${miss.length} (${miss.slice(0, 3).join(', ')}${miss.length > 3 ? ', …' : ''})` : ''}` +
+          `${out ? ` · ${out}` : ''}`));
+      this.log(miss.length || out ? 'warning' : 'ok', `${name} loaded${miss.length ? `: ${miss.length} not in these waves, left out` : ''}` +
+        `${out ? `; ${out}` : ''}`, { items: miss });
       return miss;
     } catch (e) { const m = e.json ? e.message : `${file.name || 'state'}: ${e.message}`;
       this.toast(m); this.logError(e, `cannot load: ${m}`); return null; }
+  }
+  // the marks past these waves' ends: kept (other waves may have them), not drawn, said by what brought them (a state of a longer
+  // run loaded on a shorter one, review 2026-11-22 B-15) -> '' none
+  marksOutside() {
+    const { t0, t1 } = this.M, off = t => isFinite(t) && (t < t0 || t > t1), n = (k, c) => (c ? [`${c} ${k}${c === 1 ? '' : 's'}`] : []);
+    const bm = this.bms.filter(b => off(b.t)).length, mk = this.umarks.filter(m => off(m.t)).length;
+    const sp = this.spans.filter(s => (s.from > t1 || s.to < t0)).length, parts = [...n('bookmark', bm), ...n('marker', mk), ...n('span', sp)];
+    return parts.length ? `${parts.join(', ')} outside these waves (${this.when(t0)} … ${this.when(t1)}): kept, not shown` : '';
   }
   // the last state loaded, for Reload (r): on the viewer's element, so a dump read after it keeps it; a browser's handle in its
   // database too, for the next page (no more than a button until a click lets it read)
@@ -1129,9 +1151,11 @@ class WaveView {
         panel = keep && this.fsmPanelOf(), runs = keep && this.runsOf();
       this.runsTo = undefined;
       if (this.runsP) this.runsP.close(true);   // its listeners go with it (the root is emptied)
+      if (keep) this.undoTick();   // what was done last, on the history that goes on
       this.destroy(); root.innerHTML = '';
       const v = new WaveView(root, r.doc, opts); v.panelBox = this.panelBox;   // the panels open where they were
-      if (st) { delete st.title; if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); }
+      if (st) { await v.ready;   // its own undo base first (the page's edits), then the state kept, then the history of before: ctrl+Z
+        delete st.title; if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); v.undoTake(this); }
       else if (piece) {
         try { await v.setState(Object.assign({}, piece, { wavelens: 'state' })); } catch (e) { v.logError(e, `${file.name}: its view: ${e.message}`); } }
       if (cmpAgain) v.comparePick({ file: cmpAgain.file, name: cmpAgain.name, show: cmpAgain.run });   // B picked again: Compare compares it (as shown)
@@ -1208,7 +1232,7 @@ class WaveView {
       return this; }
     const st = this.state(), root = this.root, opts = this.opts, panel = this.fsmPanelOf();
     this.destroy(); root.innerHTML = '';
-    const v = new WaveView(root, doc, opts); v.panelBox = this.panelBox; delete st.title; await v.setState(st);
+    const v = new WaveView(root, doc, opts); v.panelBox = this.panelBox; delete st.title; await v.ready; await v.setState(st); v.undoTake(this);
     v.fsmPanelAgain(panel);   // the FSM panel: its new FSMs
     v.toast(`${what}: labels or fields for ${n} signal${n === 1 ? '' : 's'}${said}`); v.log('ok', `labels or fields for ${n} signal${n === 1 ? '' : 's'}`);
     return v;
@@ -1220,7 +1244,8 @@ class WaveView {
   async reloadDump() {
     const d = this.opts.dumpSrc; if (!d) { this.toast('R: no dump read here: Open… first'); return this; }
     try { const f = d.handle ? await d.handle.getFile() : d.file; return this.openDump(f, d.handle, true); }
-    catch (e) { this.toast('cannot read it again (pick it with Open…): ' + e.message); return this; }
+    catch (e) { const gone = /NotReadable|NotFound|NotAllowed/.test(e.name || '');   // the browser's own text says nothing of what to do
+      this.toast('cannot read it again: ' + (gone ? 'the file changed since it was picked, or was moved: pick it again with Open…' : e.message)); return this; }
   }
   // ⟳ (R): everything read from a file again, from where it was last read, whether it changed or not: the dump (the view kept)
   // and then the plugins' files (sva.js: every assertion file with a source here, edits of the page replaced) -> the viewer
@@ -1336,6 +1361,7 @@ class WaveView {
   }
   renderHint() { const h = this.root.querySelector('.hint'); if (h) h.textContent = [this.hintBase, ...this.hints].join(' · '); }
   savePaint() {
+    if (this.noSave) return;
     try { if (this.painted.size) localStorage.setItem(this.paintKey, JSON.stringify(Object.fromEntries(this.painted)));
       else localStorage.removeItem(this.paintKey); } catch (e) { /* private mode */ }
     if (this.unpaintBtn) this.unpaintBtn.hidden = !this.painted.size;
@@ -1559,8 +1585,8 @@ class WaveView {
   arrow(from, to, opts = {}) { this.arrows.push(...arNorm([Object.assign({ from, to }, opts)])); this.saveBookmarks(); this.renderNotes(); this.draw();
     return this; }
   // JSON for a config file / WaveJSON (t in model units: ps for timed waves, else cycles); defaults are left out
-  bookmarks() { return this.bms.map(b => Object.fromEntries(Object.entries({ n: b.n, t: b.t, at: b.at, signal: b.signal, label: b.label, text: b.text,
-    color: b.color, lift: b.lift || null, top: b.top, link: b.link }).filter(([, v]) => v != null && v !== ''))); }
+  bookmarks(list = this.bms) { return list.map(b => Object.fromEntries(Object.entries({ n: b.n, t: b.t, at: b.at, signal: b.signal, label: b.label,
+    text: b.text, color: b.color, lift: b.lift || null, top: b.top, link: b.link }).filter(([, v]) => v != null && v !== ''))); }
   // a bookmark's link: the section of its view on this page (mkhtml.py: <h2 id=view>) and that view's viewer -> {h, view}
   linkTarget(l) {
     const h = l && document.getElementById(l.view), w = h && [...VIEWS].find(x => x !== this && x.root.dataset.wave &&
@@ -1574,8 +1600,8 @@ class WaveView {
     if (x) T.view.goBm(x); else if (T.view && b.link.bookmark) T.view.toast(`no bookmark ${b.link.bookmark} here`);
     return T;
   }
-  arrowList() {
-    return this.arrows.map(a => Object.fromEntries(Object.entries({ from: a.from, to: a.to, shape: a.shape, head: a.head === '>' ? null : a.head,
+  arrowList(list = this.arrows) {
+    return list.map(a => Object.fromEntries(Object.entries({ from: a.from, to: a.to, shape: a.shape, head: a.head === '>' ? null : a.head,
       line: a.line === 'solid' ? null : a.line,
       color: a.color, label: a.label }).filter(([k, v]) => v != null && (v !== '' || k === 'head'))));   // head "" = no head
   }
@@ -1591,7 +1617,7 @@ class WaveView {
     return this.spans.filter(s => t >= s.from && t <= s.to && on(s)).map(s => line(s.label || 'span', s.from, s.to)).concat(marks).filter(Boolean).join('\n');
   }
   timeMarks() { return this.extraMarks.flatMap(f => plugSafe(f, this, 'a plugin\'s marks', null) || []); }   // what the plugins mark on the waves now
-  spanList() { return this.spans.map(s => Object.fromEntries(Object.entries({ from: s.from, to: s.to, label: s.label, color: s.color,
+  spanList(list = this.spans) { return list.map(s => Object.fromEntries(Object.entries({ from: s.from, to: s.to, label: s.label, color: s.color,
     signals: s.signals && s.signals.length ? [...s.signals] : null }).filter(([, x]) => x != null && x !== ''))); }
   groupList() { return this.ugroups.map(g => Object.fromEntries(Object.entries({ name: g.name, signals: [...g.signals], color: g.color,
     divider: g.divider || null })
@@ -1608,19 +1634,48 @@ class WaveView {
       if (o && typeof o === 'object') {   // stored with the page's measures of then: the page rebuilt with others, its new pairs (yours kept)
         const now = JSON.stringify(this.M.measures || []), um = typeof o.meas === 'string' && o.meas !== now ?
           remeasure(markNorm(o.markers), jsonOr(o.meas) || [], this.M.measures) : markNorm(o.markers);
+        // stored with the page's bookmarks, arrows and spans of then (o.page): the page built again with others (a new run, an
+        // "at" event elsewhere) gives its new ones in place of the ones of then you did not change; yours stay (B-12 of the
+        // review of 2026-11-22: the browser's copy kept a bookmark at the old run's time)
+        const then = o.page && typeof o.page === 'object' ? o.page : null, cur = then && this.pageNotes(), merged = [];
+        const mix = (mine, old, nw, key, what) => {
+          const J = JSON.stringify, was = new Map((old || []).map(x => [key(x), J(x)])), out = [], kept = new Set(), took = [];
+          for (const x of mine || []) { if (was.has(key(x)) && was.get(key(x)) === J(x)) continue; out.push(x); kept.add(key(x)); }
+          for (const x of nw) if (!kept.has(key(x))) { out.push(x); if (!was.has(key(x)) || was.get(key(x)) !== J(x)) took.push(key(x)); }
+          for (const [k] of was) if (!nw.some(x => key(x) === k) && !kept.has(k)) took.push(k);
+          if (took.length) merged.push(`${what} ${took.join(', ')}`);
+          return out;
+        };
+        let bl = o.bookmarks, al = o.arrows, sl = o.spans;
+        if (then && JSON.stringify(then) !== JSON.stringify(cur)) {
+          if (o.bookmarks !== undefined) bl = mix(o.bookmarks, then.bookmarks, cur.bookmarks, b => b.n, 'bookmarks').sort((a, b) => a.n - b.n);
+          if (o.bookmarks !== undefined) al = mix(o.arrows, then.arrows, cur.arrows, a => `${a.from}→${a.to}`, 'arrows');
+          if (o.spans) sl = mix(o.spans, then.spans, cur.spans, s => `${s.from}…${s.to}`, 'spans');
+          if (merged.length) this.bmMerged = `the page was built again: its ${merged.join('; ')} taken from it, yours kept`;
+        }
         return Object.assign(o.bookmarks === undefined ? Object.assign(page, { umarks: um }) :
-          { bms: bmNorm(o.bookmarks), arrows: arNorm(o.arrows, o.bookmarks), umarks: um }, { spans: o.spans ? spanNorm(o.spans) : page.spans });
+          { bms: bmNorm(bl), arrows: arNorm(al, bl), umarks: um }, { spans: sl ? spanNorm(sl) : page.spans });
       }
     } catch (e) { /* no storage: page bookmarks */ }
     return page;
   }
+  // the page's own bookmarks, arrows and spans as this browser's copy writes them (what a rebuilt page is compared with)
+  pageNotes() { const bms = bmNorm(this.M.bookmarks || []);
+    return { bookmarks: this.bookmarks(bms), arrows: this.arrowList(arNorm(this.M.arrows || [], bms)), spans: this.spanList(spanNorm(this.M.spans || [])) }; }
   // this browser's copy; bms false (Clear): the markers only, so the page's bookmarks come back on reload
   saveBookmarks(bms = true) {
+    if (this.noSave) return;   // (what another tab wrote, taken here)
+    // after a Clear nothing of the bookmarks is kept (the page's come back on reload) till one is added again; the spans and the
+    // markers are the copy's as before (review 2026-11-22 B-19: the spans left it, any marker put an empty list in it)
+    if (!bms) this.bmCleared = true;
+    if (this.bms.length || this.arrows.length) this.bmCleared = false;
+    bms = !this.bmCleared;
     try {
       const o = bms ? { bookmarks: this.bookmarks(), arrows: this.arrowList(), markers: this.markList(), spans: this.spanList() } :
-        { markers: this.markList() };
+        { markers: this.markList(), spans: this.spanList() };
       o.meas = JSON.stringify(this.M.measures || []);   // the page's measures these markers began from (loadBookmarks)
-      if (!bms && !o.markers.length) localStorage.removeItem(this.bmKey); else localStorage.setItem(this.bmKey, JSON.stringify(o));
+      if (bms) o.page = this.pageNotes();   // and its bookmarks, arrows, spans: a page built again is merged with them (B-12)
+      if (!bms && !o.markers.length && !o.spans.length) localStorage.removeItem(this.bmKey); else localStorage.setItem(this.bmKey, JSON.stringify(o));
     } catch (e) { /* private mode */ }
     if (this.runsP) this.runsP.windows();   // the Runs panel's spans as they are now
   }
@@ -1629,7 +1684,7 @@ class WaveView {
   parseWhen(str, ref) {
     const v = String(str).trim().replace(/^cycle\s*/i, '');
     const u = (UNITS.find(([f]) => (Math.abs(ref) || 1) >= f) || UNITS[UNITS.length - 1])[0];   // fmtExact's unit: 0 is "0 ps", not fs (B-85)
-    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return parseFloat(v) * u;
+    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * u);
     return parseT(v);
   }
   // the bookmark, arrow, marker and group lists under the waves (Notes), the names column (Names); while view.run
@@ -1958,7 +2013,7 @@ class WaveView {
   // the values at the start of each cell (as vcd2wavedrom.py samples), buses as "=" with their text in the radix shown
   toWaveDrom(a = this.t0, b = this.t0 + this.span, rows = null) {
     const { sigs, clk } = this.wdRows(rows);
-    this.wdCut = null;
+    this.wdCut = null; this.wdLost = 0;
     let cuts = this.cutsOf(a, b, sigs), ng = cuts.length - 1;
     const kept = cuts.reduce((n, [p, q]) => n + q - p, 0);
     let cells = clk ? clk.tr.filter(o => o.k === '1' && o.t >= a && o.t < b).map(o => o.t) : [], cellT = 0;
@@ -1967,6 +2022,13 @@ class WaveView {
       let step = Infinity; for (let i = 1; i < ts.length; i++) step = Math.min(step, ts[i] - ts[i - 1]);
       cellT = step = isFinite(step) ? Math.max(step, kept / 512) : kept / 64;
       cells = []; for (const [p, q] of cuts) { if (cells.length) cells.push(null); for (let t = p; t < q && cells.length < 512; t += step) cells.push(t); }
+      // what a cell longer than a pulse does not show: the changes of each signal between two cells' starts, but the one its value
+      // is of at the next (review 2026-11-22 B-03: a pulse narrower than a cell went with no word)
+      const on = cells.filter(t => t !== null);
+      const at = r => t => { const i = lastLE(r.tr, t); return i < 0 ? 'x' : r.tr[i].k + (r.tr[i].raw ?? r.tr[i].v ?? ''); };
+      for (const r of sigs) { const val = at(r); for (let k = 0; k < on.length; k++) {
+        const t1 = k + 1 < on.length ? on[k + 1] : b, n = r.tr.filter(o => o.t > on[k] && o.t < t1).length;
+        if (n > 1) this.wdLost += n - (val(on[k]) === val(t1) ? 0 : 1); } }
     } else {   // the cells in a stretch left out (gaps): one null, a '|'
       let j = 0; cells = cells.reduce((out, t) => { while (j < ng && t >= cuts[j + 1][0]) j++;
         if (j < ng && t >= cuts[j][1]) { if (out[out.length - 1] !== null) out.push(null); } else out.push(t); return out; }, []);
@@ -2004,7 +2066,9 @@ class WaveView {
       foot: { text: (clk && !cellT ? `one cell per ${clk.full || clk.name} cycle` : `one cell per ${this.fmtLen(cellT, 1, cellT || 1)}`) +
         (ng ? `, | : ${ng} idle stretch${ng === 1 ? '' : 'es'} left out (` + cuts.slice(1).map(([q], i) => this.fmtLen(q - cuts[i][1], (q - cuts[i][1]) / 100,
           q - cuts[i][1])).join(', ') + ')' : '') + (this.wdCut ? `; the first ${WD_CELLS} cycles of a range to ${this.fmt(this.wdCut.asked,
-          (this.wdCut.asked - a) / 1000, this.wdCut.asked - a)}` : '') }, config: { hscale: 1 } };
+          (this.wdCut.asked - a) / 1000, this.wdCut.asked - a)}` : '') + (this.wdLost ? `; ${this.wdLost} change${this.wdLost === 1 ? '' : 's'} ` +
+        'shorter than a cell left out' : '') + (clk && !cellT && cells.length && cells[0] > a ? `; from the first rising edge, ${this.fmt(cells[0],
+          (b - a) / 1000, b - a)}` : '') }, config: { hscale: 1 } };
   }
   screenRows() {
     const top = this.oy || 0, h = this.hc || 0, hdr = this.hdrH;
@@ -2060,7 +2124,9 @@ class WaveView {
     const many = [...VIEWS].filter(x => x.root.isConnected).length > 1, h = hashOf({ t: o.t == null ? null : this.M.timed ? `${trimNum(o.t / 1000)}ns` : o.t,
       sel: o.sel, view: many ? this.editKey() : null, bm: o.bm });
     const tab = /^vscode-webview:/.test(location.protocol) && this.opts.dumpSrc;
-    return (tab ? this.opts.dumpSrc.name : location.href.replace(/#.*$/, '')) + h;
+    // (a name with spaces or other letters in quotes, as the link's reader takes it: vscode/links.js, review 2026-11-22 B-73)
+    const L = tab && G.WAVELENS_LINK, n = tab ? (L && L.name === this.opts.dumpSrc.name ? L.link : this.opts.dumpSrc.name) : '';
+    return (tab ? (/^[\w./\\~+@%=,-]+$/.test(n) ? n : `"${n}"`) : location.href.replace(/#.*$/, '')) + h;
   }
   copyText(t) { try { navigator.clipboard.writeText(t).then(() => this.toast('copied: ' + t), () => this.toast(t)); } catch (e) { this.toast(t); } }
   copyKey() {   // ctrl+C / yy: while searching it ends the search; else the selected signal (or the highlighted ones) to the clipboard
@@ -2109,7 +2175,7 @@ class WaveView {
   async needWhole(rows, what, inPart = false) {
     await this.need(rows);
     const M = this.M, S = this.S, sigs = new Set();
-    for (const r0 of rows) { const q = r0.orig || r0, r = q.dupOf || q.of || q;
+    for (const r0 of rows) { const q = r0.orig || r0, r = wholeOf(M, q.dupOf || q.of || q);
       if (r.type === 'sig') sigs.add(r);
       else if (r.type === 'group' && r.sig && !r.sig.struct) sigs.add(r.sig);   // a packed struct of the types: its own signal
       else if (r.type === 'group' && r.sig) M.rows.slice(M.rows.indexOf(r) + 1, r.last + 1).filter(k => k.type === 'sig').forEach(k => sigs.add(k)); }

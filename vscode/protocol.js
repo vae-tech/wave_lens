@@ -12,13 +12,15 @@
 (function (root) {
   const PAGE = {
     page: { ask: '', reply: null },                                // a page starts (again: a tab moved to a window): the streams before closed
-    source: { ask: '', reply: ['src name lazy store fresh? lastState? note?'] },   // the dump's URI now (an FST: its VCD text; lazy: its header), its
+    source: { ask: '', reply: ['src name lazy store serial? fresh? lastState? note?'] },   // the dump's URI now (an FST: its VCD text; lazy: its header), its
     //   store; fresh: the tab's first page (a page made again takes no last state), lastState: the path of the state loaded last
-    bytes: { ask: '', reply: ['data'] },                           // what source named, as bytes (a URI the webview could not fetch)
-    codes: { ask: 'codes from? to? lod? keep? rid?', reply: ['text'] },   // a lazy dump's signals by their id codes: sva vcd --codes;
+    // serial: the number of the read the page's waves are of (the answer's): its values are read from that one, not from the one
+    // served last (two runs asked one after the other: the page shows the later ask, review 2026-11-22 B-69)
+    bytes: { ask: 'serial?', reply: ['data'] },                    // what source named, as bytes (a URI the webview could not fetch)
+    codes: { ask: 'codes from? to? lod? keep? rid? serial?', reply: ['text'] },   // a lazy dump's signals by their id codes: sva vcd --codes;
     //   from, to (ps), lod, keep: a window of them (--from --to --lod --keep); rid: the page's number of this read (codes-stop)
     'codes-stop': { ask: 'rid', reply: null },                     // that read no longer wanted: its CLI killed, answered { error: 'stopped' }
-    sva: { ask: 'files scope? asserts? ignore? passes? max? from? to? rid?', reply: ['text'] },   // assertions over a lazy dump's FST: sva eval
+    sva: { ask: 'files scope? asserts? ignore? passes? max? from? to? rid? serial?', reply: ['text'] },   // assertions over a lazy dump's FST: sva eval
     //   --cycle-runs --no-lane (files [{name, source}], passes false: --no-pass, max: --max-attempts, from, to (ps)); stopped as a codes read (rid)
     store: { ask: 'key value', reply: null },                      // a localStorage key of this dump (value null: removed)
     gstore: { ask: 'key value', reply: null },                     // the bar's, for every tab: key bar (wavelens.bar) or look (toolsHidden, toolsFolded)
@@ -36,7 +38,7 @@
       list: { ask: '', reply: ['dir runs others? now? shown? dirOf?'] },   // dirOf {set, scope}: the setting wavelens.runsDir that names
       //   the directory (set '': none, .wavelens-runs beside the dump) and the settings that have it (workspace, user)
       dir: { ask: 'keep', reply: ['dir dirOf'] },                  // ★: that directory written to the setting (keep false: the setting cleared)
-      open: { ask: 'run dir?', reply: ['src name lazy store? note?'] },  // A: a run's waves served as the tab's (0: the dump of now)
+      open: { ask: 'run dir?', reply: ['src name lazy store? serial? note?'] },  // A: a run's waves served as the tab's (0: the dump of now)
       keep: { ask: 'name? tags? comment? cases? from? to? of?', reply: ['run'] },   // from, to: a slice of the waves of (a run; 0 the dump)
       cut: { ask: 'from to of?', reply: ['path', 'cancel'] },      // that window as an FST of its own (a save dialog), its times from 0
       set: { ask: 'run name? tags? comment? dir?', reply: ['run'] },

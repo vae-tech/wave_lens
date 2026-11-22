@@ -214,6 +214,8 @@ Object.assign(WaveView.prototype, {
       `${f(doc.time.t0 ?? 0)} … ${f(doc.time.t1)}): nothing compared${still()}`); }
     if (!left.size && !mine.some(a => cmpFind(bs, byLeaf, a, scope))) {   // as sva diff: nothing to compare is no compare (the one before stays)
       this.picHold = null; return fail(`${nm}: none of these ${mine.length} signals is in it: nothing compared${still()}`); }
+    if (!brows.some(r => r.tr.length)) {   // as sva diff: a dump with no value change has nothing to compare (B-31 of review 2026-11-22)
+      this.picHold = null; return fail(`${nm}: no value change in it: nothing compared${still()}`); }
     this.cmpBack();   // these rows' own values again: compared with B, or the one before
     let differ = 0, missing = 0, omitted = 0; const byName = [];
     for (const a of mine) {

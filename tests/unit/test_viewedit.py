@@ -1488,7 +1488,7 @@ class Bughunt1110Parity(unittest.TestCase):
         bad = [({'on': 'yes'}, 'gaps: on: true or false'), ({'view': 1}, 'gaps: view: true or false'),
                ({'idle': 'bogus'}, 'gaps: idle: clock cycles (more than 0) or a time ("100ns"), not "bogus"'),
                ({'idle': 0}, 'gaps: idle: clock cycles (more than 0) or a time ("100ns"), not 0'),
-               ({'keep': -1}, 'gaps: keep: clock cycles or a time ("100ns"), not -1'),
+               ({'keep': -1}, 'gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not -1'),
                ({'count': 'bogus'}, 'gaps: count: one of off, clock, edges, rise, fall, any, not "bogus"'),
                ({'signals': 5}, 'gaps: signals: names or * patterns (a list, or a text with commas), not 5'),
                ({'clock': ['clk']}, 'gaps: clock: a signal\'s name, not ["clk"]')]

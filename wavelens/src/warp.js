@@ -219,10 +219,13 @@ Object.assign(WaveView.prototype, {
     for (const [c, v] of [['.bgi', g.gapIdle], ['.bgk', g.gapKeep]]) { const i = el.querySelector(c); if (i !== document.activeElement) i.value = v ?? ''; }
   },
   // idle and keep as typed, in the menu or on the bar: as a number where it reads as one; quiet: a value not done yet leaves them
-  gapFields(gi, gk, quiet) {
+  // gk2: keep after a change, apart from gk (before it): gapKeep "before:after"; gk alone may say "2:4" too (the bar's field)
+  gapFields(gi, gk, quiet, gk2 = null) {
     const val = inp => { const v = inp.value.trim(); return /^[\d.]+(e[-+]?\d+)?$/i.test(v) ? +v : v; };
-    const idle = val(gi), keep = val(gk), ok = [gapLen(idle, 1) > 0, gapLen(keep, 1) >= 0];
-    if (!quiet) { if (!ok[0]) this.bad(gi); if (!ok[1]) this.bad(gk); }
+    if (gk2 && !quiet && gk.value.includes(':')) { const [b, a] = gk.value.split(':'); gk.value = b; gk2.value = a; }   // a pair in the first (B-14)
+    const idle = val(gi), k1 = val(gk), k2 = gk2 && val(gk2), keep = gk2 ? (String(k1) === String(k2) ? k1 : `${k1}:${k2}`) : k1;
+    const ok = [gapLen(idle, 1) > 0, keepOk(keep)];
+    if (!quiet) { if (!ok[0]) this.bad(gi); if (!ok[1]) { this.bad(gk); if (gk2) this.bad(gk2); } }
     return { ...(ok[0] ? { gapIdle: idle } : {}), ...(ok[1] ? { gapKeep: keep } : {}) };
   },
   // one setGaps a little after the last key

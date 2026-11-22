@@ -27,6 +27,7 @@ mod value;
 
 // the API (docs/sva/ENGINE.md *Entry points*): what the CLI, the WebAssembly module and the integration tests use; the
 // rest of the tree is reachable through these types' fields
+use std::collections::BTreeMap;
 use ast::*;
 pub use ast::{Assertion, Kind, Prop};
 pub use explain::{explain, expressions};
@@ -120,6 +121,17 @@ impl Unit {
         self.st.macros.insert(name.to_string(), pre::Macro { params: None, body });
     }
 
+    /// A `parameter`'s value from outside (`sva eval --param NAME=V`, the dump's instance): `NAME` or `module.NAME`,
+    /// for the files parsed after it.
+    pub fn param(&mut self, name: &str, value: i64) {
+        self.st.params.insert(name.to_string(), value);
+    }
+
+    /// The parameters that took a value given from outside: (module, name, the file's default, the value taken).
+    pub fn params_used(&self) -> &[(String, String, Option<i64>, i64)] {
+        &self.st.params_used
+    }
+
     /// One expression in this unit (after its files): macros applied, constants resolved, its signals
     /// (`expand::expression`).
     pub fn expression(&mut self, src: &str) -> Result<(Expr, Vec<SignalRef>), SvaError> {
@@ -210,30 +222,35 @@ pub fn parse_prop(src: &str) -> Result<Prop, SvaError> {
 
 /// Parse `source` and evaluate its assertions (all, or the ones named in `only`) over `trace`.
 pub fn run(source: &str, trace: &Trace, opt: &Options, only: &[String]) -> Result<Results, Vec<SvaError>> {
-    run_unit(&[source.to_string()], trace, opt, only)
+    run_unit(&[source.to_string()], trace, opt, only, &BTreeMap::new())
 }
 
 /// The same for several files read as one compilation unit (a package in the first, the checks in the next). The
 /// assertions of the last unit are kept, so evaluating it again (the page: one request per binding or clock) does not
 /// parse it again.
-pub fn run_unit(sources: &[String], trace: &Trace, opt: &Options, only: &[String]) -> Result<Results, Vec<SvaError>> {
-    evaluate_all(&unit_assertions(sources)?, trace, opt, only)
+/// `params`: the checkers' `parameter`s given (the instance's values, `NAME` or `module.NAME`).
+pub fn run_unit(sources: &[String], trace: &Trace, opt: &Options, only: &[String], params: &BTreeMap<String, i64>) -> Result<Results, Vec<SvaError>> {
+    evaluate_all(&unit_assertions(sources, params)?, trace, opt, only)
 }
 
 /// The assertions of the files read as one unit, from the cache when the files are the last ones read (compared whole:
 /// a hash alone could give the assertions of other files on a collision).
-fn unit_assertions(sources: &[String]) -> Result<std::rc::Rc<Vec<Assertion>>, Vec<SvaError>> {
-    let cached = LAST_UNIT.with(|c| c.borrow().as_ref().filter(|(k, _)| k.as_slice() == sources).map(|(_, a)| a.clone()));
+fn unit_assertions(sources: &[String], params: &BTreeMap<String, i64>) -> Result<std::rc::Rc<Vec<Assertion>>, Vec<SvaError>> {
+    let key: Vec<String> = sources.iter().cloned().chain(params.iter().map(|(k, v)| format!("\u{0}{k}={v}"))).collect();
+    let cached = LAST_UNIT.with(|c| c.borrow().as_ref().filter(|(k, _)| k.as_slice() == key).map(|(_, a)| a.clone()));
     let asserts = match cached {
         Some(a) => a,
         None => {
             let mut unit = Unit::new();
+            for (k, v) in params {
+                unit.param(k, *v);
+            }
             let mut asserts = Vec::new();
             for s in sources {
                 asserts.extend(unit.parse(s).into_result()?);
             }
             let a = std::rc::Rc::new(asserts);
-            LAST_UNIT.with(|c| *c.borrow_mut() = Some((sources.to_vec(), a.clone())));
+            LAST_UNIT.with(|c| *c.borrow_mut() = Some((key, a.clone())));
             a
         }
     };
@@ -275,6 +292,9 @@ struct Request {
     /// expressions of the page (virtual signals, searches) in the unit of `files`; with `trace` their values too
     #[serde(default)]
     exprs: Vec<String>,
+    /// the checkers' `parameter`s given (the instance's values, by `NAME` or `module.NAME`): over the files' defaults
+    #[serde(default)]
+    params: BTreeMap<String, i64>,
     /// with `files` and `trace`: the booleans of one assertion and their parts, valued over cycles `from..=to`
     #[serde(default)]
     explain: Option<ExplainReq>,
@@ -317,7 +337,7 @@ pub fn run_json(request: &str) -> String {
             }
         },
         Ok(Request { files, exprs, trace, .. }) if !exprs.is_empty() => serde_json::json!({ "exprs": expressions(&files, &exprs, trace.as_ref()) }),
-        Ok(Request { files, trace: Some(t), explain: Some(x), .. }) => match unit_assertions(&files) {
+        Ok(Request { files, trace: Some(t), explain: Some(x), params, .. }) => match unit_assertions(&files, &params) {
             Err(errors) => serde_json::json!({ "errors": errors }),
             Ok(asserts) => match asserts.iter().find(|a| a.label == x.assert) {
                 None => serde_json::json!({ "errors": [{ "line": 0, "col": 0, "msg": format!("explain: no assertion '{}'", x.assert) }] }),
@@ -327,7 +347,7 @@ pub fn run_json(request: &str) -> String {
                 },
             },
         },
-        Ok(Request { source, files, trace, options, assert, .. }) => {
+        Ok(Request { source, files, trace, options, assert, params, .. }) => {
             let one = files.is_empty();
             let sources = if one { vec![source.unwrap_or_default()] } else { files };
             match trace {
@@ -337,7 +357,7 @@ pub fn run_json(request: &str) -> String {
                     let parsed: Vec<Parsed> = sources.iter().map(|s| unit.parse(s)).collect();
                     serde_json::json!({ "files": parsed })
                 }
-                Some(t) => match run_unit(&sources, &t, &options, &assert) {
+                Some(t) => match run_unit(&sources, &t, &options, &assert, &params) {
                     Ok(res) => serde_json::to_value(res).unwrap(),
                     Err(errors) => serde_json::json!({ "errors": errors }),
                 },

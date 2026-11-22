@@ -294,7 +294,9 @@ class Fsms {
   values(force = false) {
     const v = this.v; if (!force && this.valsAt === v.cursor) return; this.valsAt = v.cursor;
     for (const el of this.rowsEl.querySelectorAll('.mn.fs')) { const r = this.rows[+el.dataset.i][1], s = el.querySelector('.st');
-      const x = String(v.valueAt(r, v.cursor)); if (s.textContent !== x) s.textContent = x; }
+      // (a 1-bit enum by its label, as the States table: review 2026-11-22 B-85)
+      const x1 = String(v.valueAt(r, v.cursor)), x = (r.width || 1) === 1 && hasKey(fsmTable(r) || {}, x1) ? String(fsmTable(r)[x1]) : x1;
+      if (s.textContent !== x) s.textContent = x; }
     if (this.det && this.nowKey() !== this.detNow) this.detail(this.det, this.tab);
   }
   rowAt(i) { return this.rowsEl.querySelector(`.mn[data-i="${i}"]`); }

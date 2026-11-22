@@ -377,9 +377,12 @@ fn bin(op: BinOp, a: V, b: V, ow: u32, w: u32) -> V {
     }
 }
 
-/// Compiles the expressions of one assertion: `sig` gives the column and width of a signal name.
+/// Compiles the expressions of one assertion: `sig` gives the column and width of a signal name (its declared width,
+/// which may be more than the 64 bits the engine holds: then only a select of its low 64 bits reads it), `range` its
+/// declared range `[msb:lsb]` when it is not `[width-1:0]` (`[0:7]`, `[8:1]`: a select names its bits by it).
 pub(crate) struct Compiler<'a> {
     pub sig: &'a dyn Fn(&str) -> Option<(usize, u32)>,
+    pub range: &'a dyn Fn(&str) -> Option<(i64, i64)>,
 }
 
 pub(crate) type CResult<T> = Result<T, (Span, String)>;
@@ -394,11 +397,30 @@ fn is_ctx(op: BinOp) -> bool {
 }
 
 impl Compiler<'_> {
+    /// A signal under a select: its column, declared width, and the bit position of index `i` (its range: `[7:0]` i,
+    /// `[8:1]` i - 1, `[0:7]` 7 - i) as `(a, s)`: position = a + s * i.
+    fn sel_base(&self, base: &Expr) -> Option<(usize, u32, i64, i64)> {
+        let Expr::Ident { name, .. } = base else { return None };
+        let (k, w) = (self.sig)(name)?;
+        Some(match (self.range)(name) {
+            Some((m, l)) if m < l => (k, w, l, -1),
+            Some((_, l)) => (k, w, -l, 1),
+            None => (k, w, 0, 1),
+        })
+    }
+
+    /// The width of `e`, refused past the 64 bits the engine holds (a value is cut to 64 bits: it would be compared on
+    /// its low ones only, review 2026-11-22 B-32 / B-79).
+    fn wide_err(at: Span, what: String, w: u32) -> (Span, String) {
+        (at, format!("{what} is {w} bits wide: at most 64 bits are evaluated — compare its parts (a select of 64 bits or fewer)"))
+    }
+
     /// The self-determined width of `e`.
     pub fn width(&self, e: &Expr) -> CResult<u32> {
         let w = |x: &Expr| self.width(x);
         Ok(match e {
             Expr::Ident { name, at } => match (self.sig)(name) {
+                Some((_, w)) if w > 64 => return Err(Self::wide_err(*at, format!("'{name}'"), w)),
                 Some((_, w)) => w,
                 None => return Err((*at, format!("no signal '{name}'"))),
             },
@@ -417,15 +439,24 @@ impl Compiler<'_> {
                 (SelKind::Bit, _) | (_, None) => 1,
                 (SelKind::Part, Some(l)) => {
                     let (m, l) = (self.konst(index)?, self.konst(l)?);
-                    (m.abs_diff(l) + 1).min(64) as u32
+                    match m.abs_diff(l) + 1 {
+                        n if n > 64 => return Err(Self::wide_err(*at, format!("'{e}'"), n.min(u32::MAX as u64) as u32)),
+                        n => n as u32,
+                    }
                 }
                 (_, Some(n)) => match self.konst(n)? {
                     n @ 1..=64 => n as u32,
                     n => return Err((*at, format!("a select of {n} bits (1 to 64 are evaluated)"))),
                 },
             },
-            Expr::Concat { items, .. } => items.iter().map(w).sum::<CResult<u32>>()?.min(64),
-            Expr::Repl { count, items, .. } => (self.konst(count)? as u32).saturating_mul(items.iter().map(w).sum::<CResult<u32>>()?).min(64),
+            Expr::Concat { items, at } => match items.iter().map(w).sum::<CResult<u32>>()? {
+                n if n > 64 => return Err(Self::wide_err(*at, format!("'{e}'"), n)),
+                n => n,
+            },
+            Expr::Repl { count, items, at } => match (self.konst(count)? as u32).saturating_mul(items.iter().map(w).sum::<CResult<u32>>()?) {
+                n if n > 64 => return Err(Self::wide_err(*at, format!("'{e}'"), n)),
+                n => n,
+            },
             Expr::Inside { .. } => 1,
             Expr::Call { func, args, .. } => match func.as_str() {
                 "$past" | "$sampled" => w(&args[0])?,
@@ -520,16 +551,52 @@ impl Compiler<'_> {
                 }
             }
             Expr::Cond { c, a, b, .. } => CE { w, op: Op::Cond(bx(self.compile(c, 0)?), bx(self.compile(a, w)?), bx(self.compile(b, w)?)) },
-            Expr::Select { base, sel, index, lsb, .. } => {
-                let b = self.compile(base, 0)?;
-                let i = self.compile(index, 0)?;
+            Expr::Select { base, sel, index, lsb, at } => {
+                // a signal by its declared range (B-35 of review 2026-11-22), one wider than 64 bits by its low 64 (B-32)
+                let sb = self.sel_base(base);
+                let b = match sb {
+                    Some((k, sw, ..)) if sw > 64 => CE { w: 64, op: Op::Sig(k) },
+                    _ => self.compile(base, 0)?,
+                };
+                let (a0, st) = sb.map_or((0, 1), |x| (x.2, x.3));
+                let pos = |i: i64| a0 + st * i;
+                let name = || format!("'{base}'");
+                let out = |p: i64| -> CResult<()> {
+                    if sb.is_some_and(|x| x.1 > 64) && p >= 64 {
+                        return Err((*at, format!("bit {p} of {}: only its low 64 bits are evaluated", name())));
+                    }
+                    Ok(())
+                };
+                // an index as a bit position: a constant folded, else (a - i) or (i - a) in 64 bits (a negative one is outside)
+                let posof = |e: &Expr| -> CResult<CE> {
+                    if let Ok(c) = self.konst(e) {
+                        let p = pos(c as i64);
+                        out(p)?;
+                        return Ok(CE::lit(V::known(if p < 0 { u64::MAX } else { p as u64 }), 64));
+                    }
+                    let i = self.compile(e, 64)?;
+                    Ok(match (a0, st) {
+                        (0, 1) => i,
+                        (a, 1) => CE { w: 64, op: Op::Bin(BinOp::Add, bx(i), bx(CE::lit(V::known(a as u64), 64))) },
+                        (a, _) => CE { w: 64, op: Op::Bin(BinOp::Sub, bx(CE::lit(V::known(a as u64), 64)), bx(i)) },
+                    })
+                };
                 let s = match (sel, lsb) {
                     (SelKind::Part, Some(l)) => {
-                        let lo = self.konst(index)?.min(self.konst(l)?);
-                        CE { w: own, op: Op::Sel(bx(b), bx(CE::lit(V::known(lo), 32))) }
+                        let (m, l) = (self.konst(index)? as i64, self.konst(l)? as i64);
+                        if sb.is_some() && (m - l) * st < 0 {
+                            return Err((*at, format!("[{m}:{l}] of {} goes the other way of its declared range", name())));
+                        }
+                        let (pm, pl) = (pos(m), pos(l));
+                        out(pm.max(pl))?;
+                        let lo = pm.min(pl);
+                        CE { w: own, op: Op::Sel(bx(b), bx(CE::lit(V::known(if lo < 0 { u64::MAX } else { lo as u64 }), 64))) }
                     }
-                    (SelKind::Down, Some(_)) => CE { w: own, op: Op::SelDown(bx(b), bx(i)) },
-                    _ => CE { w: own, op: Op::Sel(bx(b), bx(i)) },
+                    // +: on an ascending range runs to lower positions: -: of the position, and the reverse
+                    (SelKind::Down, Some(_)) if st > 0 => CE { w: own, op: Op::SelDown(bx(b), bx(posof(index)?)) },
+                    (SelKind::Down, Some(_)) => CE { w: own, op: Op::Sel(bx(b), bx(posof(index)?)) },
+                    (SelKind::Up, Some(_)) if st < 0 => CE { w: own, op: Op::SelDown(bx(b), bx(posof(index)?)) },
+                    _ => CE { w: own, op: Op::Sel(bx(b), bx(posof(index)?)) },
                 };
                 if w == own { s } else { CE { w, op: Op::Resize(bx(s)) } }
             }
@@ -609,6 +676,11 @@ impl Compiler<'_> {
 mod tests {
     use super::*;
 
+    /// No declared ranges: every vector is `[width-1:0]`.
+    fn no_range(_: &str) -> Option<(i64, i64)> {
+        None
+    }
+
     struct Cols(Vec<(u32, Vec<V>)>);
     impl Samples for Cols {
         fn get(&self, k: usize, c: i64) -> V {
@@ -623,7 +695,7 @@ mod tests {
         let sig = |n: &str| names.iter().position(|x| *x == n).map(|k| (k, widths[k]));
         let cols = Cols(vec![(8, vec![V::known(0), a]), (8, vec![V::known(0), b]), (1, vec![V::known(0), c])]);
         let e = crate::parse_expr(src).unwrap();
-        Compiler { sig: &sig }.compile(&e, 0).unwrap().eval(&cols, 1)
+        Compiler { sig: &sig, range: &no_range }.compile(&e, 0).unwrap().eval(&cols, 1)
     }
     const X: V = V { v: 0, x: 0xFF };
     fn k(v: u64) -> V {
@@ -687,7 +759,7 @@ mod tests {
         let sig = |n: &str| ["a", "b"].iter().position(|x| *x == n).map(|k| (k, 8));
         let cols = Cols(vec![(8, vec![k(ab.0), k(ab.0)]), (8, vec![k(ab.1), k(ab.1)])]);
         let e = crate::parse_expr(src).unwrap();
-        Compiler { sig: &sig }.compile(&e, 0).unwrap().eval(&cols, 1)
+        Compiler { sig: &sig, range: &no_range }.compile(&e, 0).unwrap().eval(&cols, 1)
     }
 
     #[test]

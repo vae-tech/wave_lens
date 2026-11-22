@@ -1,6 +1,7 @@
-"""dumpscan.py — read a dump as VCD text: a VCD directly, an FST through GTKWave's `fst2vcd -e`, else through the sva
-CLI's `sva vcd` (the same text; both write the FST enum tables as `$attrbegin misc 07 …`). WAVELENS_FST=sva or fst2vcd
-picks one. Used by vcd2wavedrom.py (the built-in reader, enum labels) and mkconfig.py
+"""dumpscan.py — read a dump as VCD text: a VCD directly (under any name: its first byte), an FST by the sva CLI's own
+reads of its parts (`sva vcd --header`, `--counts`, `--codes -`: no text of the rest), else whole through GTKWave's
+`fst2vcd -e` or `sva vcd` (the same text; both write the FST enum tables as `$attrbegin misc 07 …`); an sva CLI older than
+its own reads: the whole text. WAVELENS_FST=sva or fst2vcd picks one (fst2vcd: no own reads). Used by vcd2wavedrom.py (the built-in reader, enum labels) and mkconfig.py
 (signal list, declaration order, change counts, enums).
 
 read(path, body=…, want=…) -> Dump with
@@ -29,14 +30,15 @@ lines); VHDL's nine values are folded into four (U W - X: x, H: 1, L: 0, Z: z). 
 back (a WaveError). A $dumpoff block (every value x) counts as changes in `changes`. Times above 2^53 ps and a
 timescale finer than 1 ps get a warning: the page holds times as JavaScript numbers (ps).
 """
-import collections, os, re, shutil, subprocess, sys, tempfile
+import collections, itertools, os, re, shutil, subprocess, sys, tempfile
 from typing import Dict, Iterable, Optional
 
 sys.dont_write_bytecode = True   # a shared checkout stays as it is: -I ignores PYTHONDONTWRITEBYTECODE (AU-WL-003)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script dir from sys.path
 from common import TS_RE, UNIT_PS, WaveError, glued  # noqa: E402
 
-Var = collections.namedtuple('Var', 'width members enum order kind', defaults=('wire',))
+# rng: the declared range (msb, lsb) when it is not (width-1, 0): [0:7], [8:1] (a select of an assertion names bits by it)
+Var = collections.namedtuple('Var', 'width members enum order kind rng', defaults=('wire', None))
 TEXT_KINDS = {'real': 'real', 'realtime': 'real', 'shortreal': 'real', 'real_parameter': 'real', 'string': 'string'}
 # ^ a $var type whose value is a text, not bits -> its "kind" in the WaveJSON (labelled as written)
 SCALAR = b'01xzXZuUwWhHlL-'
@@ -82,36 +84,74 @@ def fst_reader():
 
 
 def fst_tool():
-    """The name of fst_reader() for the WaveJSON's "meta": 'fst2vcd', 'sva vcd' or ''."""
+    """The name of the FST's reader for the WaveJSON's "meta": 'sva vcd' (its own reads, sva_vcd()), 'fst2vcd', or ''
+    (review 2026-11-21-wave-events B-16: fst2vcd was named where sva read)."""
+    if sva_vcd():
+        return 'sva vcd'
     r = fst_reader()
     return '' if not r else 'fst2vcd' if os.path.basename(r[0]).startswith('fst2vcd') else 'sva vcd'
+
+
+def sva_vcd():
+    """[sva, vcd] for an FST's own reads (the declarations, the counts, some signals' changes: no text of the rest), the sva CLI
+    of this repository; None without it or with WAVELENS_FST=fst2vcd (review 2026-11-21 I-05: a large FST was turned into text
+    whole at every read)."""
+    if os.environ.get('WAVELENS_FST') == 'fst2vcd':
+        return None
+    import svabuild
+    sva = svabuild.find_bin()
+    return [sva, 'vcd'] if sva else None
+
+
+def is_text(path):
+    """A dump of VCD text whatever its name (q.dump, run.trc): its first byte a VCD's ($, a blank, a letter of a comment), never
+    an FST's (a block type: 0 the header, 254 a wrapped one). An FST's own reads take an FST only (review B-12)."""
+    if path.lower().endswith('.vcd'):
+        return True
+    try:
+        with open(path, 'rb') as f:
+            b = f.read(1)
+    except OSError:
+        return False
+    return bool(b) and (b in b'$ \t\r\n' or 32 < b[0] < 127)
 
 
 def available(path):
     return path.lower().endswith('.vcd') or fst_reader() is not None
 
 
-def _lines(path):
+def _lines(path, extra=(), argv=None, stdin=None):
     """(line iterator, close function, done function) over the dump as VCD text; None if not possible. done() after the
     text was read to its end: an FST's converter that failed (a partial text, then an error) raises WaveError with the
     end of what it said; a read that stops early (the declarations only) does not call it."""
     if not os.path.isfile(path):
         raise WaveError(f'no such dump: {path}')
-    if path.lower().endswith('.vcd'):
+    if is_text(path) and not argv:   # a VCD, under another name too (review B-12)
         f = open(path, 'rb', buffering=1 << 20)
-        return f, f.close, lambda: None
-    argv = fst_reader()
+        return f, f.close, lambda timeout=None: None
+    argv = argv or fst_reader()
     if not argv:
         print('dumpscan: neither fst2vcd (GTKWave) nor the sva CLI found: cannot read ' + os.path.basename(path) + ' as text', file=sys.stderr)
         return None
     err = tempfile.TemporaryFile()   # a file, not a pipe: a converter that says much cannot block on it
-    p = subprocess.Popen(argv + [path], stdout=subprocess.PIPE, stderr=err, bufsize=1 << 20)
+    p = subprocess.Popen(argv + list(extra) + [path], stdout=subprocess.PIPE, stderr=err, bufsize=1 << 20,
+                         stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL)
+    if stdin is not None:   # (sva vcd --codes -: the codes read whole before a line is written)
+        try:
+            p.stdin.write(stdin)
+            p.stdin.close()
+        except BrokenPipeError:   # it stopped before reading them all (an error): done() says what it said (review B-13)
+            pass
 
     def close():
         p.stdout.close(); p.kill(); p.wait(); err.close()
 
-    def done():
-        if p.wait() != 0:
+    def done(timeout=None):   # timeout: a read that failed on its own (the header): what the converter said, if it ended
+        try:
+            rc = p.wait(timeout)
+        except subprocess.TimeoutExpired:
+            return
+        if rc != 0:
             err.seek(0, os.SEEK_END)
             err.seek(max(0, err.tell() - 2000))   # its end only: a converter may say a great deal
             said = err.read().decode(errors='replace').strip()
@@ -151,9 +191,11 @@ def _commands(lines, rest):
         for i, t in enumerate(toks):
             buf.append(t)
             if t == b'$end':
-                yield b' '.join(buf)
-                if buf[0] == b'$enddefinitions':
+                last = buf[0] == b'$enddefinitions'
+                if last:   # before the yield: the caller stops there (its generator is not resumed: review 2026-11-22 B-07)
                     rest[0] = b' '.join(toks[i + 1:])
+                yield b' '.join(buf)
+                if last:
                     return
                 buf = []
 
@@ -224,7 +266,8 @@ def _header(lines, d, path):
         _, part0, size0, kind0, enum0, order0 = ds[0][:6]
         if not any(x[6] for x in ds) and all(x[1] == part0 for x in ds):   # one range (or none): the other codes alias it
             members = list(dict.fromkeys((x[0], None) for x in ds))
-            d.vars[p] = Var(size0, members, enum0, order0, kind0)
+            odd = part0 if part0 and part0 != (size0 - 1, 0) and abs(part0[0] - part0[1]) + 1 == size0 and kind0 not in TEXT_KINDS else None
+            d.vars[p] = Var(size0, members, enum0, order0, kind0, odd)
             for x in ds:
                 for a in sorted(x[7]):
                     d.alias.setdefault(a, p)
@@ -237,7 +280,7 @@ def _header(lines, d, path):
         asc = any(q[0] < q[1] for _, q in parts)
         pos = (lambda i: hi - i) if asc else (lambda i: i - lo)
         members = list(dict.fromkeys((c, (pos(q[0]), pos(q[1]))) for c, q in parts))
-        d.vars[p] = Var(hi - lo + 1, members, enum0, order0, kind0)
+        d.vars[p] = Var(hi - lo + 1, members, enum0, order0, kind0, (lo, hi) if asc else (hi, lo) if lo else None)
         for x in ds:
             if x[6]:
                 d.alias.setdefault(next(iter(x[7])), p)
@@ -273,16 +316,56 @@ def _glued(tok, widths):
 
 def read(path: str, body: Optional[str] = 'count', want: Optional[Iterable[bytes]] = None) -> Optional[Dump]:
     """body: None (declarations only), 'count' (value changes per signal), 'collect' (transitions of the id codes in want)."""
-    src = _lines(path)
+    own = None if is_text(path) else sva_vcd()   # an FST: its declarations, its counts, some signals only
+    try:
+        return _read(path, body, want, own)
+    except WaveError as e:   # an sva CLI older than its own reads (unknown option --counts): the whole text (review B-13)
+        if own and 'unknown option' in str(e):
+            return _read(path, body, want, None)
+        raise
+
+
+def _read(path, body, want, own):
+    if own and body == 'count':
+        src = _lines(path, ['--counts'], own)
+    elif own and body == 'collect':
+        src = _lines(path, ['--codes', '-'], own, b'\n'.join(sorted(set(want or ()))) + b'\n')
+    elif own and body is None:
+        src = _lines(path, ['--header'], own)
+    else:
+        src = _lines(path)
     if src is None:
         return None
     lines, close, done = src
     d = Dump()
     name = os.path.basename(path)
     try:
-        first = _header(lines, d, path)
+        try:
+            first = _header(lines, d, path)
+        except WaveError:   # the converter's own word first (a cut FST, an unknown option), not "not a VCD" (review B-13)
+            done(5)
+            raise
         widths, last = _widths(d), _last_word(path)
-        if body == 'count':
+        if own and body == 'count':   # sva vcd --counts: the span's times, then "code count" lines in a comment
+            cnt, times, inside = collections.Counter(), [], False
+            for raw in itertools.chain([first], lines):
+                s = raw.strip()
+                if not s:
+                    continue
+                if s == b'$comment wavelens counts':
+                    inside = True
+                elif s == b'$end':
+                    inside = False
+                elif inside:
+                    code, _, k = s.rpartition(b' ')
+                    cnt[code] = int(k)
+                elif s[:1] == b'#':
+                    times.append(int(s[1:]))
+            done()
+            for p, v in d.vars.items():
+                d.changes[p] = sum(max(0, cnt[code] - 1) for code in dict.fromkeys(c for c, _ in v.members))
+            d.t_start, d.t_end = (times[0] if times else 0) * d.unit_ps, (times[-1] if times else 0) * d.unit_ps
+        elif body == 'count':
             cnt = collections.Counter()
             span = _scan(lines, first, name, cnt, None, widths=widths, last=last)
             if span is None:   # a change line with more on it: the dump again, every line token by token
@@ -341,7 +424,14 @@ def _scan(lines, first, name, cnt, tr, fast=True, widths=None, last=None):
     st = {'t': 0, 'first': None}
     prev = {}   # counting: each code's last value, a value written again is no change (Questa, VCS write a register on every assignment)
     def at(v):
-        tn = int(v)
+        try:
+            tn = int(v)
+        except ValueError:
+            # a "#" with no digits as the file's last word: the dump cut off where a time begins (still being written: B-02)
+            if not v and last == b'#':
+                print(f'dumpscan: {name}: "#" at the end of the file (cut off: still being written? vcd flush, or quit vsim): left out', file=sys.stderr)
+                return
+            raise WaveError(f'{name}: "#{v.decode(errors="replace")}" is not a time') from None
         if tn < st['t']:
             if last == b'#' + v:   # the last word of the file: a time cut short (still being written), left out
                 print(f'dumpscan: {name}: #{tn} after #{st["t"]} at the end of the file (cut off: still being written? vcd flush, '

@@ -350,6 +350,24 @@ def renamed_scope(gone, added, old, new):
     return pairs.pop() if len(pairs) == 1 else None
 
 
+# the keys of a config that hold a text of the user's, or files: no path of the dump in them
+TEXT_KEYS = {'comment', 'description', 'text', 'label', 'note', 'title', 'waves', 'sva', 'types', 'sv', 'out', 'tool', 'alias', 'color'}
+
+
+def rename_paths(x, moves, key=None):
+    """A part of a config with its scopes renamed (--map OLD=NEW) wherever a path stands: the views' rows, bookmarks, spans, arrows,
+    measures, events ("posedge tb.u_a.clk"), "state", "bind" ("NAME@tb.u_a"), gapSignals … (review 2026-11-22 B-44: the catalog's only,
+    and the next build stopped); as a whole path of the dump, not inside another word; texts and files as they are."""
+    if isinstance(x, dict):
+        return {(rename_paths(k, moves) if key != 'signals' or k else k): rename_paths(v, moves, k) if k not in TEXT_KEYS else v for k, v in x.items()}
+    if isinstance(x, list):
+        return [rename_paths(v, moves, key) for v in x]
+    if isinstance(x, str):
+        for old, new in moves:
+            x = re.sub(r'(?<![\w.$\\])' + re.escape(old) + r'(?![\w$])', lambda m, n=new: n, x)
+    return x
+
+
 def renames(sigs, moves):
     """A catalog with its scopes renamed (--map OLD=NEW): the settings of OLD.x are NEW.x's."""
     def to(p):
@@ -449,7 +467,8 @@ def sva_binds(files, sigs, cat, prefixes, exe, old=()):
     fs = svabuild.parse_files([(f, f) for f in files], exe)
     if any(f.get('parsed') is None for f in fs):
         return None
-    names = svabuild.Names({s['path']: s['width'] for s in sigs}, {p: e['alias'] for p, e in cat.items() if e.get('alias')}, prefixes)
+    names = svabuild.Names({s['path']: s['width'] for s in sigs}, {p: e['alias'] for p, e in cat.items() if e.get('alias')}, prefixes,
+                           {s['path']: s['rng'] for s in sigs if s.get('rng')})
     prev = {(b.get('assert'), b.get('scope') or ''): b for b in old if isinstance(b, dict)}
     out, made, n = [], set(), {'assertions': 0, 'only': 0, 'chosen': 0, 'open': 0, 'none': 0}
     for f in fs:
@@ -484,7 +503,7 @@ def read_signals(a):
     events = [p for p, v in decl.vars.items() if v.kind == 'event']
     if events:
         print(f'mkconfig: {len(events)} event variable(s) left out (no value to draw): {", ".join(events[:5])}{" …" if len(events) > 5 else ""}', file=sys.stderr)
-    sigs = [{'path': p, 'width': v.width, 'kind': v.kind} for p, v in decl.vars.items() if v.kind != 'event']   # (kind: an enum on an integer)
+    sigs = [{'path': p, 'width': v.width, 'kind': v.kind, 'rng': v.rng} for p, v in decl.vars.items() if v.kind != 'event']   # (kind: an enum on an integer)
     for i, s in enumerate(sigs):
         d = info.get(s['path']) or {'order': len(info) + i, 'changes': None, 'enum': None}
         s.update(order=d['order'], changes=d['changes'], enum=d['enum'])
@@ -604,15 +623,17 @@ def main():
         if any(len(m) != 2 or not all(m) for m in moves):
             die('--map OLD=NEW: a scope and its new name')
         old['signals'] = renames(old['signals'], moves)
+        for k in [k for k in old if k not in ('signals', 'typed') and k not in TEXT_KEYS]:
+            old[k] = rename_paths(old[k], moves, k)
         gone = [p for p in old['signals'] if p not in cat]
         if len(gone) * 2 > len(old['signals']) and not a.force:
             moved = renamed_scope(gone, [p for p in cat if p not in old['signals']], old['signals'], cat)
             die(f'{len(gone)} of the {len(old["signals"])} signals of {out} are not in {a.waves}: ' +
                 (f'a renamed scope? --map {moved[0]}={moved[1]} keeps their settings; ' if moved else 'another design? ') +
                 '(--force updates it anyway, keeping the edits of the signals that are still there)')
-        cat, marks = merge(old['signals'], cat, typed and {p: typed_mark(cat[p]) for p in typed if p in cat}, renames(old.get('typed') or {}, moves))
+        cat, marks = merge(old['signals'], cat, typed and {p: typed_mark(cat[p]) for p in cat if p in typed}, renames(old.get('typed') or {}, moves))
     else:
-        marks = {p: typed_mark(cat[p]) for p in typed or () if p in cat}
+        marks = {p: typed_mark(cat[p]) for p in cat if p in (typed or ())}   # the dump's order: the same file every run (B-48)
 
     rel = os.path.relpath(os.path.abspath(a.waves), os.path.dirname(os.path.abspath(out)))
     name = os.path.basename(a.waves)

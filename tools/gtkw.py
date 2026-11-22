@@ -76,7 +76,8 @@ def parse(text):
             except (IndexError, ValueError):
                 color = None
         elif re.match(r'\[markername(_[A-Z])?\]', line):   # [markername_A] reset done: the name of a named marker
-            m = re.match(r'\[markername_([A-Z])\]\s*(.*)', line)
+            # (GTKWave itself writes "[markername] Areset done": the letter and the text glued, review 2026-11-22 B-49)
+            m = re.match(r'\[markername_([A-Z])\]\s*(.*)', line) or re.match(r'\[markername\]\s*([A-Z])(.*)', line)
             if m and m.group(2).strip():
                 names[m.group(1)] = m.group(2).strip()
         elif line.startswith('['):
@@ -120,7 +121,10 @@ def parse(text):
             m = re.match(r'\+\{([^}]*)\}\s*(\S.*)$', line)   # +{name} path: an alias, the row's name in GTKWave
             if m:
                 alias, line = m.group(1).strip() or None, m.group(2)
-            s = {'path': trace_path(line)}
+            nth = re.match(r'\((\d+)\)\s*(\S.*)$', line)   # (3)tb.data[7:0]: a bit of a bus opened in GTKWave (review 2026-11-22 B-50)
+            s = {'path': trace_path(nth.group(2) if nth else line)}
+            if nth:
+                s['bit'] = int(nth.group(1))
             if alias:
                 s['alias'] = alias
             b = re.match(r'(.+)\[(\d+)\]$', s['path'])

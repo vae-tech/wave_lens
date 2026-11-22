@@ -1,0 +1,15 @@
+{
+ "signal": [
+  ["tb",
+    {"name": "a", "width": 1, "wave": "01", "tv": [[0, "0"], [5000, "1"], [10000, "0"]], "path": "tb.a"},
+    ["u",
+      {"name": "s", "width": 1, "wave": "==", "data": ["RUN NOW", "éA\n"], "tv": [[0, "RUN NOW"], [5000, "éA\n"]], "kind": "string", "path": "tb.u.s"},
+      {"name": "b", "width": 4, "wave": "==", "data": ["0", "5"], "tv": [[0, "0"], [5000, "5"]], "path": "tb.u.b"}
+    ]
+  ]
+ ],
+ "head": {"text": "string_esc.vcd"},
+ "time": {"t0": 0, "t1": 10000, "cycle": 5000, "unit": "ps"},
+ "config": {"hscale": 1},
+ "meta": {"waves": "string_esc.vcd", "tool": "wavelens reader", "mode": "exact", "from_ps": 0, "to_ps": 10000}
+}

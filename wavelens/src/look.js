@@ -22,6 +22,10 @@ const barKeep = (v, part) => {
   for (const w of VIEWS) if (w !== v && w.root.isConnected) w.barReload();
 };
 G.addEventListener('storage', e => { if (e.key === BARKEY || e.key === null) for (const w of VIEWS) if (w.root.isConnected) w.barReload(); });
+// another tab of the page wrote this viewer's copy (its bookmarks and markers; its groups, hidden rows, radix …; its paint): taken,
+// so the work of one tab is not overwritten by the other's whole copy (review 2026-11-22 B-16)
+G.addEventListener('storage', e => {
+  for (const w of VIEWS) if (w.root.isConnected && e.key && [w.bmKey, w.rowsKey, w.paintKey].includes(e.key)) w.storeReload(e.key); });
 // the horizontal scroll bar at the foot of the waves in sight (the setting scrollbar): its track all of the waves (the gaps on
 // the waves: the cut-out axis, as the window shows it), its thumb the window. A drag moves the window, a click on the track (its
 // lowest 4 px: the rest of the strip lets the clicks through to the last row, B-20) brings the window's middle there; while it is
@@ -92,10 +96,11 @@ Object.assign(WaveView.prototype, {
     this.bitsOpen = new Set(Array.isArray(o.bits) ? o.bits.map(String) : []);
     if (Array.isArray(o.dups)) this.setDups(o.dups);
     this.deltas = o.deltas !== undefined ? !!o.deltas : (this.M.measures || []).length > 0;   // a page with measurements: their Δ shown
-    for (const [p, n] of Object.entries(o.analog || {})) { const r = this.sigPool().find(x => x.type === 'sig' && x.full === p);
+    const at = p => this.sigPool().find(x => x.type === 'sig' && x.full === p) || (/\[\d+\]$/.test(p) && this.sigByPath(p)) || null;   // a bit of a bus too
+    for (const [p, n] of Object.entries(o.analog || {})) { const r = at(p);
       if (r) { if (!('analog0' in r)) r.analog0 = r.analog; r.analog = n || false; this.analogs.set(p, n); }
       else if (p.startsWith('ƒ ')) this.analogs.set(p, n); }
-    for (const [p, rx] of Object.entries(o.radix || {})) { const r = this.sigPool().find(x => x.type === 'sig' && x.full === p);
+    for (const [p, rx] of Object.entries(o.radix || {})) { const r = at(p);
       if (r && isRadix(rx)) { r.radix0 = r.radix; r.radix = rx; if (r.dupOf) r.enum = undefined; this.radixes.set(p, rx); }
       else if (!r && p.startsWith('ƒ ') && isRadix(rx)) this.radixes.set(p, rx); }   // an expression's row (sva.js): it takes it when it is made
     // a colour of a copy not here (a copy's bits removed before B-31 left theirs: the next copy of that name took them): out, quietly
@@ -183,7 +188,25 @@ Object.assign(WaveView.prototype, {
       if (base) this.dupPut(base, p.n); else if (!this.dups.has(id)) bad.push(id); }
     return bad;
   },
+  // this browser's copy as another tab wrote it now (storage event): its part here, nothing written back
+  async storeReload(key) {
+    if (this.undoing || PTR.down || this.held) { setTimeout(() => this.root.isConnected && this.storeReload(key), 300); return; }   // a drag, a batch: after it
+    this.noSave = true;
+    try {
+      if (key === this.bmKey) { const x = this.loadBookmarks(); Object.assign(this, { bms: x.bms, arrows: x.arrows, umarks: x.umarks, spans: x.spans });
+        this.markers = this.pageMarks.concat(this.umarks); this.renderNotes(); this.draw(); }
+      else if (key === this.paintKey) { this.painted.clear(); this.loadPaint(); this.renderNames(); this.draw(); }
+      else {
+        let o = {}; try { o = JSON.parse(localStorage.getItem(this.rowsKey) || '{}') || {}; } catch (e) { o = {}; }
+        await this.setState({ wavelens: 'state', version: STATE_VERSION, dups: o.dups || [], bits: o.bits || [], radix: o.radix || {}, analog: o.analog || {},
+          groups: o.groups || [], hidden: o.hidden || [], deltas: !!o.deltas, order: o.order || {} });
+      }
+    } catch (err) { this.logError(err, `what another tab kept was not read: ${err.message}`); } finally { this.noSave = false; }
+    if (this.undoCur != null) this.undoCur = this.undoPart();   // not a step of this tab's history
+    this.log('info', 'this view changed in another tab of the page: taken here', { quiet: true });
+  },
   saveRows() {
+    if (this.noSave) return;
     try {
       const order = Object.keys(this.order).length ? this.order : (this.orderWas && this.orderWas.order) || {};   // a sort's drop: kept aside (B-21)
       if (this.radixes.size || this.hiddenRows.size || Object.keys(order).length || this.analogs.size ||

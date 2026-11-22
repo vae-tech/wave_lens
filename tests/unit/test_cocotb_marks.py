@@ -195,6 +195,28 @@ class Library(Harness):
         self.assertEqual(t['marks'][1]['got'], '5')
         self.assertEqual([p['step'] for p in t['phases']], [2, 1, 1])
 
+    def test_over_parametrize(self):   # review 2026-11-22 B-46: the whole regression ended with a traceback
+        wl, dut, seen = self.marks(), Dut('TEST_CASE', 'TEST_STEP'), []
+
+        class Template:
+            def __init__(self, func):
+                self.func = func
+
+        class Parameterized:   # cocotb's: no __name__, the function in its template
+            def __init__(self, func):
+                self.test_template = Template(func)
+
+        async def both(dut, n):
+            """What it does."""
+            seen.append(n)
+        got = wl.test()(Parameterized(both))
+        self.assertIsInstance(got, Parameterized)
+        for n in (1, 2):
+            asyncio.run(got.test_template.func(dut, n=n))
+        self.assertEqual(seen, [1, 2])
+        self.assertEqual([t['result'] for t in H.load(self.path)['tests']], ['pass', 'pass'])
+        self.assertEqual(dut.TEST_CASE.values, [1, 2])
+
     def test_no_test_signal_in_the_design(self):   # bughunt B-54: the marks name no signal the design does not have
         wl = self.marks()
 

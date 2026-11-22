@@ -1199,7 +1199,9 @@ pub fn evaluate(a: &Assertion, tr: &Trace, opt: &Options) -> Result<Outcome, Sva
         notes: Vec::new(),
         listed: None,
     };
-    let names: Vec<&str> = a.signals.iter().skip(1).map(|s| s.name.as_str()).collect(); // the clock first
+    // the clock first: a column too when the trace has it, an expression may read it (`clk || req`; it was "no signal
+    // 'clk'", review 2026-11-21 B-20)
+    let names: Vec<&str> = a.signals.iter().enumerate().filter(|(i, s)| *i > 0 || tr.signals.contains_key(&s.name)).map(|(_, s)| s.name.as_str()).collect();
     out.missing = names.iter().filter(|n| !tr.signals.contains_key(**n)).map(|n| n.to_string()).collect();
     if !out.missing.is_empty() {
         return Ok(out);
@@ -1213,8 +1215,9 @@ pub fn evaluate(a: &Assertion, tr: &Trace, opt: &Options) -> Result<Outcome, Sva
             out.notes.push(format!("{n}: {} values for {} cycles; the later cycles read its initial value ({})", c.len(), tr.cycles, if c.two_state { "0" } else { "x" }));
         }
     }
-    let sig = |n: &str| names.iter().position(|x| *x == n).map(|k| (k, cols.0[k].width));
-    let cm = Compiler { sig: &sig };
+    let sig = |n: &str| names.iter().position(|x| *x == n).map(|k| (k, cols.0[k].declared()));
+    let range = |n: &str| names.iter().position(|x| *x == n).and_then(|k| cols.0[k].range);
+    let cm = Compiler { sig: &sig, range: &range };
     let mut e = Eng {
         a,
         cols: Cols(cols.0.clone()),
@@ -1454,8 +1457,12 @@ pub fn evaluate(a: &Assertion, tr: &Trace, opt: &Options) -> Result<Outcome, Sva
         recs.iter().map(attempt).collect()
     };
     // a cut list: what it cannot say of all the attempts (how many, the failures found first and last, the longest)
-    let total = if cover { out.attempts.len() } else { listable };
-    if let Some(n) = opt.max_listed.filter(|n| total > *n) {
+    // a cover's: its matches, all counted, the first `cover_traces` listed (review 2026-11-21 B-01: a cut list said so)
+    let total = if cover { out.stats.matches.unwrap_or(0).max(out.attempts.len()) } else { listable };
+    if cover && out.attempts.len() < total && opt.max_listed.is_none_or(|n| n >= out.attempts.len()) {
+        out.listed = Some(Listed { passes: true, of: Some(total), longest: None, first_fail: None, last_fail: None });
+        out.notes.push(format!("the first {} of {total} matches listed (--max-matches)", out.attempts.len()));
+    } else if let Some(n) = opt.max_listed.filter(|n| total > *n) {
         out.attempts.truncate(n);   // (a cover's: its matches; the others are cut already)
         let l = out.listed.get_or_insert(Listed { passes: true, of: None, longest: None, first_fail: None, last_fail: None });
         l.of = Some(total);

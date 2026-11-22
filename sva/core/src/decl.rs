@@ -129,7 +129,8 @@ impl Parser<'_> {
 
     /// `[type] NAME [= expr] {, NAME [= expr]}` of a `localparam` / `parameter` (`in_body`: up to the `;`; in a
     /// `#(...)` list one item, the caller takes the commas).
-    pub(crate) fn param_assignments(&mut self, in_body: bool) -> R<Vec<Param>> {
+    /// A `parameter` (not a `localparam`) takes the value given from outside (`UnitState::params`) when there is one.
+    pub(crate) fn param_assignments(&mut self, in_body: bool, local: bool) -> R<Vec<Param>> {
         let mut out = Vec::new();
         if self.eat("type") {
             self.skip_until(&[",", ";", ")"]);
@@ -140,12 +141,18 @@ impl Parser<'_> {
         loop {
             let (name, _) = self.ident()?;
             self.skip_dims();
-            let val: ConstVal = if self.eat("=") {
+            let mut val: ConstVal = if self.eat("=") {
                 let e = self.expr()?;
                 self.u.eval(self.scope, &e).map(|v| (truncate(v, width), width))
             } else {
                 Err(format!("parameter '{name}' has no value"))
             };
+            let module = self.u.scopes[self.scope].name.clone();
+            let given = (!local).then(|| self.u.params.get(&format!("{module}.{name}")).or_else(|| self.u.params.get(&name)).copied()).flatten();
+            if let Some(v) = given {
+                self.u.params_used.push((module, name.clone(), val.as_ref().ok().map(|x| x.0), v));
+                val = Ok((truncate(v, width), width));
+            }
             out.push(Param { name: name.clone(), value: val.as_ref().ok().map(|v| v.0) });
             self.u.scopes[self.scope].consts.insert(name, val);
             if in_body && self.eat(",") {

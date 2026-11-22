@@ -40,6 +40,8 @@
   {"t": "3 cycles", "ps": null},
   {"t": "infns", "ps": null},
   {"t": "nanns", "ps": null},
-  {"t": "1e400ns", "ps": null}
+  {"t": "1e400ns", "ps": null},
+  {"t": "1.005us", "ps": 1005000, "exact": true},
+  {"t": "0.3ns", "ps": 300, "exact": true}
  ]
 }

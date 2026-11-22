@@ -499,6 +499,7 @@ fn header<R: Read>(w: &mut Words<R>, log: &mut Log) -> Result<Header, String> {
     let mut h = Header { exponent: -12, ..Default::default() };
     let mut timescale = false;
     let mut scope: Vec<String> = Vec::new();
+    let mut unnamed: Vec<bool> = Vec::new();   // the $scope stack: one without a name is no level of the paths
     loop {
         if !w.next().map_err(io)? {
             return Err(cut());
@@ -514,19 +515,26 @@ fn header<R: Read>(w: &mut Words<R>, log: &mut Log) -> Result<Header, String> {
                 let a = w.upto_end().map_err(io)?.ok_or_else(cut)?;
                 let (t, name) = match a.as_slice() {
                     [t, n, ..] => (scope_type(t), clip(n, NAME_MAX, log, line, "a $scope name")),
-                    [n] => (0, clip(n, NAME_MAX, log, line, "a $scope name")),
-                    [] => (0, Vec::new()),
+                    _ => (0, Vec::new()),
                 };
-                scope.push(String::from_utf8_lossy(&name).into_owned());
-                h.entries.push(Entry::Scope(t, name));
-                h.scopes += 1;
+                // one without a name: a level of its own in the nesting, no part of the paths, as the page and dumpscan.py
+                // read it (review 2026-11-22 B-08)
+                unnamed.push(name.is_empty());
+                if !name.is_empty() {
+                    scope.push(String::from_utf8_lossy(&name).into_owned());
+                    h.entries.push(Entry::Scope(t, name));
+                    h.scopes += 1;
+                }
             }
             b"$upscope" => {
                 w.upto_end().map_err(io)?.ok_or_else(cut)?;
-                if scope.pop().is_none() {
-                    log.note("upscope", line, "$upscope without its $scope: left out".into());
-                } else {
-                    h.entries.push(Entry::Up);
+                match unnamed.pop() {
+                    Some(true) => {}
+                    Some(false) => {
+                        scope.pop();
+                        h.entries.push(Entry::Up);
+                    }
+                    None => log.note("upscope", line, "$upscope without its $scope: left out".into()),
                 }
             }
             b"$var" => {
@@ -764,7 +772,25 @@ fn lookup<'a>(sigs: &'a HashMap<String, Table>, path: &str, tops: &HashSet<Strin
         }
         base = base[..i].strip_suffix('.').unwrap_or(&base[..i]);
     }
-    if base != path { lookup(sigs, base, tops) } else { None }
+    if base != path {
+        return lookup(sigs, base, tops);
+    }
+    // an element of an instance array (u_arr[0].state): the types name the array (svtypes.py, the page: review 2026-11-22 B-51)
+    let mut inst = String::with_capacity(path.len());
+    let mut i = 0;
+    let b = path.as_bytes();
+    while i < b.len() {
+        if b[i] == b'[' {
+            let n = path[i + 1..].bytes().take_while(|c| c.is_ascii_digit() || *c == b'-').count();
+            if n > 0 && b.get(i + 1 + n) == Some(&b']') && b.get(i + 2 + n) == Some(&b'.') {
+                i += n + 2;
+                continue;
+            }
+        }
+        inst.push(path[i..].chars().next().unwrap());
+        i += path[i..].chars().next().unwrap().len_utf8();
+    }
+    if inst != path { lookup(sigs, &inst, tops) } else { None }
 }
 
 /// The top scopes a dump adds above the design's (TOP of Verilator): the dump's roots that are none of the types'
@@ -1307,33 +1333,94 @@ pub(crate) fn frame_at(path: &str, t: u64, wanted: Option<&[usize]>) -> Option<(
     Some((start, wanted.iter().map(|&h| frame[place[h]..place[h] + lens[h] as usize].to_vec()).collect()))
 }
 
-/// A VCD with a vector glued to its code in its first PROBE tokens (`glued`: Questa 2023's integers): wellen, which reads
-/// a VCD for `sva eval` and `sva vcd`, stops at the first one, so the VCD is written as an FST in the temporary
-/// directory by this writer, which reads them -> that FST (removed when dropped); None: read the VCD itself (an FST,
-/// or a header it cannot read: wellen says why).
-pub fn glued_fst(vcd: &str) -> Result<Option<TempFst>, String> {
+/// A VCD with a vector glued to its code in its first PROBE tokens (`glued`: Questa 2023's integers), or another thing wellen
+/// refuses or misreads (a $timezero, two widths of a code, `B…` / `R…` values, a value longer than its $var): wellen,
+/// which reads a VCD for `sva eval`, `sva vcd` and `sva diff`, stops at the first glued one, so the VCD is written as an FST
+/// in the temporary directory by this writer, which reads them -> that FST (removed when dropped); None: read the VCD
+/// itself (an FST, or a header it cannot read: wellen says why).
+pub fn glued_fst(vcd: &str) -> Result<Option<(TempFst, &'static str)>, String> {
     let mut f = std::io::BufReader::new(std::fs::File::open(vcd).map_err(|e| format!("{vcd}: {e}"))?);
     if fst_reader::is_fst_file(&mut f) {
         return Ok(None);
+    }
+    // cut off at its end (still being written): wellen refuses the whole dump at the first half-written value, this reader
+    // reads it up to the cut (review 2026-11-22 B-02)
+    if cut_tail(vcd) {
+        return Ok(to_temp_fst(vcd).ok().map(|t| (t, "its end looks cut off (still being written?)")));
     }
     let mut w = Words::new(std::fs::File::open(vcd).map_err(|e| format!("{vcd}: {e}"))?);
     let mut log = Log::new(vcd, true, u64::MAX);
     log.mute = true;
     let Ok(h) = header(&mut w, &mut log) else { return Ok(None) };
-    let mut found = false;
+    // what wellen refuses or misreads and this reader (the page's, the tools') reads (review 2026-11-22 B-10): a $timezero,
+    // an id code declared at two widths, an upper-case B / R value, a value longer than its $var
+    let widths: HashMap<&[u8], u32> = h.codes.iter().map(|(c, hs)| (c.as_slice(), hs.iter().map(|&x| match h.kinds[x as usize - 1] {
+        Kind::Bits(n) => n, _ => 0 }).max().unwrap_or(0))).collect();
+    let mut found = h.timezero != 0 || h.codes.values().any(|v| v.len() > 1);
+    let mut what = if found { "what wellen reads otherwise (a $timezero, or an id code declared at two widths)" } else { "" };
+    let mut wide: Option<usize> = None;   // a b… value longer than its $var waits for its code
     for _ in 0..PROBE {
-        if !w.next().map_err(|e| format!("{vcd}: {e}"))? {
+        if found || !w.next().map_err(|e| format!("{vcd}: {e}"))? {
             break;
         }
         let t = &w.tok;
-        if t.len() >= 3 && b"01xzXZ".contains(&t[0]) && glued(t, &h).is_some() {
-            found = true;
-            break;
+        if let Some(n) = wide.take() {
+            found = widths.get(t.as_slice()).is_some_and(|&k| k > 0 && n as u32 > k);
+            if found {
+                what = "values longer than their $var, which wellen refuses";
+            }
+            continue;
+        }
+        match t.first() {
+            Some(b'B' | b'R') if t.len() > 1 => (found, what) = (true, "upper-case B / R values, which wellen refuses"),
+            Some(b'b') if t.len() > 2 => wide = Some(t.len() - 1),
+            _ => {
+                found = t.len() >= 3 && b"01xzXZ".contains(&t[0]) && glued(t, &h).is_some();
+                if found {
+                    what = "values written without b, glued to their codes (Questa 2023's integers)";
+                }
+            }
         }
     }
     if !found {
         return Ok(None);
     }
+    to_temp_fst(vcd).map(|t| Some((t, what)))
+}
+
+/// Whether a VCD ends where nothing that is complete ends: no white space after its last word (a number, a code, a bit cut
+/// off), a "#" with no time, a vector or a real without its code, a single 0 / 1 / x / z with no code.
+fn cut_tail(vcd: &str) -> bool {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(vcd) else { return false };
+    let len = f.metadata().map_or(0, |m| m.len());
+    let n = len.min(4096);
+    let mut tail = vec![0u8; n as usize];
+    if n == 0 || f.seek(SeekFrom::Start(len - n)).is_err() || f.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    if !tail[n as usize - 1].is_ascii_whitespace() {
+        return true;
+    }
+    let words: Vec<&[u8]> = tail.split(|c| c.is_ascii_whitespace()).filter(|w| !w.is_empty()).collect();
+    let Some(last) = words.last() else { return false };
+    let vector = |w: &[u8]| matches!(w.first(), Some(b'b' | b'B' | b'r' | b'R' | b's' | b'S')) && w.len() > 1;
+    let prev = words.len().checked_sub(2).map(|i| words[i]);
+    *last == b"#" || (last.len() == 1 && b"01xXzZ".contains(&last[0])) || (vector(last) && !prev.is_some_and(vector))
+}
+
+/// A VCD as an FST in the temporary directory by this reader (`sva fst`): the way to read one wellen refuses (cut off at a
+/// byte: still being written; review 2026-11-22 B-02) -> None: it is an FST, or this reader cannot read it either.
+pub fn rescued_fst(vcd: &str) -> Option<TempFst> {
+    let mut f = std::io::BufReader::new(std::fs::File::open(vcd).ok()?);
+    if fst_reader::is_fst_file(&mut f) {
+        return None;
+    }
+    to_temp_fst(vcd).ok()
+}
+
+/// A VCD written as an FST in the temporary directory (removed when dropped).
+fn to_temp_fst(vcd: &str) -> Result<TempFst, String> {
     // the ones of a run killed while it read (TempFst's drop never ran): gone first
     let glued_pid = |n: &str| n.strip_prefix("sva-glued-")?.split_once('-').filter(|(_, r)| r.ends_with(".fst"))?.0.parse().ok();
     crate::sweep_left(&std::env::temp_dir(), glued_pid);
@@ -1345,7 +1432,7 @@ pub fn glued_fst(vcd: &str) -> Result<Option<TempFst>, String> {
     log.mute = true;
     convert(vcd, &mut o, None, BLOCK, &mut log)?;
     o.flush().map_err(|e| format!("{}: {e}", tmp.0.display()))?;
-    Ok(Some(tmp))
+    Ok(tmp)
 }
 
 /// What `convert` wrote.
@@ -1385,7 +1472,16 @@ fn convert(vcd: &str, out: &mut (impl Write + Seek), types: Option<&Types>, limi
         let c = t[0];
         if c == b'#' {
             let s = std::str::from_utf8(&t[1..]).ok().and_then(|s| s.parse::<u64>().ok());
-            let Some(s) = s else { return Err(format!("{file}:{line}: \"{}\" is not a time", String::from_utf8_lossy(t))) };
+            let Some(s) = s else {
+                let bare = t.len() == 1;
+                let said = format!("{file}:{line}: \"{}\" is not a time", String::from_utf8_lossy(t));
+                // a "#" with no digits as the file's last word: the dump cut off where a time begins (still being written)
+                if bare && !w.next().map_err(io)? {
+                    log.note("cut", line, "\"#\" at the end of the file (cut off: still being written? vcd flush, or quit vsim): left out".into());
+                    break;
+                }
+                return Err(said);
+            };
             if let Some(n) = b.now() {
                 if s < n {
                     // the last word of the file: a time cut short (the dump still being written), left out; else an error

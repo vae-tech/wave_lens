@@ -30,7 +30,7 @@ dumps.</p></header>
   <li>Put your dump under <code>work/</code> (the configs there are tracked by git, the dumps and pages are ignored).</li>
   <li>Build the page:
 <pre><code>make html WAVES=work/my.vcd          <span class="c"># work/my.config.json if missing, then work/my.html</span>
-make html WAVES=work/my.fst          <span class="c"># FST (read through fst2vcd or sva vcd): FSM states named from the dump</span></code></pre></li>
+make html WAVES=work/my.fst          <span class="c"># FST (read by sva vcd, else fst2vcd): FSM states named from the dump</span></code></pre></li>
   <li>Open <code>work/my.html</code> in a browser from 2023 on (Chrome / Edge 111, Firefox 113, Safari 16.2).</li>
   <li>Edit <code>work/my.config.json</code> (hide signals, colour them, add views, bookmarks …) and run <code>make html
     WAVES=work/my.vcd</code> again.</li>
@@ -48,7 +48,9 @@ python3 tools/mkhtml.py --config work/my.config.json --out work/my.html   <span 
   (<code>dumpscan.py dump.vcd --stats</code> from the shell).</p>
 <p><b>A rebuilt page keeps your view.</b> What you did on a page — groups, colours, radix, hidden rows, markers, bookmarks, expressions — goes into its
   config with <code>viewedit.py --config work/my.config.json --view v --from-page work/my.html</code> (its edits: <span class="ui">Save page</span>, an agent,
-  <code>viewedit.py</code>), or command by command with <code>--ops</code>: the view's <code>"state"</code>, which the next build opens with. The project's
+  <code>viewedit.py</code>), or command by command with <code>--ops</code>: the view's <code>"state"</code>, which the next build opens with. Without that your browser's copy
+  stays too: the page's own bookmarks, arrows and spans are those of the new build, yours and the ones you changed are kept (the log says it).
+  A scope renamed in the design: <code>mkconfig.py --update --map OLD=NEW</code> renames it everywhere in the config, groups, marks and views too. The project's
   expressions for the editor: the setting <code>exprLibrary</code> in the config's <code>"config"</code>.</p>
 <table>
 <tr><th>Make variable</th><th>Does</th></tr>
@@ -293,7 +295,7 @@ name), <code>bit_cnt</code>, <code>valid</code>, <code>frame_err</code>, <code>d
 <tr><td><code>highlight</code>, <code>dim</code></td><td>none, 0.3</td><td>instances in front at start, the opacity of the rest</td></tr>
 <tr><td><code>theme</code>, <code>colors</code></td><td>auto, <code>{}</code></td><td><code>light white dark</code>; colour tokens</td></tr>
 <tr><td><code>gaps</code>, <code>gapIdle</code>, <code>gapKeep</code></td><td>false, 16, 2</td><td>idle stretches left out of pictures and
-  static SVGs (<a href="gaps.html">Gaps</a>)</td></tr>
+  static SVGs; <code>gapKeep</code> <code>"2:4"</code>: two kept before a change, four after (<a href="gaps.html">Gaps</a>)</td></tr>
 <tr><td><code>savePage</code></td><td>true</td><td>the bar's Save page: the page as a file with your view in it (<a href="viewer.html#state">Save
   and Load</a>)</td></tr>
 <tr><td><code>cycles</code>, <code>cycleClock</code>, <code>cycleZero</code></td><td>false, null, null</td><td>the cycles of a clock in a
@@ -326,8 +328,9 @@ The viewer's canvas covers only the visible rows, so any number of rows scrolls 
 </ul>
 
 <h2 id="readers">The dump reader</h2>
-<p>The tools read a VCD in one pass in Python (standard library only), an FST through GTKWave's <code>fst2vcd</code> when it is installed,
-else through the <code>sva</code> CLI's <code>sva vcd</code> (<code>WAVELENS_FST=sva</code> or <code>fst2vcd</code> picks one); a VCD and its FST
+<p>The tools read a VCD in one pass in Python (standard library only), an FST by its parts through the <code>sva</code> CLI
+(<code>sva vcd --header</code>, <code>--counts</code>, <code>--codes</code>: no text of the signals not asked), else whole through GTKWave's
+<code>fst2vcd</code> (<code>WAVELENS_FST=sva</code> or <code>fst2vcd</code> picks one); a VCD and its FST
 give byte-identical WaveJSON. A view's <code>marker</code> is <code>posedge X</code>, <code>negedge X</code>, <code>edge X</code> or
 <code>X</code> (any change).</p>
 <div class="note"><p>No page at all: <code>wavelens/viewer.html</code> (or <span class="ui">Open…</span> in any viewer's bar) reads a VCD
@@ -352,7 +355,7 @@ config <code>mkconfig.py</code> makes from the dump (the whole hierarchy). <code
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live
 reference: <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

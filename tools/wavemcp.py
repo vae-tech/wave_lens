@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """wavemcp.py — the WaveLens tools as an MCP server (Model Context Protocol, JSON-RPC over stdio) for an AI agent.
 
-An agent asks questions of a dump (VCD, or FST through fst2vcd or the sva CLI) and gets short answers instead of reading the dump:
-the signals, values at a time, changes in a window, a clock-sampled table, searches by an SV expression or sequence
+An agent asks questions of a dump (VCD, or FST read by the sva CLI by its parts, else through fst2vcd) and gets short
+answers instead of reading the dump: the signals, values at a time, changes in a window, a clock-sampled table, searches by an SV expression or sequence
 (the sva engine), aggregates, SystemVerilog assertions checked over the dump with their first failures, two dumps
 compared change by change (wave_diff: sva diff, streamed) or a window of one cut out (wave_cut), and a viewer
 page (or the WaveJSON) of a window for a person. The dump is read once per server (the declarations and the change counts); a
@@ -10,7 +10,8 @@ signal's transitions when a tool first needs it, then kept. The agent marks a pa
 commands (view_edit: bookmarks with a text, arrows, markers, expressions, groups, highlight, colours, cursor, window; tools/viewedit.py
 has them) and reads what is there (view_get): live in their browser once view_live has connected the page (an HTTP
 server of this process on 127.0.0.1, from port 8742 or WAVELENS_LIVE_PORT on, its key in ~/.cache/wavelens/live-token),
-else in the page's file; a .vcd / .fst open in VS Code (the extension in vscode/ connects its tabs to the link that
+else in the page's file (a live page that does not take a command in 4 s too). The server holds at most 4 million value changes
+(WAVELENS_MCP_CHANGES), the dump asked longest ago goes first. A .vcd / .fst open in VS Code (the extension in vscode/ connects its tabs to the link that
 ~/.cache/wavelens/live/<port>.json announces, and opens a dump that view_live asks for) is live only. Times are ns in and out (a number), or a text with a unit as the viewer reads one
 ("2.5us", "100NS"); signal names are full paths, paths under "scope", or a unique tail of a path ("PSEL", "u_regs.PSEL").
 Enum labels come from the dump and from the types file beside it (tb.vcd -> tb.types.json; "types", "no_types"). An
@@ -35,6 +36,7 @@ sys.dont_write_bytecode = True   # a shared checkout stays as it is: -I ignores 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # -I drops the script dir from sys.path
 import dumpscan, svabuild, svtypes, testmarks, vcd2wavedrom, viewedit, wavefind  # noqa: E402
 from common import ROOT, WaveError, version  # noqa: E402
+import wavelive  # noqa: E402
 from wavelive import (BRIDGE, CID_RE, DUMP_RE, LIVE_PORT, LIVE_TIMEOUT, MAX_BODY, Bridge, LiveGone, LiveHandler, LiveLate, bridge, cache_dir,  # noqa: E402,F401
                       has_live_block, live_page, live_token, live_view, open_browser, page_arg, same_file, target, vscode_open)
 
@@ -49,7 +51,8 @@ INSTRUCTIONS = (
     'or a value / edge of one signal), count with wave_stats, check SystemVerilog assertions with sva_check, compare two runs with wave_diff, see what the other signals do round an expression\'s matches with wave_around. Sampled '
     'values are the ones just before the clock edge, as SVA samples; cycle numbers are the clock\'s rising edges from '
     'the start of the dump (the same as sva_check\'s). Long answers are cut at "limit" ("more", "next_from" / '
-    '"next_offset" say how to go on). wave_tests says which tests of a cocotb run failed, when, and what they expected. wave_page writes a viewer page to show a person; view_edit marks it up for them '
+    '"next_offset" say how to go on; wave_events: "truncated.next.cursor"). A large VCD (past 64 MB, the answer says so): wave_to_fst once, then the .fst as "dump" (read several times faster). '
+    'wave_events finds every occurrence of conditions with N cycles before / after each and their shapes, in one call. wave_tests says which tests of a cocotb run failed, when, and what they expected. wave_page writes a viewer page to show a person; view_edit marks it up for them '
     '(bookmarks with a text, arrows, markers, expressions, groups, highlight, colours, cursor, window), live in their browser after '
     'view_live, else in the page\'s file (they reload it); view_get reads what is there, their own edits too.')
 
@@ -86,7 +89,7 @@ class Wave(vcd2wavedrom.Builtin):
         self.decl = dumpscan.read(path, 'count')
         self.t_start, self.t_end = self.decl.t_start, self.decl.t_end
         self.d = dumpscan.Dump()
-        self.d.unit_ps, self.have = self.decl.unit_ps, set()
+        self.d.unit_ps, self.have, self.lru = self.decl.unit_ps, set(), collections.OrderedDict()   # lru: the codes held, the latest used last
         self._clocks = None
         self.types, self.type_notes, self.typed = types, [], set()
         if types:
@@ -108,12 +111,47 @@ class Wave(vcd2wavedrom.Builtin):
                            svtypes.fingerprint(t, getattr(self.decl, 'date', None), getattr(self.decl, 'modules', ())) + svtypes.missing_notes(t, miss)]
         self.type_notes.append(f'types {os.path.basename(path)}: labels for {len(self.typed)} signals')
 
+    def held(self):
+        return sum(len(self.d.trans.get(c) or ()) for c in self.have)
+
+    def drop(self, keep=(), room=0):
+        """The changes held given back, the least used first, until room fits under MAX_CHANGES (keep: these codes stay)."""
+        for c in [c for c in self.lru if c not in keep]:
+            if self.held() + room <= MAX_CHANGES:
+                break
+            self.lru.pop(c, None)
+            self.have.discard(c)
+            self.d.trans.pop(c, None)
+            self.streams.clear()
+
     def load(self, paths):
-        codes = {c for p in paths for c, _ in self.decl.vars[p].members} - self.have
+        want = {c for p in paths for c, _ in self.decl.vars[p].members}
+        codes = want - self.have
         if codes:
+            # the changes about to be read (the counts read with the header): a server holds a bounded number, the least used go,
+            # a request past it is refused with what to do (review 2026-11-22 B-60: 3.8 GB on a 200 MB dump)
+            per = {}
+            for p in paths:
+                for c, _ in self.decl.vars[p].members:
+                    if c in codes:
+                        per[c] = max(per.get(c, 0), (self.decl.changes.get(p) or 0))
+            est = sum(per.values())
+            if est > MAX_CHANGES:
+                raise WaveError(f'{", ".join(paths[:4])}{" …" if len(paths) > 4 else ""}: {est / 1e6:.1f} M value changes, more than the {MAX_CHANGES / 1e6:g} M the '
+                                'server holds: fewer signals, or wave_cut a window (from, to) of the dump into an .fst and ask that')
+            for w in list(WAVES.values()):
+                if w is not self and w.held() + self.held() + est > MAX_CHANGES:
+                    w.lru.clear()
+                    w.have.clear()
+                    w.d.trans.clear()
+                    w.streams.clear()
+            self.drop(want, est)
             got = dumpscan.read(self.waves, 'collect', codes)
             self.d.trans.update(got.trans)
             self.have |= codes
+        for c in want:
+            self.lru.pop(c, None)
+            self.lru[c] = None
 
     def find(self, name, scope=''):
         """A signal by its path, its path under scope, the end of a path, a [msb:lsb] or [bit] select of one (the rule of
@@ -132,6 +170,7 @@ class Wave(vcd2wavedrom.Builtin):
             for t, v in super().stream(path, sl):
                 if not out or out[-1][1] != v:
                     out.append((t, v))
+            self.streams.pop((path, sl), None)   # (the converter's own copy: one of them kept)
             self.streams[key] = out
         return self.streams[key]
 
@@ -157,6 +196,24 @@ class Wave(vcd2wavedrom.Builtin):
             return v
         return vcd2wavedrom.label(v, self.width(path, sl), None if sl else var.enum, radix)
 
+    def expand(self, names, scope=''):
+        """A * or ? pattern among the names -> every signal of the scope it matches (the full path, or the path under the scope), in the dump's
+        order; none: an error; more than PATTERN_MAX: an error that says so (review 2026-11-22 B-66: a pattern was not found)."""
+        out, G = [], dumpscan.glued
+        for n in names:
+            if not isinstance(n, str) or not re.search(r'[*?]', n):
+                out.append(n)
+                continue
+            rx = [re.compile(''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in G(p)) + r'\Z', re.I)
+                  for p in ((n, f'{scope}.{n}') if scope else (n, f'*.{n}'))]
+            hit = [p for p, v in self.decl.vars.items() if v.kind != 'event' and any(x.match(G(p)) for x in rx)]
+            if not hit:
+                raise WaveError(f'"{n}": no signal matches' + (f' under {scope}' if scope else ''))
+            if len(hit) > PATTERN_MAX:
+                raise WaveError(f'"{n}" matches {len(hit)} signals, at most {PATTERN_MAX}: a narrower pattern, or a scope')
+            out += hit
+        return list(dict.fromkeys(out))
+
     def signals(self, names, scope=''):
         """The signals asked for (a list, or a text with commas) -> (the names as given, [(path, select)]), loaded. Of
         several, one not found is left out and named in the answer's "missing" (all of them not found: the error)."""
@@ -164,6 +221,7 @@ class Wave(vcd2wavedrom.Builtin):
             names = [n for n in re.split(r'[,\s]+', names) if n]
         if not names:
             raise WaveError('no signals given')
+        names = self.expand(names, scope)
         got, errs = [], []
         for n in names:
             try:
@@ -230,6 +288,9 @@ class Wave(vcd2wavedrom.Builtin):
 
 
 WAVES = {}
+PATTERN_MAX = 200   # the signals one pattern of "signals" may stand for
+MAX_CHANGES = int(os.environ.get('WAVELENS_MCP_CHANGES') or 4_000_000)   # the value changes the server holds, of all its dumps
+MAX_WAVES = 6   # the dumps it holds the headers of
 NOTES = []   # the names a tool resolved by a guess (the shallowest of several): said in its answer
 MISSING = []   # the names of several that were not found: said in the answer, the others answered
 
@@ -249,11 +310,32 @@ def wave(path, a=None):
     types = None if a.get('no_types') else os.path.abspath(os.path.expanduser(str(a['types']))) if a.get('types') else svtypes.beside(key)
     if types and not os.path.isfile(types):
         raise WaveError(f'"types": no such file: {types}')
-    w = WAVES.get((key, types))
+    w = WAVES.pop((key, types), None)
     if w is None or w.stamp != stamp(key) or w.tstamp != stamp(types):
-        w = WAVES[(key, types)] = Wave(key, types)
+        w = Wave(key, types)
         w.tstamp = stamp(types)
+    WAVES[(key, types)] = w   # the latest used last
+    while len(WAVES) > MAX_WAVES:
+        WAVES.pop(next(iter(WAVES)))
+    big_vcd(key)
     return w
+
+
+BIG_VCD = 64 << 20   # a VCD past this: its FST is said, once a call (the tools read an FST's counts natively, and only the signals asked)
+
+
+def big_vcd(path):
+    """A large VCD: the FST beside it (newer) said to be used instead, or wave_to_fst to make one (review 2026-11-21 I-05)."""
+    if not path.lower().endswith('.vcd') or os.path.getsize(path) < BIG_VCD:
+        return
+    base = os.path.splitext(path)[0]   # its FST beside it in either case (UP.VCD, UP.FST: review B-16)
+    fst = next((x for x in (base + '.fst', base + '.FST') if os.path.isfile(x)), base + '.fst')
+    size = f'{os.path.getsize(path) >> 20} MB'
+    if os.path.isfile(fst) and os.path.getmtime(fst) >= os.path.getmtime(path):
+        NOTES.append(f'{os.path.basename(path)} is a large VCD ({size}): give its FST ({os.path.basename(fst)}, beside it) as "dump", read several times faster')
+    else:
+        NOTES.append(f'{os.path.basename(path)} is a large VCD ({size}): wave_to_fst makes its FST once, then give that as "dump" '
+                     '(read several times faster: its counts natively, only the signals asked)')
 
 
 def window(w, a):
@@ -308,6 +390,9 @@ def t_signals(a):
     if pat and any(c in pat for c in '*?'):
         rx = re.compile(''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in gp), re.I)
     items = []
+    if scope and not any(p.startswith(scope + '.') for p in w.decl.vars):   # (an unknown scope answered "total": 0: review 2026-11-22 B-66)
+        near = sorted({'.'.join(p.split('.')[:scope.count('.') + 1]) for p in w.decl.vars if p.lower().startswith(scope.split('.')[0].lower())})
+        raise WaveError(f'no scope {scope} in the dump' + (f' (there is: {", ".join(near[:6])})' if near else ''))
     for p, v in w.decl.vars.items():
         if scope and not p.startswith(scope + '.'):
             continue
@@ -392,7 +477,7 @@ def t_sample(a):
     n = limit(a, 100)
     names, res = w.signals(a.get('signals'), scope)
     clk = w.clock_for(a.get('clock'), scope, [p for p, _ in res])
-    edge = a.get('edge') or 'posedge'
+    edge = CLK_EDGE.get(a.get('edge'), a.get('edge') or 'posedge')
     if edge not in ('posedge', 'negedge', 'edge'):
         raise WaveError('"edge" is posedge, negedge or edge')
     allt = w.edges(clk, edge, float('-inf'), float('inf'))
@@ -440,7 +525,10 @@ def t_find(a):
     t0, t1 = window(w, a)
     n = limit(a, 20)
     if a.get('expr'):
-        return find_expr(w, a, scope, t0, t1, n)
+        out = find_expr(w, a, scope, t0, t1, n)
+        out.pop('_hits')
+        out.pop('_cyc', None)
+        return out
     if not a.get('signal'):
         raise WaveError('give "expr" (an SV expression or sequence, sampled on a clock) or "signal" with "edge" or "value"')
     _, ((p, sl),) = w.signals([a['signal']], scope)
@@ -471,8 +559,8 @@ def t_find(a):
     return out
 
 
-def run_sva(w, files, extra, scope, a, t0=None, t1=None):
-    """sva eval of the files (+ a text) in scope -> (results dict or None, stderr lines)."""
+def run_sva(w, files, extra, scope, a, t0=None, t1=None, args=()):
+    """sva eval of the files (+ a text) in scope, args more of its options -> (results dict or None, stderr lines)."""
     exe = svabuild.find_bin(a.get('sva_bin'))
     if not exe:
         raise WaveError('no sva CLI (make sva-build, or bin/<os>-x86_64/sva): the assertions need it')
@@ -505,7 +593,7 @@ def run_sva(w, files, extra, scope, a, t0=None, t1=None):
             cmd += ['-D', f'{k}={v}' if v not in (None, '') else str(k)]
         if a.get('resolve'):
             cmd += ['--resolve', a['resolve']]
-        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)   # stdin is the protocol
+        r = subprocess.run(cmd + list(args), capture_output=True, text=True, stdin=subprocess.DEVNULL)   # stdin is the protocol
         msgs = [l.replace(d + os.sep, '') for l in r.stderr.splitlines() if l.strip() and not re.match(r'sva: \d+ assertions over', l)]
         res = None
         if os.path.isfile(out):
@@ -527,32 +615,67 @@ def default_scope(w, near=()):
     return tops[0] if len(tops) == 1 else ''
 
 
+FIND_EDGES = ('posedge', 'negedge', 'edge')
+MAX_MATCHES = 10 ** 6   # an expression's matches listed by sva eval at most (all counted): what a window of them reads
+
+
 def find_expr(w, a, scope, t0, t1, n):
+    """An expression's matches (sva eval of a cover) -> wave_find's answer; its "_hits" (start cycle, start ps, end
+    cycle, end ps) of the first n, in ps (the callers' windows: a time in ns read back shifts an edge, review 2026-11-21
+    B-06), popped by the callers that answer something else."""
     expr = str(a['expr']).strip().rstrip(';')
-    clk = w.clock_for(a.get('clock'), scope)
-    if not scope:
-        scope = default_scope(w, [clk])
+    if a.get('signal') is not None:
+        raise WaveError('"expr" or "signal", not both (a signal\'s edges or value: "signal"; an expression: "expr")')
+    edge = CLK_EDGE.get(a.get('edge'), a.get('edge') or 'posedge')
+    if edge not in FIND_EDGES:
+        raise WaveError(f'"edge" of an expression\'s clock: {", ".join(FIND_EDGES)}, not {edge!r}')
+    near, labels = [], []   # the clock nearest the expression's own signals (as wave_sample picks one), not the busiest (B-16)
+    for x in dict.fromkeys(EXPLAIN_SIGS.findall(re.sub(r'\$\w+|\d+\'[sS]?[bBhHdDoO][0-9a-fA-FxXzZ_]+', ' ', expr))):
+        try:
+            near.append(w.find(x, scope)[0])
+        except WaveError:
+            labels.append(x)
+    # a name that is no signal but a state of one (state == DATA): its code, as the answers print and wave_find "value"
+    # takes it — of the expression's signals' enums, else of any in the dump when one code only (B-13)
+    consts = {}
+    for x in labels:
+        codes = {c for p in near for c, lb in (w.decl.vars[p].enum or {}).items() if lb == x}
+        codes = codes or {c for v in w.decl.vars.values() for c, lb in (v.enum or {}).items() if lb == x}
+        if len(codes) == 1:
+            consts[x] = int(next(iter(codes)))
+    clk = w.clock_for(a.get('clock'), scope, near)
+    if not scope:   # the expression's own signals' scope (the clock may be above it: named by its path), else the clock's
+        scope = default_scope(w, near or [clk])
     cname = clk[len(scope) + 1:] if scope and clk.startswith(scope + '.') else clk
-    edge = a.get('edge') if a.get('edge') in ('posedge', 'negedge', 'edge') else 'posedge'
     exe = svabuild.find_bin(a.get('sva_bin'))
     if not exe:
         raise WaveError('no sva CLI (make sva-build, or bin/<os>-x86_64/sva): the assertions need it')
     defs = a.get('defines') or {}
     args = [x for k, v in (defs.items() if isinstance(defs, dict) else [(d, None) for d in defs]) for x in ('-D', f'{k}={v}' if v not in (None, '') else str(k))]
     args += ['--resolve', a['resolve']] if a.get('resolve') else []
-    res, msgs = wavefind.cover(exe, w.waves, expr, cname, scope, t0, t1, edge, args, w.t_start, w.t_end)   # the rules of a bookmark "at"
+    res, msgs = wavefind.cover(exe, w.waves, expr, cname, scope, t0, t1, edge, args, w.t_start, w.t_end,
+                               max_matches=min(n, MAX_MATCHES), consts=consts)   # the rules of a bookmark "at"
     hits, r, res = wavefind.cover_hits(res, msgs, scope)
-    cyc = res.get('cycles') or []
+    # what sva eval said of a match that evaluated (a timescale under 1 ps, a note of the engine): into the answer's notes,
+    # not dropped (review 2026-11-22 B-56, A-08)
+    NOTES.extend(m[5:] if m.startswith('sva: ') else m for m in msgs)
+    NOTES.extend(f'{expr}: {x}' for x in r.get('notes', []))
+    cyc = [t for t in wavefind.cycle_ps(r, res) if t0 <= t <= t1]   # the clock's cycles in the window, not the dump's (B-15)
     vnames, vals = find_values(w, a, scope)
     if vals:   # the values at the match's last cycle, sampled as the expression is: end_cycle, end_t always there
         rows = [[c, ns(t), e, ns(te)] + vals(te, True) for c, t, e, te in hits[:n]]
     else:
         rows = [[c, ns(t), e, ns(te)] for c, t, e, te in hits[:n]]   # four cells, as the columns say, a match of one cycle too (B-59)
+    total = r.get('stats', {}).get('matches', len(hits))
     out = {'unit': 'ns', 'expr': expr, 'clock': clk, 'scope': scope or None, 'sampled': 'just before the edge',
-           'cycles': len(cyc), 'matches': r.get('stats', {}).get('matches', len(hits)),
+           **({'edge': edge} if edge != 'posedge' else {}), 'cycles': len(cyc), 'matches': total,
            'columns': ['cycle', 't', 'end_cycle', 'end_t'] + vnames, 'rows': rows}
-    if len(hits) > n:
-        out['more'] = len(hits) - n
+    if total > len(rows):   # all counted: the ones not listed, and where the next page starts (B-01, B-14)
+        out['more'] = total - len(rows)
+        if rows:
+            out['next_from'] = f'{hits[len(rows) - 1][1] + 1:.0f}ps'
+    out['_hits'] = hits[:n]
+    out['_cyc'] = wavefind.cycle_ps(r, res)   # the engine's cycles (all of them): an index into them is a clock edge's number
     return out
 
 
@@ -596,23 +719,20 @@ def t_explain(a):
     if len(kinds) != 1:
         raise WaveError('one of "expr" (its match), "assert" (its failure), "b" (the first difference with that dump) or "t" (a time)' +
                         (f', not {" and ".join(kinds)}' if kinds else ''))
-    kind, nth = kinds[0], a.get('nth') or 1
-    if not (isinstance(nth, int) and nth >= 1):
+    kind, nth, at_ps = kinds[0], a.get('nth', 1), None
+    if not (isinstance(nth, int) and not isinstance(nth, bool) and nth >= 1):
         raise WaveError('"nth": 1, 2 …')
     sigs, why = list(a.get('signals') or []) if not isinstance(a.get('signals'), str) else [x for x in re.split(r'[,\s]+', a['signals']) if x], {}
     if kind == 'expr':
         r = find_expr(w, {**a, 'limit': nth}, scope, w.t_start, w.t_end, nth)
-        if len(r['rows']) < nth:
+        hits, _ = r.pop('_hits'), r.pop('_cyc')
+        if len(hits) < nth:
             raise WaveError(f'"{r["expr"]}" matches {r["matches"]} time{"s" if r["matches"] != 1 else ""} in the dump: no match {nth}')
-        at, why = r['rows'][nth - 1][1], {'expr': r['expr'], 'match': nth, 'matches': r['matches'], 'clock': r['clock']}
+        at, at_ps = r['rows'][nth - 1][1], hits[nth - 1][1]   # the edge in ps, not read back from ns (B-06)
+        why = {'expr': r['expr'], 'match': nth, 'matches': r['matches'], 'clock': r['clock']}
         scope = scope or r.get('scope') or ''
-        if not sigs:
-            for n in EXPLAIN_SIGS.findall(re.sub(r'\$\w+|\d+\'[sS]?[bBhHdDoO][0-9a-fA-FxXzZ_]+', ' ', r['expr'])):
-                try:
-                    w.find(n, scope)
-                    sigs.append(n)
-                except WaveError:
-                    pass
+        if not sigs:   # its own signals, each once (B-19)
+            sigs = expr_names(w, r['expr'], scope)
     elif kind == 'assert':   # its nth failed attempt (sva_check): from its start to where it failed
         name, _, sc = str(a['assert']).partition('@')
         sc = sc or scope
@@ -625,16 +745,11 @@ def t_explain(a):
         if x is None or len(x.get('failures') or []) < nth:
             raise WaveError(f'{name}@{sc}: no failure {nth}' + (f' (it fails {x["stats"]["fail"]} times)' if x else ' (it does not fail here)'))
         cyc, at, c0, t_start, note = x['failures'][nth - 1][:5]
-        why = {'assert': name, 'scope': sc, 'failure': nth, 'failures': x['stats'].get('fail'), 'start': t_start, 'note': note,
+        why = {'assert': name, 'scope': sc or None, 'failure': nth, 'failures': x['stats'].get('fail'), 'start': t_start, 'note': note,
                'text': x.get('text'), 'clock': r.get('clock')}
         scope = sc
-        if not sigs:
-            for n in EXPLAIN_SIGS.findall(re.sub(r'\$\w+|\d+\'[sS]?[bBhHdDoO][0-9a-fA-FxXzZ_]+', ' ', x.get('text') or '')):
-                try:
-                    w.find(n, scope)
-                    sigs.append(n)
-                except WaveError:
-                    pass
+        if not sigs:   # its own signals, each once (B-19)
+            sigs = expr_names(w, x.get('text') or '', scope)
     elif kind == 'b':
         d = t_diff({('a' if k == 'dump' else k): a[k] for k in ('dump', 'b', 'map', 'offset', 'scope', 'sva_bin') if a.get(k) is not None})
         if d.get('first') is None:
@@ -651,7 +766,7 @@ def t_explain(a):
     names, res = w.signals(sigs, scope)
     clk = w.clock_for(a.get('clock') or why.get('clock'), scope, [p for p, _ in res])
     rises = w.edges(clk, 'posedge', float('-inf'), float('inf'))
-    t_at = ps_of(at, 't')
+    t_at = ps_of(at, 't') if at_ps is None else at_ps
     i = bisect.bisect_left(rises, t_at)
     before, after = a.get('before', 2), a.get('after', 2 if kind != 'expr' else 4)
     for k, v in (('before', before), ('after', after)):
@@ -675,7 +790,7 @@ def t_explain(a):
                                    'limit': a.get('limit') or 40})
     if a.get('out'):
         page = t_page({'dump': a.get('dump'), 'types': a.get('types'), 'no_types': a.get('no_types'), 'signals': names, 'scope': scope,
-                       'from': f'{lo}ps', 'to': f'{hi}ps', 'out': a['out'], 'title': a.get('title') or f'{out["kind"]} at {at} ns'})
+                       'from': f'{lo}ps', 'to': f'{hi}ps', 'out': a['out'], 'title': a.get('title') or f'{out["kind"]} at {at} ns'}, MINE)
         label = {'expr': f'match {nth}', 'assert': f'{why.get("assert")} fails', 'b': 'first difference', 't': 'here'}[kind]
         viewedit.edit_page(page['page'], [{'op': 'marker', 't': f'{at}ns', 'label': label, 'color': '#e03131'}, {'op': 'cursor', 't': f'{at}ns'}])
         out['page'] = page['page']
@@ -697,6 +812,12 @@ def expr_names(w, expr, scope):
 
 
 AROUND_AT = ('start', 'end', 'both')
+SEQ_OPS = re.compile(r'##|\[\*|\[=|\[->|\|->|\|=>|\b(?:throughout|within|intersect|first_match|until|s_until|until_with)\b')
+
+
+def is_sequence(expr):
+    """An expression with a sequence's operators (##, [*n], |->, throughout …): the page's list of expressions takes none."""
+    return SEQ_OPS.search(re.sub(r'"[^"]*"', '', expr)) is not None
 
 
 def t_around(a):
@@ -713,21 +834,25 @@ def t_around(a):
     at = a.get('at') or 'start'
     if at not in AROUND_AT:
         raise WaveError('"at": start (round the start of each match), end, or both (round each change of it)')
+    if a.get('out') and not str(a['out']).lower().endswith('.html'):
+        raise WaveError(f'"out": a .html page, not {a["out"]}')
     t0, t1 = window(w, a)
     n = limit(a, 10)
-    r = find_expr(w, {k: v for k, v in a.items() if k not in ('values', 'limit')}, scope, t0, t1, 10 ** 7)
+    r = find_expr(w, {k: v for k, v in a.items() if k not in ('values', 'limit')}, scope, t0, t1, MAX_MATCHES)
+    hits, _ = r.pop('_hits'), r.pop('_cyc')
     scope, clk = scope or r.get('scope') or '', r['clock']
+    edge = r.get('edge', 'posedge')
     rises = w.edges(clk, 'posedge', float('-inf'), float('inf'))
     if not rises:
         raise WaveError(f'{clk}: no rising edge to count cycles on')
     before, after = a.get('before', 2), a.get('after', 4)
     for k, v in (('before', before), ('after', after)):
         if not (isinstance(v, int) and not isinstance(v, bool) and v >= 0):
-            raise WaveError(f'"{k}": a number of cycles of {clk}')
+            raise WaveError(f'"{k}": a number of cycles of {clk}, 0 or more')
     # the stretches: matches of consecutive cycles together (a sequence's: its first cycle to its last); [first, last cycle
-    # of the expression's own, the time of the first, of the last]
+    # of the expression's own, the time of the first, of the last] in ps, as the engine gave them (B-06)
     spans = []
-    for c, t, e, te in sorted(r['rows']):
+    for c, t, e, te in sorted(hits):
         if spans and c <= spans[-1][1] + 1:
             if e >= spans[-1][1]:
                 spans[-1][1], spans[-1][3] = e, te
@@ -738,7 +863,7 @@ def t_around(a):
     hi_of = lambda i: min(t1, rises[i] if i < len(rises) else w.t_end)
     stretches, marks = [], []   # marks: (the edge a window is round, its stretch)
     for _, _, t, te in spans:
-        x = {'from': ps_of(t, 't'), 'to': ps_of(te, 't')}
+        x = {'from': t, 'to': te}
         x['i0'], x['i1'] = idx(x['from']), idx(x['to'])
         stretches.append(x)
         if at in ('start', 'both'):
@@ -760,17 +885,26 @@ def t_around(a):
         raise WaveError('no signals to look at: give "signals"')
     names, res = w.signals(sigs, scope)
     sts = [w.stream(p, sl) for p, sl in res]
-    between = lambda st, lo, hi: st[bisect.bisect_right(st, (lo, '\uffff')):bisect.bisect_right(st, (hi, '\uffff'))]   # its changes in (lo, hi]
+    # a window [lo, hi): its samples are the edges from lo on, each seeing the value just before it — a change at lo is
+    # in the window (its old value the initial one), a change at hi is not (B-07); a stream's first entry is its value
+    # at the dump's start, no change
+    between = lambda st, lo, hi: st[max(1, bisect.bisect_left(st, (lo, ''))):bisect.bisect_left(st, (hi, ''))]
+    def initial(p, sl, st, lo):
+        v = w.at(st, lo, True)
+        return w.text(p, sl, st[0][1] if v is None and st else v, radix)
     out = {'unit': 'ns', 'expr': r['expr'], 'clock': clk, 'scope': scope or None, 'at': at, 'before': before, 'after': after,
-           'matches': len(spans), 'cycles_matched': sum(x[1] - x[0] + 1 for x in spans), 'parts': len(parts), 'gaps': max(0, len(parts) - 1),
-           'kept': ns(sum(x['hi'] - x['lo'] for x in parts)), 'total': ns(t1 - t0), 'signals': {}, 'windows': []}
+           'matches': r['matches'], 'stretches': len(spans), 'cycles_matched': sum(x[1] - x[0] + 1 for x in spans), 'parts': len(parts),
+           'gaps': max(0, len(parts) - 1), 'kept': ns(sum(x['hi'] - x['lo'] for x in parts)), 'total': ns(t1 - t0), 'signals': {}, 'windows': []}
+    if r['matches'] > len(hits):   # more than the engine lists: the summary is of the first ones (B-01)
+        out['listed'] = len(hits)
+        out['note'] = f'the first {len(hits)} of {r["matches"]} matches: the windows and the summary are of those'
     per = a.get('changes', 6)   # the changes listed per signal and window
     if not (isinstance(per, int) and not isinstance(per, bool) and per >= 0):
         raise WaveError('"changes": how many changes of each signal a window lists (0: none, its summary only)')
     for x in parts[:n]:
         e = {'from': ns(x['lo']), 'to': ns(x['hi']), 'matches': [[ns(s['from']), ns(s['to'])] for s in x['spans']], 'signals': {}}
         for name, (p, sl), st in zip(names, res, sts):
-            ch, o = between(st, x['lo'], x['hi']), {'initial': w.text(p, sl, w.at(st, x['lo']), radix)}
+            ch, o = between(st, x['lo'], x['hi']), {'initial': initial(p, sl, st, x['lo'])}
             if ch and per:
                 o['changes'] = [[ns(t), w.text(p, sl, v, radix)] for t, v in ch[:per]]
             if len(ch) > per:
@@ -779,14 +913,16 @@ def t_around(a):
         out['windows'].append(e)
     if len(parts) > n:
         out['more'] = len(parts) - n
+        out['next_from'] = f'{parts[n]["lo"]:.0f}ps'   # the next windows: "from" there (the windows, not the matches, B-14)
     # per signal over every match: the windows it changed in; the cycles from the match's edge to its first change at or
     # after it, as ##n says (a change at that edge or before the next: 1, the next edge sees it), and from its last change
     # before it (1: since the edge before), within after / before; its values at the match, as the expression samples them
-    # (just before the edge)
+    # (just before the edge). The edge: the match's start, at "end" its last cycle (B-08; "both": its start)
+    out['measured'] = 'end' if at == 'end' else 'start'
     for name, (p, sl), st in zip(names, res, sts):
         o, lat, ago, vals = {'changed_in': sum(1 for x in parts if between(st, x['lo'], x['hi'])), 'of': len(parts)}, [], [], {}
         for x in stretches:
-            ts, i0 = x['from'], x['i0']
+            ts, i0 = (x['to'], x['i1']) if at == 'end' else (x['from'], x['i0'])
             j = max(1, bisect.bisect_left(st, (ts, '')))
             if j < len(st) and bisect.bisect_right(rises, st[j][0]) - i0 <= after:
                 lat.append(bisect.bisect_right(rises, st[j][0]) - i0)
@@ -801,15 +937,561 @@ def t_around(a):
             o['before'] = {'n': len(ago), 'min': min(ago), 'max': max(ago)}
         o['at_match'] = dict(sorted(vals.items(), key=lambda kv: -kv[1])[:5])
         out['signals'][name] = o
-    if a.get('out'):   # the same on a page: the expression a row, its gaps on the waves (keep: the larger of before and after)
-        if not str(a['out']).lower().endswith('.html'):
-            raise WaveError(f'"out": a .html page, not {a["out"]}')
-        pg = t_page({'dump': a.get('dump'), 'types': a.get('types'), 'no_types': a.get('no_types'), 'signals': names + [clk], 'scope': scope,
-                     'from': a.get('from'), 'to': a.get('to'), 'out': a['out'], 'title': a.get('title') or f'round {r["expr"]}'})
-        viewedit.edit_page(pg['page'], [{'op': 'expr', 'text': r['expr'], 'scope': scope or None, 'row': True,
-                                         **({'follow': True} if at == 'both' else {'gap': True})},
-                                        {'op': 'gaps', 'on': True, 'view': True, 'keep': str(max(before, after))}])
-        out['page'] = pg['page']
+    if a.get('out'):
+        out.update(around_page(w, a, r, scope, clk, edge, names, at, before, after, parts))
+    return out
+
+
+def around_page(w, a, r, scope, clk, edge, names, at, before, after, parts):
+    """wave_around's "out": a page of the signals asked, the expression's own and the clock (each once, B-02, B-03), the
+    expression a row sampled on the clock as the tool samples it (B-04), its gaps on the waves: keep the larger of before
+    and after on both sides (the page keeps one number), idle 1 (a gap wherever the windows do not touch). A sequence is
+    no line of the page's list: its windows are spans there, the gaps not cut (B-05)."""
+    sigs, seen = [], set()
+    for x in names + expr_names(w, r['expr'], scope) + [clk]:
+        try:
+            k = repr(w.find(x, scope))
+        except WaveError:
+            continue
+        if k not in seen:
+            seen.add(k)
+            sigs.append(x)
+    pg = t_page({'dump': a.get('dump'), 'types': a.get('types'), 'no_types': a.get('no_types'), 'signals': sigs, 'scope': scope,
+                 'from': a.get('from'), 'to': a.get('to'), 'out': a['out'], 'title': a.get('title') or f'round {r["expr"]}'}, MINE)
+    keep = max(before, after)
+    if is_sequence(r['expr']):
+        ops = [{'op': 'span', 'from': f'{x["lo"]:.0f}ps', 'to': f'{x["hi"]:.0f}ps', 'label': f'match {k + 1}'} for k, x in enumerate(parts[:50])]
+        said = {'page_note': 'a sequence is no line of the page\'s expressions: its windows are spans' +
+                (f' (the first 50 of {len(parts)})' if len(parts) > 50 else '') + ', the waves not cut'}
+    else:
+        ops = [{'op': 'expr', 'text': f'@({edge} {clk}) {r["expr"]}', 'scope': scope or None, 'row': True,
+                **({'follow': True} if at == 'both' else {'gap': True})},
+               {'op': 'gaps', 'on': True, 'view': True, 'keep': str(keep), 'idle': '1', 'clock': clk}]
+        said = {'page_gaps': {'keep': keep, 'idle': 1, 'clock': clk}}
+        if before != after:
+            said['page_note'] = f'the page keeps {keep} cycles on both sides of each stretch (the larger of before and after)'
+    res, _, _ = viewedit.edit_page(pg['page'], ops)
+    bad = [x['error'] for x in res if x.get('error')]
+    if bad:   # what the page did not take is the tool's error, not a page answered (B-18)
+        raise WaveError(f'{pg["page"]}: ' + '; '.join(bad))
+    return {'page': pg['page'], **said}
+
+
+EVENTS_AT = ('start', 'end', 'span')
+EVENTS_FORMATS = ('wave', 'table', 'changes', 'none')
+EVENTS_COLS = 24          # the signals of a window at most (the rest: signals_left)
+EVENTS_BYTES = 16000      # an answer past this is cut at a window's end, never refused
+EVENTS_SHAPE_MAX = 100000  # the matches the shapes are counted over at most (more: an even sample, said)
+EVENTS_ACTIVE_MAX = 400   # the signals under a scope "active" looks at, at most
+EVENT_KEYS = {'expr': ('expr',), 'signal': ('signal', 'edge', 'value'), 'assert': ('assert', 'result')}
+EVENT_EDGES = {'rise': '$rose', 'fall': '$fell', 'change': '$changed'}
+# one vocabulary or the other (rise fall change / posedge negedge edge), in every tool that takes an edge (review 2026-11-22 B-67)
+CLK_EDGE = {'rise': 'posedge', 'fall': 'negedge', 'change': 'edge', 'any': 'edge'}
+SIG_EDGE = {'posedge': 'rise', 'negedge': 'fall', 'edge': 'change', 'any': 'change'}
+
+
+def event_specs(a):
+    """The events of wave_events as written -> [{name, kind, …}]: "events" a list of {"expr"} / {"signal", "edge" | "value"} /
+    {"assert": "name@scope", "result"}, each with an optional "name"; a text is an expression; "expr" alone is one event."""
+    ev = a.get('events')
+    if ev is None and a.get('expr') is not None:
+        ev = [{'expr': a['expr']}]
+    elif a.get('expr') is not None:
+        raise WaveError('"events" or "expr" (one event), not both')
+    if isinstance(ev, (str, dict)):
+        ev = [ev]
+    forms = ('"events": [{"expr": "req && !ack"} | {"signal": "irq", "edge": "rise" | "value": 3} | {"assert": "a_x@tb.dut", '
+             '"result": "fail"}], each with a "name" of your own (or "expr" alone)')
+    if not isinstance(ev, list) or not ev:
+        raise WaveError(forms)
+    out, names = [], set()
+    for i, e in enumerate(ev):
+        if isinstance(e, str):
+            e = {'expr': e}
+        if not isinstance(e, dict):
+            raise WaveError(f'an event is an object, not {json.dumps(e, ensure_ascii=False)[:60]}: {forms}')
+        if e.get('edge') in SIG_EDGE:
+            e = {**e, 'edge': SIG_EDGE[e['edge']]}
+        kinds = [k for k in EVENT_KEYS if k in e]
+        if len(kinds) != 1:
+            raise WaveError(f'an event has one of "expr", "signal", "assert"' + (f', not {" and ".join(kinds)}' if kinds else '') + f': {forms}')
+        k = kinds[0]
+        bad = sorted(set(e) - set(EVENT_KEYS[k]) - {'name'})
+        if bad:
+            raise WaveError(f'an event {{"{k}"}} takes {", ".join(EVENT_KEYS[k] + ("name",))}, not {", ".join(bad)}')
+        name = str(e.get('name') or (f'e{i + 1}' if len(ev) > 1 else 'e'))
+        if name in names:
+            raise WaveError(f'two events named "{name}": a name each')
+        names.add(name)
+        x = {'name': name, 'kind': k, **{q: e[q] for q in EVENT_KEYS[k] if q in e}}
+        if k == 'expr' and not str(e['expr']).strip():
+            raise WaveError('an event {"expr"}: an SV expression or sequence ("req && !ack", "req ##[1:3] ack")')
+        if k == 'signal':
+            if ('value' in e) == ('edge' in e):
+                raise WaveError('an event {"signal"} has "edge" (rise, fall, change) or "value"')
+            if 'edge' in e and e['edge'] not in EVENT_EDGES:
+                raise WaveError(f'an event\'s "edge": rise, fall or change, not {json.dumps(e["edge"])}')
+        if k == 'assert':
+            x['result'] = e.get('result', 'fail')
+            if x['result'] not in ('fail', 'pass'):
+                raise WaveError(f'an event\'s "result": fail or pass, not {json.dumps(x["result"])}')
+        out.append(x)
+    return out
+
+
+def event_hits(w, a, e, scope, clk, edge, ups, t0, t1):
+    """One event's occurrences on the clock's edges ups -> ([(first cycle, last cycle, time ps)], all there are, info):
+    an expression's matches (sva eval of a cover: its first and last cycle, the time of its first edge), a signal's edge or
+    value (the edge that first sees it: the one after it, values being sampled just before an edge), an assertion's
+    attempts of that result (from its start to where it failed, or its end)."""
+    after = lambda t: bisect.bisect_right(ups, t)      # the first edge that sees a change at t
+    at_or_before = lambda t: max(0, bisect.bisect_right(ups, t) - 1)
+    if e['kind'] == 'expr':
+        r = find_expr(w, {'expr': e['expr'], 'clock': clk, 'edge': edge, **{k: a[k] for k in ('defines', 'resolve', 'sva_bin') if a.get(k)}},
+                      e.get('_scope', scope), t0, t1, MAX_MATCHES)
+        hits, cyc = r.pop('_hits'), r.pop('_cyc')
+        # the engine's own cycle is the clock's edge (review 2026-11-22 B-57: found again from a time rounded to ps, a dump finer than
+        # that put it on the edge before)
+        same = 0 < len(cyc) <= len(ups) and abs(cyc[0] - ups[0]) <= 1 and abs(cyc[-1] - ups[len(cyc) - 1]) <= 1
+        out = [(c0, c1, t) if same else (at_or_before(t), at_or_before(te), t) for c0, t, c1, te in hits]
+        e['scope'] = r.get('scope') or scope   # its own (no scope given: its signals'), the page's expression is read in it
+        info = {'expr': r['expr'], **({'scope': e['scope']} if e['scope'] != scope else {})}
+        if a.get('join', True) and not is_sequence(r['expr']):   # a condition true for cycles on end: one occurrence of them
+            j = []
+            for c0, c1, t in sorted(out):
+                if j and c0 <= j[-1][1] + 1:
+                    j[-1] = (j[-1][0], max(j[-1][1], c1), j[-1][2])
+                else:
+                    j.append((c0, c1, t))
+            info['cycles'] = r['matches']   # the cycles it holds on (the engine's matches)
+            if len(out) < r['matches']:
+                return j, None, {**info, 'cycles_listed': len(out)}   # more than listed: how many occurrences is not known
+            return j, len(j), info
+        return out, r['matches'], info
+    if e['kind'] == 'signal':
+        _, ((p, sl),) = w.signals([e['signal']], scope)
+        st = w.stream(p, sl)
+        if 'edge' in e:
+            ts = w.edges(p, wavefind.EDGES[e['edge']], t0, t1, sl)
+            info = {'signal': p + (f'[{sl[0]}:{sl[1]}]' if sl and sl[0] != sl[1] else f'[{sl[0]}]' if sl else ''), 'edge': e['edge']}
+        else:
+            ts = wavefind.value_times(st, e['value'], w.width(p, sl), t0, t1, lambda v: w.text(p, sl, v, a.get('radix')))
+            info = {'signal': p, 'value': e['value']}
+        out = [(after(t), after(t), t) for t in ts if after(t) < len(ups)]
+        if len(out) < len(ts):   # after the clock's last edge: no edge samples them, said (review B-10)
+            info['unseen'] = len(ts) - len(out)
+            info['unseen_why'] = 'after the clock\'s last edge (no cycle samples them)'
+        return out, len(out), info
+    name, _, sc = str(e['assert']).partition('@')
+    sc = sc or scope
+    files = a.get('sva')
+    if not files:
+        raise WaveError(f'an event {{"assert": "{e["assert"]}"}} needs "sva": its assertion files (packages first)')
+    res, msgs = run_sva(w, files if isinstance(files, list) else [files], '', sc, a, t0, t1,
+                        args=['--assert', name] + (['--no-pass'] if e['result'] == 'fail' else []))
+    o = next((x for x in (res or {}).get('assertions') or [] if x.get('name') == name), None)
+    if o is None:
+        raise WaveError(f'{name}@{sc or "(top)"}: not evaluated: ' + ' | '.join(msgs[:4]))
+    if o.get('missing'):
+        raise WaveError(f'{name}@{sc or "(top)"}: no {", ".join(o["missing"])} in the dump')
+    cyc = wavefind.cycle_ps(o, res)
+    tm = lambda c: cyc[c] if c is not None and 0 <= c < len(cyc) else None
+    out = []
+    for x in o.get('attempts') or []:
+        if x.get('result') != e['result']:
+            continue
+        ts, te = tm(x.get('start')), tm(x.get('failed_at', x.get('end')))
+        if ts is not None:
+            out.append((at_or_before(ts), at_or_before(te if te is not None else ts), ts))
+    total = (o.get('stats') or {}).get(e['result'], len(out))
+    return out, total, {'assert': name, 'scope': sc or None, 'result': e['result'], 'text': o.get('text')}
+
+
+def events_signals(w, a, scope, specs, ups, wins, clk=None):
+    """The signals of the windows: names and * patterns, and {"scope": S, "active": n} (the n signals under S that change in
+    most of the windows, clocks aside); default the events' own -> (names, [(path, select)], left out)."""
+    want = a.get('signals')
+    want = [x for x in re.split(r'[,\s]+', want) if x] if isinstance(want, str) else list(want or [])
+    if not want:
+        for e in specs:
+            if e['kind'] == 'expr':
+                want += expr_names(w, e['expr'], scope)
+            elif e['kind'] == 'signal':
+                want.append(e['signal'])
+    names, seen = [], set()
+    def add(n):
+        try:
+            k = w.find(n, scope)
+        except WaveError as err:
+            MISSING.append(str(err))
+            return
+        if k not in seen:
+            seen.add(k)
+            names.append(n)
+    for x in want:
+        if isinstance(x, dict):
+            sc, n = str(x.get('scope') or scope or '').rstrip('.'), x.get('active')
+            if not isinstance(n, int) or isinstance(n, bool) or n < 1 or set(x) - {'scope', 'active'}:
+                raise WaveError('"signals": {"scope": "tb.dut", "active": 6} — the 6 signals under it that change in most windows')
+            cand = [p for p, v in w.decl.vars.items() if (not sc or p.startswith(sc + '.')) and v.kind != 'event'
+                    and (w.decl.changes.get(p) or 0) > 0 and not (v.width == 1 and CLOCK_RE.search(p.rsplit('.', 1)[-1]))]
+            cand.sort(key=lambda p: -(w.decl.changes.get(p) or 0))
+            cand = cand[:EVENTS_ACTIVE_MAX]
+            if not cand:   # review B-11: "no signals to look at" said nothing of why
+                MISSING.append(f'no signal that changes under scope "{sc}"' if sc else 'no signal that changes')
+            w.load(cand)
+            sample = wins[::max(1, len(wins) // 2000)]   # 2000 windows at most looked at
+            score = []
+            for p in cand:
+                st = w.stream(p)
+                hit = sum(1 for lo, hi in sample if bisect.bisect_left(st, (ups[lo], '')) < bisect.bisect_left(st, (ups[min(hi, len(ups) - 1)], '')))
+                score.append((-hit, p))
+            for _, p in sorted(score)[:n]:
+                add(p)
+        elif any(c in str(x) for c in '*?'):
+            rx = re.compile(''.join('.*' if c == '*' else '.' if c == '?' else re.escape(c) for c in str(x)))
+            root = (scope + '.') if scope else ''
+            clock = lambda p, v: v.width == 1 and CLOCK_RE.search(p.rsplit('.', 1)[-1])   # a pattern takes no clock (sampled at its edge: 0)
+            hits = [p for p, v in w.decl.vars.items() if v.kind != 'event' and not clock(p, v) and
+                    (rx.fullmatch(p) or (root and p.startswith(root) and rx.fullmatch(p[len(root):])))]
+            if not hits:
+                MISSING.append(f'no signal matches "{x}"')
+            for p in sorted(hits, key=lambda p: (p.count('.'), p)):
+                add(p)
+        else:
+            add(str(x))
+    if not names:
+        raise WaveError('no signals to look at' + (f' ({"; ".join(MISSING[-3:])})' if MISSING else '') + ': give "signals"')
+    left = names[EVENTS_COLS:]
+    names = names[:EVENTS_COLS]
+    got, res = w.signals(names, scope)
+    return got, res, left
+
+
+def wave_string(vals, marks, bit):
+    """A signal's values over a window's cycles -> its text: a bit a character per cycle (0 1 x z, - none), a bus its values
+    run-length (v*n), runs apart by a space; a | before each cycle of marks."""
+    segs, cur = [], []
+    for i, v in enumerate(vals):
+        if i in marks:
+            segs.append(cur)
+            cur = []
+        # a text with the marks' characters in it (a string signal, a label) in quotes, never read as runs (review B-11)
+        cur.append('-' if v is None else json.dumps(str(v), ensure_ascii=False) if re.search(r'[\s*|"]', str(v)) else str(v))
+    segs.append(cur)
+    if bit:
+        return '|'.join(''.join(s) for s in segs)
+    def runs(s):
+        out = []
+        for v in s:
+            if out and out[-1][0] == v:
+                out[-1][1] += 1
+            else:
+                out.append([v, 1])
+        return ' '.join(v if n == 1 else f'{v}*{n}' for v, n in out)
+    return '|'.join(runs(s) for s in segs)
+
+
+def t_events(a):
+    """wave_events: the occurrences of events (expressions, a signal's edges or values, assertion failures) over the whole dump,
+    each a window of before / after cycles of the clock, what the signals did there (a string per signal), the shapes the
+    windows take over every occurrence, cut at a window's end with the way on said."""
+    w = wave(a.get('dump'), a)
+    scope, radix = a.get('scope') or '', a.get('radix')
+    check_radix(radix)
+    specs = event_specs(a)
+    at = a.get('at') or 'start'
+    if at not in EVENTS_AT:
+        raise WaveError(f'"at": start (round each occurrence\'s first cycle), end (its last) or span (from before its first to after its last)')
+    fmt = a.get('format') or 'wave'
+    if fmt not in EVENTS_FORMATS:
+        raise WaveError(f'"format": wave (a string per signal), table (a row per cycle), changes (the times of the changes) or none (counts and shapes)')
+    before, after = a.get('before', 2), a.get('after', 4)
+    for k, v in (('before', before), ('after', after)):
+        if not (isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1000):
+            raise WaveError(f'"{k}": cycles of the clock, 0 … 1000')
+    edge = CLK_EDGE.get(a.get('edge'), a.get('edge') or 'posedge')
+    if edge not in FIND_EDGES:
+        raise WaveError(f'"edge" of the clock: {", ".join(FIND_EDGES)}, not {edge!r}')
+    if a.get('out') and not str(a['out']).lower().endswith(('.html', '.json')):
+        raise WaveError(f'"out": a .html page (the windows on the waves) or a .json file (the whole answer), not {a["out"]}')
+    n = limit(a, 10)
+    t0, t1 = window(w, a)
+    # the clock: the one given, else an expression's (nearest its signals, as wave_find), else the nearest the events' signals;
+    # the scope: the one given, else the first expression's signals' (with a clock given too, as wave_find: review B-03)
+    clk, own = a.get('clock'), not scope
+    first = next((e for e in specs if e['kind'] == 'expr'), None)
+    for e in specs:
+        if e['kind'] == 'expr' and own:
+            e['_scope'] = ''   # no scope given: each expression its own signals' (B-09), the first's the answer's
+    if first and (not clk or not scope):
+        r0 = find_expr(w, {'expr': first['expr'], 'edge': edge, 'limit': 1, **({'clock': clk} if clk else {}),
+                           **{k: a[k] for k in ('defines', 'resolve', 'sva_bin') if a.get(k)}}, scope, t0, t1, 1)
+        r0.pop('_hits')
+        r0.pop('_cyc')
+        clk, scope = r0['clock'], scope or r0.get('scope') or ''   # its scope: its signals' (the clock may be above them)
+    elif not clk:
+        near = [w.find(e['signal'], scope)[0] for e in specs if e['kind'] == 'signal']
+        clk = w.clock_for(None, scope, near)
+    else:
+        clk = w.clock_for(clk, scope)
+    if not scope:
+        scope = default_scope(w, [clk])
+    ups = w.edges(clk, edge, float('-inf'), float('inf'))
+    if len(ups) < 2:
+        raise WaveError(f'{clk}: fewer than two {edge}s to count cycles on')
+    occ, ev_out, complete = [], {}, True
+    for e in specs:
+        hits, total, info = event_hits(w, a, e, scope, clk, edge, ups, t0, t1)
+        if total is None:
+            info.update(occurrences_at_least=len(hits))
+            complete = False
+        else:
+            info.update(occurrences=total)
+            if total > len(hits):
+                info['listed'] = len(hits)
+                complete = False
+        ev_out[e['name']] = info
+        occ += [(c0, c1, t, e['name']) for c0, c1, t in hits]
+    occ.sort(key=lambda x: (x[0], x[1], x[3]))
+    last = len(ups) - 1
+    def win(o):
+        ref0 = o[1] if at == 'end' else o[0]
+        ref1 = o[1] if at in ('end', 'span') else o[0]
+        lo, hi = max(0, ref0 - before), min(last, ref1 + after)
+        marks = {ref0 - lo} | ({o[1] + 1 - lo} if at == 'span' and o[1] + 1 <= hi else set())
+        return lo, hi, marks
+    wins = [win(o) for o in occ]
+    names, res, left = events_signals(w, a, scope, specs, ups, [(lo, hi) for lo, hi, _ in wins], clk)
+    sts = [w.stream(p, sl) for p, sl in res]
+    bits = [w.width(p, sl) == 1 and w.decl.vars[p].kind not in dumpscan.TEXT_KINDS for p, sl in res]
+    hexed = radix is None
+    cache = {}
+    def txt(i, v):
+        key = (i, v)
+        if key not in cache:
+            p, sl = res[i]
+            # no radix: hex, a narrow bus too (the auto radix writes 6 bits or fewer in decimal, under a legend saying hex:
+            # review 2026-11-21-wave-events B-01); an enum keeps its labels (label() reads them first)
+            s = w.text(p, sl, v, radix or 'hex')
+            # hex without 0x and its leading zeros (CAFE0001, 4, 0) of a value of known bits only: one with x / z nibbles is
+            # written as it is ("0x12" of 0000 xxxx 0001 0010: its digits 0 and x are bits, not the prefix: B-02)
+            if hexed and isinstance(s, str) and s.startswith('0x') and isinstance(v, str) and re.fullmatch('[0-9a-f]+', v):
+                s = s[2:].lstrip('0') or '0'
+            cache[key] = s
+        return cache[key]
+    def sample(i, cycles):
+        """The signal i's values just before the edges of these cycles (sorted): one walk of its changes."""
+        st, out = sts[i], {}
+        j = bisect.bisect_left(st, (ups[cycles[0]], '')) if cycles else 0   # from the first cycle's, not each time from 0 (review B-08)
+        for c in cycles:
+            t = ups[c]
+            while j < len(st) and st[j][0] < t:
+                j += 1
+            out[c] = txt(i, st[j - 1][1]) if j else None
+        return out
+    # the shapes: the strings of the 1-bit and enum signals (or "shapes": {"by": […]}) over every occurrence (an even sample past
+    # EVENTS_SHAPE_MAX), the windows of one shape alike in what they say of control
+    sh = a.get('shapes', True)
+    if sh not in (True, False) and not isinstance(sh, dict):
+        raise WaveError('"shapes": true, false, or {"by": [signals], "top": 8}')
+    by_names = (sh.get('by') if isinstance(sh, dict) else None) or [nm for nm, (p, sl), b in zip(names, res, bits) if b or (not sl and w.decl.vars[p].enum)]
+    by = [names.index(x) for x in by_names if x in names] if sh else []
+    if isinstance(sh, dict) and sh.get('by') and len(by) != len(sh['by']):
+        raise WaveError(f'"shapes" "by": signals of the windows ({", ".join(names)}), not {", ".join(x for x in sh["by"] if x not in names)}')
+    top = sh.get('top', 8) if isinstance(sh, dict) else 8
+    if isinstance(sh, dict) and (set(sh) - {'by', 'top'} or not isinstance(top, int) or isinstance(top, bool) or top < 1
+                                 or not isinstance(sh.get('by') or [], list)):   # review B-11: a bare TypeError, more of fewer
+        raise WaveError('"shapes": true, false, or {"by": [signals], "top": 8} (top: a count, 1 or more)')
+    step = max(1, -(-len(occ) // EVENTS_SHAPE_MAX))
+    pool = list(range(0, len(occ), step))
+    shape_of, shapes = {}, {}
+    if by and occ:
+        need = sorted({c for k in pool for c in range(wins[k][0], wins[k][1] + 1)})
+        cols = {i: sample(i, need) for i in by}
+        for k in pool:
+            lo, hi, mk = wins[k]
+            key = tuple(wave_string([cols[i][c] for c in range(lo, hi + 1)], mk, bits[i]) for i in by)
+            shape_of[k] = key
+            s = shapes.setdefault(key, [0, k, k])
+            s[0] += 1
+            s[2] = k
+    ranked = sorted(shapes.items(), key=lambda kv: (-kv[1][0], kv[1][1]))
+    sid = {key: j + 1 for j, (key, _) in enumerate(ranked)}
+    # which occurrences: pick {"shape": k} / {"n": […]}, from the cursor on
+    chosen = list(range(len(occ)))
+    pick = a.get('pick')
+    if pick is not None:
+        if not isinstance(pick, dict) or len(pick) != 1 or not ({'shape', 'n'} & set(pick)):
+            raise WaveError('"pick": {"shape": k} (the windows of that shape) or {"n": [5, 17]} (those occurrences)')
+        if 'shape' in pick:
+            if not by:
+                raise WaveError('"pick" "shape": no shapes (no 1-bit or enum signal among the windows\', or "shapes": false)')
+            if step > 1:
+                raise WaveError(f'"pick" "shape": the shapes are of a sample (every {step}th of {len(occ)}): narrow "from" / "to"')
+            if not isinstance(pick['shape'], int) or isinstance(pick['shape'], bool) or not 1 <= pick['shape'] <= len(ranked):
+                raise WaveError(f'"pick" "shape": a shape\'s number, 1 … {len(ranked)} (the "shape" column), not {json.dumps(pick["shape"])}')
+            chosen = [k for k in chosen if sid.get(shape_of.get(k)) == pick['shape']]
+        else:
+            want = pick['n'] if isinstance(pick['n'], list) else [pick['n']]
+            if not want or any(not isinstance(x, int) or isinstance(x, bool) or x < 1 for x in want):
+                raise WaveError(f'"pick" "n": occurrences\' numbers (the "n" column, from 1), not {json.dumps(pick["n"])}')
+            want = set(want)
+            chosen = [k for k in chosen if k + 1 in want]
+    cur = a.get('cursor') or 'c:0'
+    m = re.fullmatch(r'c:(\d+)', str(cur))
+    if not m:
+        raise WaveError(f'"cursor": the "next" of a cut answer ("c:10"), not {json.dumps(cur)}')
+    off = int(m.group(1))
+    if off > len(chosen):   # a cursor of another call (other events, pick, from / to): said, not an empty end (review B-11)
+        raise WaveError(f'"cursor" {cur}: past the {len(chosen)} windows of this call — the "next" of the same call (same events, pick, from / to)')
+    # the parts the windows keep together (as the page's gaps would)
+    parts = []
+    for lo, hi, _ in sorted(wins):
+        if parts and lo <= parts[-1][1] + 1:
+            parts[-1][1] = max(parts[-1][1], hi)
+        else:
+            parts.append([lo, hi])
+    c_lo, c_hi = bisect.bisect_left(ups, t0), bisect.bisect_right(ups, t1)
+    many = len(specs) > 1
+    legend = {'wave': 'a string per signal: a bit a character per cycle (0 1 x z, - no value yet), a bus its values ' +
+              ('in hex ' if hexed else '') + 'run-length (v*n: n cycles), runs apart by a space; | before the occurrence\'s ' +
+              ('last cycle' if at == 'end' else 'first cycle' + (' and after its last' if at == 'span' else '')),
+              'table': 'per window a row per cycle: [cycle, value…] (bus values ' + ('in hex' if hexed else 'as radix') + ')',
+              'changes': 'per window and signal: [the value at its first edge\'s sample, [[t, value] the changes in the window]]',
+              'none': 'no windows: the counts and the shapes'}[fmt]
+    out = {'unit': 'ns', 'clock': clk, 'edge': edge, 'scope': scope or None, 'sampled': 'just before the edge',
+           'events': ev_out, 'occurrences': len(occ), 'searched': {'from': ns(t0), 'to': ns(t1), 'cycles': c_hi - c_lo},
+           'complete': complete, 'window': {'before': before, 'after': after, 'at': at, fmt: legend},
+           'kept': {'parts': len(parts), 'cycles': sum(hi - lo + 1 for lo, hi in parts), 'of': len(ups)}}
+    if by:
+        shape_rows = [[s[0], occ[s[1]][0], occ[s[2]][0]] + list(key) for key, s in ranked[:top]]
+        out['shapes'] = {'by': [names[i] for i in by], 'n': len(ranked), 'columns': ['count', 'first_cycle', 'last_cycle'] + [names[i] for i in by],
+                         'rows': shape_rows}
+        if len(ranked) > top:
+            out['shapes']['more'] = len(ranked) - top
+        if step > 1:
+            out['shapes']['of'] = len(pool)
+            out['shapes']['sampled'] = f'every {step}th occurrence'
+    if left:
+        out['signals_left'] = left
+    if pick is not None:
+        out['picked'] = len(chosen)
+    head = ['n'] + (['event'] if many else []) + ['cycle', 't', 'len'] + (['shape'] if by else [])
+    out['columns'] = head + (names if fmt == 'wave' else ['table'] if fmt == 'table' else ['changes'] if fmt == 'changes' else [])
+    if fmt == 'table':
+        out['table_columns'] = ['cycle'] + names
+    out['windows'] = []
+    def row(k):
+        lo, hi, mk = wins[k]
+        c0, c1, t, name = occ[k]
+        r = [k + 1] + ([name] if many else []) + [c0, ns(t), c1 - c0 + 1] + ([sid.get(shape_of.get(k))] if by else [])
+        cyc = list(range(lo, hi + 1))
+        if fmt == 'wave':
+            for i in range(len(res)):
+                col = sample(i, cyc)
+                r.append(wave_string([col[c] for c in cyc], mk, bits[i]))
+        elif fmt == 'table':
+            cols = [sample(i, cyc) for i in range(len(res))]
+            r.append([[c] + [col[c] for col in cols] for c in cyc])
+        elif fmt == 'changes':
+            lo_t, hi_t = ups[lo], ups[hi]
+            d = {}
+            for i, (nm, st) in enumerate(zip(names, sts)):
+                # the value its first edge samples (none yet: null, its first value a change in the window: review B-05)
+                j0 = bisect.bisect_left(st, (lo_t, ''))
+                v0 = w.at(st, lo_t, True)
+                d[nm] = [txt(i, v0), [[ns(tt), txt(i, v)] for tt, v in st[j0:bisect.bisect_left(st, (hi_t, ''))][:64]]]
+            r.append(d)
+        return r
+    budget = None if str(a.get('out') or '').lower().endswith('.json') else EVENTS_BYTES
+    given, why = 0, None
+    if fmt != 'none':
+        size = len(compact(out))
+        for k in chosen[off:]:
+            if budget is None or given < n:
+                x = row(k)
+                size += len(compact(x)) + 1
+                if budget is not None and size > budget and given:
+                    why = 'bytes'
+                    break
+                if budget is not None and size > MAX_TEXT - 2000:   # one window alone past what an answer takes (review B-11)
+                    raise WaveError(f'one window is {len(compact(x))} characters: lower "before" / "after", give fewer "signals", '
+                                    'or "format": "changes" / "none" (or "out": a .json file takes any)')
+                out['windows'].append(x)
+                given += 1
+            else:
+                why = 'limit'
+                break
+    else:
+        out.pop('windows')
+    left_w = len(chosen) - off - given if fmt != 'none' else 0
+    if left_w > 0:
+        out['complete'] = False
+        out['truncated'] = {'why': why or 'limit', 'windows_given': given, 'windows_left': left_w, 'next': {'cursor': f'c:{off + given}'}}
+    if not complete:
+        out['truncated'] = {**out.get('truncated', {}), 'matches': 'an event has more occurrences than were listed (events.*.listed): narrow from / to'}
+    if a.get('out'):
+        p = os.path.abspath(os.path.expanduser(str(a['out'])))
+        if not os.path.isdir(os.path.dirname(p)):   # said, not a bare FileNotFoundError (review B-11)
+            raise WaveError(f'"out" {a["out"]}: no folder {os.path.dirname(p)}')
+        if p.lower().endswith('.json'):
+            with open(p, 'w', encoding='utf-8') as f:
+                json.dump(out, f, ensure_ascii=False)
+            out = {k: v for k, v in out.items() if k != 'windows'}
+            out.update(out=p, windows_written=given)
+        else:
+            out.update(events_page(w, a, specs, ev_out, scope, clk, edge, names, before, after, [occ[k] for k in chosen], ups))
+    return out
+
+
+def events_page(w, a, specs, ev_out, scope, clk, edge, names, before, after, occ, ups):
+    """wave_events' page: the signals of the windows, the events' own and the clock (each once), each event a line of the
+    expressions sampled on the clock with ✂ (an expression; a signal's edge as $rose / $fell / $changed of it), the gaps on
+    the waves keeping before : after cycles round each match (gapKeep "B:A") and cutting the rest (idle 1); a sequence, a
+    value, an assertion: spans, the waves not cut by them."""
+    sigs, seen = [], set()
+    own = [x for e in specs for x in (expr_names(w, e['expr'], scope) if e['kind'] == 'expr' else [e['signal']] if e['kind'] == 'signal' else [])]
+    for x in names + own + [clk]:
+        try:
+            k = repr(w.find(x, scope))
+        except WaveError:
+            continue
+        if k not in seen:
+            seen.add(k)
+            sigs.append(x)
+    pg = t_page({'dump': a.get('dump'), 'types': a.get('types'), 'no_types': a.get('no_types'), 'signals': sigs, 'scope': scope,
+                 'from': a.get('from'), 'to': a.get('to'), 'out': a['out'], 'title': a.get('title') or 'events'}, MINE)
+    ops, spans, notes = [], [], []
+    for e in specs:
+        text = (e['expr'] if e['kind'] == 'expr' and not is_sequence(e['expr']) else
+                f'{EVENT_EDGES[e["edge"]]}({e["signal"]})' if e['kind'] == 'signal' and 'edge' in e else None)
+        if text:
+            ops.append({'op': 'expr', 'text': f'@({edge} {clk}) {text}', 'scope': e.get('scope') or scope or None, 'row': True, 'gap': True,
+                        'label': e['name']})
+        else:
+            spans.append(e['name'])
+    lines = bool(ops)
+    if ops:
+        ops.append({'op': 'gaps', 'on': True, 'view': True, 'keep': f'{before}:{after}', 'idle': '1', 'clock': clk})
+    if spans:
+        k = 0
+        for c0, c1, t, name in occ:
+            if name in spans and k < 50:
+                lo, hi = max(0, c0 - before), min(len(ups) - 1, c1 + after)
+                ops.append({'op': 'span', 'from': f'{ups[lo]:.0f}ps', 'to': f'{ups[hi]:.0f}ps', 'label': f'{name} {k + 1}'})
+                k += 1
+        notes.append(f'{", ".join(spans)}: no line of the page\'s expressions (a sequence, a value, an assertion): spans, the first 50')
+    res, _, _ = viewedit.edit_page(pg['page'], ops)
+    bad = [x['error'] for x in res if x.get('error')]
+    if bad:
+        raise WaveError(f'{pg["page"]}: ' + '; '.join(bad))
+    out = {'page': pg['page']}
+    if lines:   # the gaps written (a line of an expression or an edge), not said of a page of spans only (review B-06)
+        out['page_gaps'] = {'keep': f'{before}:{after}', 'idle': 1, 'clock': clk,
+                            'kept': 'each match from before cycles ahead of its first cycle to after cycles past its last'}
+    if notes:
+        out['page_note'] = '; '.join(notes)
     return out
 
 
@@ -834,8 +1516,9 @@ def t_stats(a):
         changes = len(segs) - 1
         e = {'changes': changes}
         if w.width(p, sl) == 1 and w.decl.vars[p].kind not in dumpscan.TEXT_KINDS:
-            rises = w.edges(p, 'posedge', t0, t1, sl)
-            falls = w.edges(p, 'negedge', t0, t1, sl)
+            # an edge at the window's start is the value already there, not a change in it (review 2026-11-22 B-64)
+            rises = [t for t in w.edges(p, 'posedge', t0, t1, sl) if t > t0]
+            falls = [t for t in w.edges(p, 'negedge', t0, t1, sl) if t > t0]
             dur = collections.Counter()
             for v, s, t in segs:
                 dur[v] += t - s
@@ -1188,18 +1871,46 @@ def marks_page(a, argv, out):
     return {'page': out, 'bytes': os.path.getsize(out), 'summary': testmarks.summary(testmarks.load(marks_file(a))), **({'notes': notes} if notes else {})}
 
 
-def t_page(a):
+def page_out(out, dump):
+    """wave_page's "out": a new .html / .json, or one of its own to write again (a WaveLens page, a WaveJSON); never over a dump, a text
+    or a file of something else (review 2026-11-22 B-58) -> (path, the edits the page there carries: the person's saved marks,
+    an earlier view_edit; {} none)."""
+    out = os.path.abspath(os.path.expanduser(str(out)))
+    low = out.lower()
+    if not low.endswith(('.html', '.htm', '.json')):
+        raise WaveError(f'"out": an .html page or a .json, not {os.path.basename(out)}')
+    if not os.path.isdir(os.path.dirname(out)):
+        raise WaveError(f'"out": no such directory {os.path.dirname(out)}')
+    if dump and os.path.exists(out) and os.path.samefile(out, dump):
+        raise WaveError(f'"out": {out} is the dump itself')
+    if not os.path.exists(out):
+        return out, {}
+    if low.endswith('.json'):
+        try:
+            with open(out, encoding='utf-8-sig') as f:
+                old = json.load(f)
+        except (OSError, ValueError):
+            old = None
+        if not (isinstance(old, dict) and isinstance(old.get('signal'), list)):
+            raise WaveError(f'"out": {out} exists and is no WaveJSON: not written over')
+        return out, {}
+    try:
+        old = viewedit.Page(out)
+    except WaveError:
+        raise WaveError(f'"out": {out} exists and is no page of WaveLens: not written over') from None
+    return out, old.edits.get('views') or {}
+
+
+def t_page(a, only=None):   # only: the keys of the page there kept when it is written again (a tool's own page: MINE)
     w = wave(a.get('dump'), a)
     out = a.get('out')
     if not out:
         raise WaveError('"out" is required: the HTML page (or .json: the WaveJSON) to write')
-    out = os.path.abspath(os.path.expanduser(str(out)))
-    if not os.path.isdir(os.path.dirname(out)):
-        raise WaveError(f'"out": no such directory {os.path.dirname(out)}')
+    out, edits = page_out(out, w.waves)
     said = []
     argv = converter_args(w, a, a.get('scope') or '', said)
     if a.get('marks'):
-        r = marks_page(a, argv, out)
+        r = keep_edits(out, edits, marks_page(a, argv, out), only)
         return dict(r, notes=said + r.get('notes', [])) if said else r
     for f in [a['sva']] if isinstance(a.get('sva'), str) else a.get('sva') or []:
         argv += ['--sva', f]
@@ -1232,7 +1943,39 @@ def t_page(a):
         r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if r.returncode:
         raise WaveError('mkhtml: ' + r.stderr.strip()[-400:])
-    return {'page': out, 'bytes': os.path.getsize(out), **({'notes': said} if said else {})}
+    return keep_edits(out, edits, {'page': out, 'bytes': os.path.getsize(out), **({'notes': said} if said else {})}, only)
+
+
+# what a page the tool writes its own marks, expressions, gaps and window into keeps of the page there before
+MINE = ('bookmarks', 'arrows', 'groups', 'paint', 'radix', 'analog', 'hidden', 'order', 'dups', 'bits')
+
+
+def keep_edits(out, edits, answer, only=None):
+    """A page written again keeps the edits the page there had of the views it still has (the person's saved marks, view_edit's),
+    said; the ones of a view it no longer has are dropped, said. only: the keys of the state kept (a tool's own page)."""
+    if edits:
+        p = viewedit.Page(out)
+        mine = {}
+        for k, e in edits.items():
+            if k in p.waves:
+                st = {x: y for x, y in (e.get('state') or {}).items() if only is None or x in only}
+                if st:
+                    mine[k] = e if only is None else {'rev': e.get('rev'), 'state': st}
+        edits = {k: e for k, e in edits.items() if k in p.waves and k in mine or k not in p.waves}
+        lost = [k for k in edits if k not in p.waves]
+        if mine:
+            if only is None:
+                p.edits['views'] = mine
+            else:
+                for k, e in mine.items():
+                    p.edits['views'][k] = {'rev': e['rev']}
+                    p.put(k, e['state'])
+            p.save()
+            answer = dict(answer, bytes=os.path.getsize(out))
+        said = ([f'the saved marks and edits the page had are kept ({", ".join(mine)})'] if mine else []) + \
+            ([f'its edits of {", ".join(lost)} are dropped: the page has no such view'] if lost else [])
+        answer = dict(answer, notes=answer.get('notes', []) + said)
+    return answer
 
 
 # ---------------- the views a person looks at: their edits and the live link ----------------
@@ -1276,6 +2019,8 @@ def ns_out(results, timed):
             'goto': ('t',)}   # (review 2026-11-05 B-12)
     out = []
     for r in results:
+        if isinstance(r, dict) and isinstance(r.get('error'), str):   # the viewer's words in ps: the agent's times are ns (review 2026-11-22 B-62)
+            r = dict(r, error=r['error'].replace('a number in ps', 'a number in ns'))
         if isinstance(r, dict) and 'error' not in r:
             r = dict(r)
             for k in keys.get(r.get('op'), ()):
@@ -1547,6 +2292,8 @@ def cli_json(out):
 
 
 def dump_path(a, key='dump'):
+    if not a.get(key):
+        raise WaveError(f'"{key}" is required: the path of a VCD or FST')
     p = os.path.abspath(os.path.expanduser(str(a.get(key) or '')))
     if not os.path.isfile(p):
         raise WaveError(f'no such file: {p}' + (f' ("{key}")' if key != 'dump' else ''))
@@ -1563,6 +2310,8 @@ def sva_exe(a, what):
 def cli_time(a, k):
     """A time argument of the agent (ns, or a text with a unit) as the CLI takes it: ps, with a sign."""
     t = ps_of(a.get(k), k)
+    if t is not None and abs(t - round(t)) > 1e-6:   # the CLI's times are whole ps: said, not compared somewhere else (review 2026-11-22 B-65)
+        raise WaveError(f'"{k}": {json.dumps(a.get(k))} is finer than 1 ps ({t:g} ps): sva compares and cuts at whole picoseconds')
     return None if t is None else f'{round(t)}ps'
 
 
@@ -1874,7 +2623,8 @@ def t_view_edit(a):
     timed = 'time' in pg.waves[key]
     res, key, rev = viewedit.edit_page(where, ops_in(a.get('ops'), timed), key)
     out = {'page': where, 'view': key, 'results': ns_out(res, timed),
-           'note': ('written into the page: the person sees it when they open or reload it' if rev else 'nothing changed') + note}
+           'note': ('written into the page: the person sees it when they open or reload it' if rev else 'nothing changed') + note +
+                   (f' — {pg.old_note()}' if pg.old_note() else '')}
     errs = sum(1 for r in out['results'] if isinstance(r, dict) and 'error' in r)
     if errs:
         out['errors'] = errs
@@ -2017,7 +2767,10 @@ class Image:
 S, N, B = {'type': 'string'}, {'type': 'integer'}, {'type': 'boolean'}
 L = {'type': 'array', 'items': S}
 T = {'type': ['number', 'string']}
-COMMON = {'dump': S, 'signals': L, 'scope': S, 'from': T, 'to': T, 'radix': {'type': 'string', 'description': 'hex dec signed bin …'},
+CLOCK_EDGE = {'type': 'string', 'enum': ['posedge', 'negedge', 'edge', 'rise', 'fall', 'change'], 'description': 'of the clock: posedge (rise), negedge (fall), edge (change)'}
+ANY_EDGE = {'type': 'string', 'enum': ['rise', 'fall', 'change', 'any', 'posedge', 'negedge', 'edge'],
+            'description': 'a signal\'s: rise fall change; an expr\'s clock: posedge negedge edge (either word of a pair)'}
+COMMON = {'dump': S, 'signals': L, 'scope': S, 'from': T, 'to': T, 'radix': {'type': 'string', 'description': 'hex dec signed bin …; default: a bus of 6 bits or fewer in decimal, wider in hex (0x…)'},
           'limit': N, 'types': {'type': 'string', 'description': 'types file (default: <dump>.types.json beside it)'}, 'no_types': B}
 
 
@@ -2040,13 +2793,13 @@ TOOLS = [
          {'dump': None, 'types': None, 'no_types': None, 'signals': None, 'from': None, 'to': None, 'scope': None, 'radix': None, 'limit': None}, ('dump', 'signals')),
     tool('wave_sample', t_sample, 'Table per clock cycle [cycle, t, values], sampled before the edge; only_changes (default true) '
          'drops rows equal to the one before; clock: default the nearest.',
-         {'dump': None, 'types': None, 'no_types': None, 'signals': None, 'clock': S, 'edge': S, 'only_changes': B, 'from': None, 'to': None, 'scope': None,
+         {'dump': None, 'types': None, 'no_types': None, 'signals': None, 'clock': S, 'edge': CLOCK_EDGE, 'only_changes': B, 'from': None, 'to': None, 'scope': None,
           'radix': None, 'limit': None}, ('dump', 'signals')),
     tool('wave_find', t_find, 'Search -> match count and first matches. expr: SV expression or sequence per clock cycle (sva engine; '
          '"req && !ack", "req ##[1:3] ack", "$rose(x)"; names under scope). Or signal + edge (rise fall change) or value: exact times. '
          'values: signals whose values each match\'s row carries (a table in one call: an expr\'s at its last cycle, sampled as it is; '
          'an edge\'s or a value\'s at its time, after the changes there).',
-         {'dump': None, 'types': None, 'no_types': None, 'expr': S, 'clock': S, 'signal': S, 'edge': S, 'value': T, 'from': None, 'to': None, 'scope': None,
+         {'dump': None, 'types': None, 'no_types': None, 'expr': S, 'clock': S, 'signal': S, 'edge': ANY_EDGE, 'value': T, 'from': None, 'to': None, 'scope': None,
           'limit': None, 'radix': None, 'values': COMMON['signals'], 'defines': {'type': ['object', 'array'], 'items': S}}),
     tool('wave_explain', t_explain, 'One call from a moment to what to look at: expr (its nth match), assert ("name@scope" with sva: its files; its '
          'nth failure, the window from the attempt\'s start), b (the first difference with that dump, '
@@ -2054,15 +2807,31 @@ TOOLS = [
          'there (a wave_sample table; with b, table_b: the other run\'s); out (.html): a page of that window with a marker and the cursor there.',
          {'dump': None, 'types': None, 'no_types': None, 'expr': S, 'assert': S, 'sva': L, 'clock': S, 'nth': N, 'b': S, 'map': {'type': 'object'}, 'offset': T, 't': T,
           'signals': None, 'scope': None, 'before': N, 'after': N, 'limit': None, 'out': S, 'title': S}, ('dump',), ro=False),
-    tool('wave_around', t_around, 'What the signals do round an expression\'s matches, as the viewer\'s gaps keep them: each match '
+    tool('wave_around', t_around, 'What the signals do round an expression\'s matches: each stretch of matches '
          '(its cycles together) a window of before / after cycles of the clock round its start (at end: its end; both: each change of '
-         'it, the gaps that follow it), windows that touch one part, the rest left out -> matches, parts, gaps, kept of total; windows '
+         'it, the gaps that follow it), windows that touch one part, the rest left out -> matches, stretches, parts, gaps, kept of total; windows '
          '[from, to, matches, per signal initial and its first changes]; per signal changed_in (windows), after / before {n, min, max}: the '
          'cycles from a match to its first change after it and from its last change before it, at_match: its values there. signals: '
-         'default the expression\'s; out (.html): the page, the expression a row and its gaps on the waves.',
+         'default the expression\'s; out (.html): the page, the expression a row and its gaps on the waves (keep: the larger of before and after).',
          {'dump': None, 'types': None, 'no_types': None, 'expr': S, 'clock': S, 'signals': None, 'at': {'type': 'string', 'enum': list(AROUND_AT)},
           'before': N, 'after': N, 'changes': N, 'from': None, 'to': None, 'scope': None, 'limit': None, 'radix': None, 'out': S, 'title': S,
           'defines': {'type': ['object', 'array'], 'items': S}}, ('dump', 'expr'), ro=False),
+    tool('wave_events', t_events, 'Every occurrence of events over the dump in one call, each a window of before (2) / after (4) clock '
+         'cycles round it: events [{expr} | {signal, edge rise/fall/change | value} | {assert "name@scope", result fail/pass, with sva: its '
+         'files}], each with a name (expr alone: one event; "A then B within N": expr "A ##[1:N] B"). at: start, end, span. join (true): '
+         'the cycles an expression holds in a row one occurrence. signals: names, * patterns, {scope, active: n} (the n that change in most '
+         'windows); default the events\' own (an assertion\'s: give them). -> events (each one\'s true count), shapes (the windows\' 1-bit / '
+         'enum strings counted over every occurrence, the distinct behaviours first; false, or {by, top: 8}), windows [n, cycle (the '
+         'occurrence\'s first, the edge that samples it), t (ns: that edge; of a signal event its change), len (cycles), shape, a string per '
+         'signal] (format wave; table, changes, none), complete; cut at limit (10) or 16 kB: truncated.next.cursor, given to the same call. '
+         'pick {shape: k} | {n: [...]} (the windows listed); out .html (a page cut to every match) or .json (every window into a file).',
+         {'dump': None, 'types': None, 'no_types': None, 'events': {'type': ['array', 'object', 'string'], 'items': {'type': ['object', 'string']}},
+          'expr': S, 'clock': S, 'edge': CLOCK_EDGE, 'scope': None, 'from': None, 'to': None, 'before': N, 'after': N,
+          'at': {'type': 'string', 'enum': list(EVENTS_AT)}, 'signals': {'type': ['array', 'string'], 'items': {'type': ['string', 'object']}},
+          'format': {'type': 'string', 'enum': list(EVENTS_FORMATS)}, 'shapes': {'type': ['boolean', 'object']}, 'limit': None, 'cursor': S,
+          'pick': {'type': 'object'}, 'join': B, 'radix': None, 'out': S, 'title': S, 'sva': L,
+          'defines': {'type': ['object', 'array'], 'items': S}},
+         ('dump',), ro=False),
     tool('wave_fsm', t_fsm, 'An FSM\'s states in a dump: each state\'s entries, first entry, time held and share, the states never reached, '
          'the values of no state (x, z, a code without a label), its changes by count. Its table: the dump\'s (FST), the types file, or enum {code: label}.',
          {'dump': None, 'types': None, 'no_types': None, 'signal': S, 'enum': {'type': 'object'}, 'from': None, 'to': None, 'scope': None}, ('dump', 'signal')),
@@ -2244,6 +3013,9 @@ def check_args(t, a):
     return out
 
 
+wavelive.note = NOTES.append
+
+
 def call(name, args, images=None):
     """A tool by name -> (text, is error); a picture it gives goes to images (a list; none: left out). Everything the
     libraries print goes to stderr (stdout is the protocol)."""
@@ -2261,8 +3033,9 @@ def call(name, args, images=None):
                 if images is not None:
                     images.append(got.png)
                 got = got.data
-            if NOTES and isinstance(got, dict):
-                got['notes'] = sorted(set(NOTES))
+            if NOTES and isinstance(got, dict):   # the tool's own notes first, then the ones said on the way
+                own = got.get('notes') if isinstance(got.get('notes'), list) else []
+                got['notes'] = own + [n for n in sorted(set(NOTES)) if n not in own]
             if MISSING and isinstance(got, dict):
                 got['missing'] = MISSING[:]
             text = compact(got)

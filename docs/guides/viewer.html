@@ -42,7 +42,7 @@
   in the last line of the bar.</figcaption></figure>
 <p>The VCD is read in the browser: its signals grouped by scope (struct, union and interface scopes marked), with their exact
   transitions. A large dump is cut to the <code>dumpBudget</code> setting (3 000 000 value changes by default): the scope levels nearest the
-  top are kept first, and the toast in the title line says how many signals came in; the find counts the ones left out
+  top are kept first (in a level the signals that change least; a clock too busy for it is left out, not the rest), and the toast in the title line says how many signals came in; the find counts the ones left out
   (<b>no match · 1 not in the page</b>, their names in its tooltip), so a missing signal is not taken for one the simulator did not dump. An FST is binary and is not read in the page: convert
   it with <code>sva vcd x.fst --out x.vcd</code> (the CLI in <code>bin/</code>, or GTKWave's <code>fst2vcd x.fst &gt; x.vcd</code>), or build a page
   with <code>make html WAVES=x.fst</code>.</p>
@@ -53,7 +53,7 @@
 <p><span class="ui">⟳</span> reads the same file again after a new simulation and keeps the view: the window, the cursor, the folding, the
   highlight and the bookmarks. In Chrome and Edge the file is picked through the File System Access API, so ⟳ reads what is on the disk
   now; other browsers ask for the file again. A saved viewer state (<code>.view.json</code>, see <a href="#state">Save and Load</a>)
-  dropped on a viewer is loaded instead of read as a dump.</p>
+  dropped on a viewer is loaded instead of read as a dump; the VCD and its state dropped together: the dump first, then the state.</p>
 
 <h2 id="anatomy">Anatomy of a viewer</h2>
 <figure><img src="img/viewer-overview.png" loading="lazy"
@@ -736,7 +736,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

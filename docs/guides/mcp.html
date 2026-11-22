@@ -26,8 +26,10 @@
 
 <h2 id="what">What it is</h2>
 <p><code>tools/wavemcp.py</code> is an MCP server (Model Context Protocol, JSON-RPC over stdio). Python standard library only, like the
-  other tools. It reads a VCD, or an FST through GTKWave's <code>fst2vcd</code> or the <code>sva</code> CLI. Some tools need the <code>sva</code> engine's CLI —
-  <code>sva_check</code>, <code>wave_find</code> with an expression, <code>wave_to_fst</code>, <code>wave_diff</code>, <code>wave_runs</code>, <code>wave_cut</code> and <code>compare</code> with a <code>dump</code> — and find it the way <code>svabuild.py</code> does:
+  other tools. It reads a VCD, or an FST by its parts through the <code>sva</code> CLI (the declarations, the counts, the signals asked), else
+  whole through GTKWave's <code>fst2vcd</code>. A VCD past 64 MB: the answers' <code>notes</code> say to give its FST instead (several times
+  faster; <code>wave_to_fst</code> makes it). Some tools need the <code>sva</code> engine's CLI —
+  <code>sva_check</code>, <code>wave_find</code> with an expression, <code>wave_events</code>, <code>wave_around</code>, <code>wave_explain</code> of an expression, <code>wave_to_fst</code>, <code>wave_diff</code>, <code>wave_runs</code>, <code>wave_cut</code> and <code>compare</code> with a <code>dump</code> — and find it the way <code>svabuild.py</code> does:
   <code>$WAVELENS_SVA</code>, the build (<code>make sva-build</code>), the committed <code>bin/&lt;os&gt;-x86_64/sva</code>, the
   <code>PATH</code>.</p>
 <p>A dump is read once per server (its declarations and the change counts) and kept; the transitions of a signal are read when a tool
@@ -70,7 +72,8 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
     marks file) or window by window, in one pass</td></tr>
   <tr><td><code>wave_page</code></td><td>a viewer page (<code>.html</code>) or WaveJSON (<code>.json</code>) of signals over a window, with
     assertions bound, to show a person; <code>compare</code>: a second dump's differences on it (<a href="compare.html">Compare</a>); <code>marks</code>,
-    <code>marks_views</code>: the tests of a cocotb run on it (<a href="cocotb.html">cocotb tests</a>)</td></tr>
+    <code>marks_views</code>: the tests of a cocotb run on it (<a href="cocotb.html">cocotb tests</a>); written over a page of WaveLens it keeps
+    what the person did there, over any other file it is refused</td></tr>
   <tr><td><code>wave_tests</code></td><td>the tests of a cocotb run from its marks file, or of every marks file of a directory (a regression: totals, the failures first) (<code>checks</code>: all that ran, in a loop too): which failed, their windows, what they expected; <code>test</code>: one, with its
     phases and marks (<a href="cocotb.html#agents">cocotb tests</a>); each test's <code>measures</code> (<code>wl.measure</code>), the run's <code>slowest</code> steps,
     a test's <code>steps</code> by length (<code>steps: true</code>: only them)</td></tr>
@@ -85,7 +88,14 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
     failure (<code>assert: "name@scope"</code> with <code>sva</code>, its files: the window from the attempt's start), the first difference with another
     dump (<code>b</code>; <code>table_b</code>: its values), or a time (<code>t</code>) — its window, its signals and their values there, and with <code>out</code>
     (a <code>.html</code>) a page marked at it</td></tr>
-  <tr><td><code>wave_around</code></td><td>what the signals do round an expression's matches, the windows the viewer's gaps keep: each match a window of
+  <tr><td><code>wave_events</code></td><td>the one call for "every time this happened, and what these signals did N cycles before and M after":
+    <code>events</code> (expressions, a signal's edges or values, an assertion's failures; each named), <code>before</code> / <code>after</code> cycles,
+    <code>at</code> <code>start</code> / <code>end</code> / <code>span</code>, <code>signals</code> by name, pattern or activity — each event's true count, the
+    <em>shapes</em> the windows take over every occurrence (the distinct behaviours, the commonest first), then the windows a string per signal
+    (<code>0|0110</code>, a bus <code>4*2|40*3</code>), cut at a window's end with a <code>cursor</code> to go on; <code>pick</code> one shape
+    (the windows listed); <code>out</code> a <code>.json</code> of every window, or a page cut round every match
+    (<a href="#wave-events">below</a>)</td></tr>
+  <tr><td><code>wave_around</code></td><td>what the signals do round an expression's matches: each stretch of matches a window of
     <code>before</code> / <code>after</code> cycles round its start (<code>at</code>: <code>end</code>, or <code>both</code>: round each change of it), windows that touch one part —
     the parts with each signal's value and first changes there, and per signal in how many it changed, the cycles from a match to its first change after
     it (<code>##n</code>) and from its last change before, its values at the match; <code>out</code>: the page with the expression's row and its gaps</td></tr>
@@ -167,6 +177,33 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
 
 --call wave_find '{"dump": "…/apb.vcd", "signal": "PADDR", "value": "'h40"}'
 {"unit":"ns","signal":"PADDR","value":"'h40","matches":1,"columns":["t","lasts"],"rows":[[145,null]], …}</code></pre>
+
+<h3 id="wave-events">wave_events — every occurrence, with cycles round it</h3>
+<p>One call over the whole dump: each occurrence of an event (here every APB write, as an expression) a window of
+  <code>before</code> / <code>after</code> clock cycles, what the signals did there a string each:</p>
+<pre><code>--call wave_events '{"dump": "…/apb.vcd", "expr": "PSEL &amp;&amp; PENABLE &amp;&amp; PREADY &amp;&amp; PWRITE",
+                     "signals": ["PSEL", "PENABLE", "PREADY", "PADDR"], "before": 2, "after": 2}'
+{"unit":"ns","clock":"apb_tb.PCLK","edge":"posedge","scope":"apb_tb","sampled":"just before the edge",
+ "events":{"e":{"expr":"PSEL &amp;&amp; PENABLE &amp;&amp; PREADY &amp;&amp; PWRITE","cycles":2,"occurrences":2}},"occurrences":2,
+ "searched":{"from":0,"to":205,"cycles":21},"complete":true,"window":{"before":2,"after":2,"at":"start","wave":"…"},
+ "kept":{"parts":2,"cycles":10,"of":21},
+ "shapes":{"by":["PSEL","PENABLE","PREADY"],"n":1,"columns":["count","first_cycle","last_cycle","PSEL","PENABLE","PREADY"],
+           "rows":[[2,6,16,"01|100","00|100","00|100"]]},
+ "columns":["n","cycle","t","len","shape","PSEL","PENABLE","PREADY","PADDR"],
+ "windows":[[1,6,65,1,1,"01|100","00|100","00|100","0 4|4*3"],[2,16,165,1,1,"01|100","00|100","00|100","4 40|40*3"]]}</code></pre>
+<p>A bit is a character per cycle, a bus its values in hex run-length (<code>4*3</code>: three cycles of 4), <code>|</code> before the
+  occurrence's cycle. <code>cycle</code> is the occurrence's first cycle (the edge that samples it), <code>len</code> its cycles,
+  <code>t</code> that edge's time (of a signal's edge or value: the change's own). The <em>shapes</em> count the 1-bit and enum strings
+  over every occurrence: one shape here, both writes alike; a second shape is a write that behaved otherwise
+  (<code>"pick": {"shape": 2}</code> lists its windows). More events in one call, each named:
+  <code>"events": [{"name": "wr", "expr": "…"}, {"name": "err", "signal": "PSLVERR", "edge": "rise"},
+  {"name": "a", "assert": "apb_addr_stable@apb_tb"}]</code> (an assertion's with <code>sva</code>: its files). An answer is cut at
+  <code>limit</code> (10) or 16 kB at a window's end: <code>truncated.next.cursor</code>, given to the same call, goes on;
+  <code>"out": "w.json"</code> writes every window into a file, <code>"out": "w.html"</code> a page with each expression a line and the
+  waves cut to <code>before:after</code> cycles round each match (the gaps' keep <code>"2:2"</code>).</p>
+<figure><img src="img/mcp-events.png" alt="The page written by wave_events: the two APB writes, the waves cut to two cycles round each" loading="lazy">
+<figcaption><b>The page of <code>"out": "writes.html"</code></b>: the expression a line of the list with ✂ on, its row and marks on the waves, the
+  waves cut to two cycles before and after each write (<a href="gaps.html#keep-apart">keep before and after</a>), the rest a gap.</figcaption></figure>
 
 <h3 id="wave-stats">wave_stats — aggregates</h3>
 <pre><code>--call wave_stats '{"dump": "…/apb.vcd", "signals": ["PREADY", "PADDR"]}'
@@ -264,7 +301,8 @@ view_get  {"page": "apb_page.html", "picture": true}  <span class="c"># what is 
 {"live":"…/tb.html","view":"view","results":[{"op":"gaps","gaps":{"gaps":true,"gapIdle":8,"gapView":true,…},
  "cut":{"gaps":6,"kept":505,"total":10005,"parts":[[0,30],[100,190],…]}}]}   <span class="c"># live: ns; the first 50 parts, partsAll when more</span>
 view_get  {"page": "tb.html", "picture": true}   <span class="c"># gaps with its cut; the picture is what the screen shows</span></code></pre>
-<p>Change <code>idle</code>, <code>keep</code> or <code>signals</code> in another <code>view_edit</code> and read <code>cut</code> to tune it: too many
+<p><code>keep</code> may be two lengths, <code>"2:4"</code>: two cycles kept before each change and four after it. Change <code>idle</code>,
+  <code>keep</code> or <code>signals</code> in another <code>view_edit</code> and read <code>cut</code> to tune it: too many
   gaps means a signal keeps cutting the pauses (leave it out of <code>signals</code>). On a page's file the edit goes into the file, there is no
   <code>cut</code> (the waves are the browser's) and <code>view_get</code> with <code>picture</code> shows the result. <code>{"view": false}</code>: continuous
   time again, <code>{"reset": true}</code>: the page's own settings. A page built with it on: <code>"gapView": true</code> in its config. This is not
@@ -285,6 +323,8 @@ view_get  {"page": "tb.html", "view": "drop", "picture": true}   <span class="c"
   <li><b>A signal</b> is its full path, its path under <code>scope</code>, or the unique tail of a path (<code>PSEL</code>,
     <code>u_regs.PSEL</code>); an element of an array either way (<code>mem[1]</code>, <code>mem.[1]</code>). Of several matches the one nearest the top is taken and named in <code>notes</code>; two at the same
     depth are an error naming both. Of several signals asked for, one not found is left out and named in <code>missing</code>.</li>
+  <li><b>Patterns</b>: <code>signals</code> takes <code>*</code> and <code>?</code> too (<code>tb.u_dut.s_*</code>), up to 200 signals a pattern; a
+    <code>scope</code> the dump has not got is an error.</li>
   <li><b>Bits</b>: <code>x[7:4]</code> and <code>x[3]</code> select bits.</li>
   <li><b>State names</b> come from the dump (an FST's tables) and from the types file beside it (<code>tb.vcd</code> →
     <code>tb.types.json</code>, as <code>mkconfig.py</code> takes it): <code>r_state</code> answers <code>FRAME_ERROR</code>, not
@@ -295,11 +335,16 @@ view_get  {"page": "tb.html", "view": "drop", "picture": true}   <span class="c"
   <li><b>Cycles</b> are the clock's rising edges from the start of the dump, numbered from 0 — the same numbers in
     <code>wave_sample</code>, <code>wave_find</code> and <code>sva_check</code>. Sampled values are the ones just before the edge.</li>
   <li><b>Long answers</b> stop at <code>limit</code>; <code>more</code>, <code>next_from</code> / <code>next_offset</code> say how to
-    continue.</li>
+    continue (<code>wave_events</code>: <code>truncated.next.cursor</code>, given to the same call).</li>
   <li><b>Options of several tools</b>: <code>radix</code> <code>hex</code>, <code>dec</code>, <code>signed</code>, <code>bin</code>, <code>oct</code>, <code>ascii</code>, or fixed point
-    <code>q8</code>, <code>sq15</code>; <code>wave_sample</code>'s <code>edge</code> <code>posedge</code> (default), <code>negedge</code>, <code>edge</code>; <code>sva_check</code>'s
+    <code>q8</code>, <code>sq15</code>; <code>wave_sample</code>'s <code>edge</code> <code>posedge</code> (default), <code>negedge</code>, <code>edge</code> (or <code>rise</code>, <code>fall</code>,
+    <code>change</code>: either way in every tool); <code>sva_check</code>'s
     <code>details</code>: the passed ones as <code>[name, pass, vacuous]</code>; <code>defines</code> of <code>sva_check</code> and <code>wave_find</code>; <code>view</code> of
     <code>view_edit</code> and <code>view_get</code>: a live page of several views needs it.</li>
+  <li><b>Memory</b>: the server holds 4 million value changes (<code>WAVELENS_MCP_CHANGES</code>), the dump asked longest ago goes first; a
+    request past it is refused with what to do (<code>wave_cut</code>).</li>
+  <li><b>A live page</b> says it took a command; when it does not in 4 s the edit goes into the page's file, and the answer says so. A page
+    open in several tabs is said; a cursor asked for out of the waves stands at their end (<code>outside</code>).</li>
 </ul>
 
 <h2 id="session">What a session looks like</h2>
@@ -351,7 +396,7 @@ make mcp-bench AGENT=codex TASKS=a1,b3                 <span class="c"># some ta
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

@@ -69,7 +69,7 @@ window.WAVELENS_CONFIG = {
   gaps: false,                  // the pictures and WaveDrom saved (menu of the right button; static SVGs too): stretches where no signal but a clock
                                 //   changes left out, a break "|" in their place (the viewer's menu turns it on and off)
   gapIdle: 16,                  //   a gap where nothing changes this long: clock cycles (16) or a time ('2us')
-  gapKeep: 2,                   //   kept after the last change and before the next one: cycles or a time
+  gapKeep: 2,                   //   kept after the last change and before the next one: cycles or a time; "2:4" two before, four after
   gapSignals: null,             //   the signals the gaps follow (paths, names, * patterns; the menu's "Gaps ▸ By this signal"); null: every one drawn
   gapClock: null,               //   the clock whose cycles gapIdle, gapKeep and the texts count ("Gaps ▸ Count in cycles of this clock"); null: the one found
   gapAux: null,                 //   the signals counted in a gap ("Gaps ▸ Count its changes in a gap"; any texts); null: with 'edges' every one but the

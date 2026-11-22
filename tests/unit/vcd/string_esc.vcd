@@ -1,0 +1,19 @@
+$timescale 1ns $end
+$scope module tb $end
+$var wire 1 ! a $end
+$scope module u $end
+$var string 0 " s $end
+$var wire 4 # b [3:0] $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+0!
+sRUN\040NOW "
+b0 #
+#5
+1!
+s\303\251\x41\n "
+b101 #
+#10
+0!

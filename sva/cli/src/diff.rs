@@ -39,7 +39,8 @@ exact pair wins); no `=` in a name. Two dumps with one top scope each, named apa
 --signals: paths (under --scope) or * ? patterns of A's paths; default every signal of A that B has (under --scope).
 --signals-from FILE (- stdin): the paths of A to compare, one a line (a page's rows): one not in A, or without its pair
 in B, is listed (not_in_a, only_a), not an error.
---from/--to: the window in A's time (default: the time both dumps cover), the changes at both ends included;
+--from/--to: the window [from, to) in A's time (default: the time both dumps cover), as the page's: a change at `to`
+holds for no time in it; runs of different length: the longer one's tail is said in a note, not counted;
 --offset: B's time is A's time plus this. --segment: the counts per segment, a segment from each change of that signal
 in A; --align: segment k of B starts at the k-th change of the signal in B and compares on the length both have (the
 rest of a longer segment is not compared). --json: the result as JSON (times in ps) to FILE (a name ending with .json, as
@@ -315,6 +316,8 @@ struct Dump {
     bytes: u64,
     /// An FST's start (the dump's unit): only an FST can be read from a later time on (its blocks found by time)
     fst_start: Option<u64>,
+    /// The dump's first time in ps (an FST's header, a VCD's first `#time`): its start, whatever signals are read
+    start: Option<i64>,
     _tmp: Option<crate::fst::TempFst>,
 }
 
@@ -339,6 +342,34 @@ fn fst_start(path: &str) -> Option<u64> {
         return None;
     }
     fst_reader::FstReader::open(f).ok().map(|r| r.get_header().start_time)
+}
+
+/// The first `#time` of a VCD (after its header; None: none in the first MB after it).
+fn vcd_start(path: &str) -> Option<u64> {
+    use std::io::BufRead;
+    let f = BufReader::new(std::fs::File::open(path).ok()?);
+    let (mut body, mut past) = (false, 0usize);
+    for line in f.split(b'\n') {
+        let line = line.ok()?;
+        let text = String::from_utf8_lossy(&line);
+        if !body {
+            if let Some((_, rest)) = text.split_once("$enddefinitions") {
+                body = true;
+                if let Some(t) = rest.split_ascii_whitespace().find_map(|w| w.strip_prefix('#').and_then(|n| n.parse().ok())) {
+                    return Some(t);
+                }
+            }
+            continue;
+        }
+        past += line.len() + 1;
+        if let Some(n) = text.trim().strip_prefix('#').and_then(|n| n.parse().ok()) {
+            return Some(n);
+        }
+        if past > 1 << 20 {
+            return None;
+        }
+    }
+    None
 }
 
 /// The last time of a dump: an FST's header (its last block), a VCD's last `#time` (the tail read, more of it until one is
@@ -382,16 +413,31 @@ fn open(file: &str, quiet: bool) -> Result<Dump, String> {
     crate::reading(file);
     let bytes = std::fs::metadata(file).map_err(|e| format!("{file}: {e}"))?.len();
     // a VCD whose vectors are glued to their codes (Questa 2023's integers): wellen stops at one, its FST is read instead
-    let tmp = crate::fst::glued_fst(file)?;
-    if tmp.is_some() && !quiet {
-        eprintln!("sva: {file}: values written without b, glued to their codes (Questa 2023's integers): read through an FST of it");
+    let mut tmp = crate::fst::glued_fst(file)?;
+    if let (Some((_, what)), false) = (&tmp, quiet) {
+        eprintln!("sva: {file}: {what}: read through an FST of it");
     }
-    let path = tmp.as_ref().map_or(file.to_string(), |g| g.0.to_string_lossy().into_owned());
-    let w = stream::read_from_file(&path, &LoadOptions::default()).map_err(|e| format!("{file}: {e}"))?;
+    let mut path = tmp.as_ref().map_or(file.to_string(), |g| g.0.0.to_string_lossy().into_owned());
+    let w = match stream::read_from_file(&path, &LoadOptions::default()) {
+        Ok(w) => w,
+        Err(e) => {
+            // a dump cut short (still being written): this reader's way, as the page and the tools read it (review 2026-11-22 B-02)
+            let Some(t) = (if tmp.is_none() { crate::fst::rescued_fst(file) } else { None }) else { return Err(format!("{file}: {}", crate::one_line(&e))) };
+            if !quiet {
+                eprintln!("sva: {file}: {}: read through an FST of it, up to the cut (still being written?)", crate::one_line(&e));
+            }
+            path = t.0.to_string_lossy().into_owned();
+            let w = stream::read_from_file(&path, &LoadOptions::default()).map_err(|e| format!("{file}: {}", crate::one_line(&e)))?;
+            tmp = Some((t, ""));
+            w
+        }
+    };
     let h = w.hierarchy();
     let ps = h.timescale().and_then(|t| t.unit.to_exponent().map(|e| t.factor as f64 * 10f64.powi(e as i32 + 12))).unwrap_or(1.0);
     let end = end_time(&path).map(|t| to_ps(t, ps));
-    Ok(Dump { file: file.to_string(), w, ps, end, bytes, fst_start: fst_start(&path), _tmp: tmp })
+    let fst_start = fst_start(&path);
+    let start = fst_start.or_else(|| vcd_start(&path)).map(|t| to_ps(t, ps));
+    Ok(Dump { file: file.to_string(), w, ps, end, bytes, fst_start, start, _tmp: tmp.map(|t| t.0) })
 }
 
 /// A time step of one dump: its time in ps, the changes (index into the side's signals, value).
@@ -687,7 +733,8 @@ impl Merge {
     /// the segment signal in A starts a segment (not in `tail`: --align starts them itself).
     fn step(&mut self, t: i64, ba: Vec<(u32, String)>, bb: Vec<(u32, String)>, tail: bool, align: bool) {
         self.step += 1;
-        let inside = t >= self.from && t <= self.to;
+        // the window is [from, to), as the page's (a change at `to` holds for no time in it); a window of one time is that time
+        let inside = t >= self.from && (t < self.to || (t == self.to && self.from == self.to));
         if inside && !self.started && t > self.from {
             self.started = true;
             self.start(self.from);
@@ -1022,8 +1069,8 @@ fn run(o: &Opt) -> Result<(bool, Value), String> {
     let at_b = if late { seek(&db, &refs_b, &events(db.w.hierarchy(), &refs_b), o.from.map(|f| sat(f).saturating_add(o.offset))) } else { None };
     let read_a = at_a.as_ref().map_or(0, |a| to_ps(a.0, da.ps));
     let read_b = at_b.as_ref().map_or(0, |b| to_ps(b.0, db.ps));
-    let first_a = da.fst_start.filter(|_| at_a.is_some()).map(|t| to_ps(t, da.ps));
-    let first_b = db.fst_start.filter(|_| at_b.is_some()).map(|t| to_ps(t, db.ps));
+    // the dump's start is its first time, not the first change of the signals read (--signals: B-26 of review 2026-11-22)
+    let (first_a, first_b) = (da.start, db.start);
     let (rxa, ja, tmp_a) = spawn(da, refs_a, kinds_a, at_a);
     let (rxb, jb, tmp_b) = spawn(db, refs_b, kinds_b, at_b);
     let mut a = Stream { rx: rxa, join: Some(ja), next: None, done: false, last: None, file: files.0.clone() };
@@ -1033,7 +1080,7 @@ fn run(o: &Opt) -> Result<(bool, Value), String> {
     let (Some(sa), Some(sb)) = (a.peek(), b.peek()) else {
         return Err(format!("{}: no value change to compare", if a.peek().is_none() { &files.0 } else { &files.1 }));
     };
-    // read from a later block: the dump's start is its header's
+    // read from a later block, or signals that change later: the dump's start is its own
     let (sa, sb) = (first_a.map_or(sa, |f| f.min(sa)), first_b.map_or(sb, |f| f.min(sb)));
 
     // the window, in A's time: what both dumps cover (with --align: all of A), within --from / --to
@@ -1061,6 +1108,13 @@ fn run(o: &Opt) -> Result<(bool, Value), String> {
         m.segs.push(Segment { n: 0, value: "before".into(), from: sa, to: sa, b_from: None, compared_to: None, changes: 0, differ: 0, first: None, diffs: Vec::new() });
     }
     let mut notes: Vec<String> = Vec::new();
+    // runs of different length: the longer one's tail is not compared, and the shorter one's end is no difference
+    if let (false, Some(x), Some(y)) = (o.align, end_a, end_b.map(|e| e - o.offset)) {
+        if x != y && o.to.is_none_or(|t| sat(t) > to) {
+            let (s, l, se, le) = if x < y { ("A", "B", x, y) } else { ("B", "A", y, x) };
+            notes.push(format!("{s} ends at {}, {l} goes on to {}: {} … {} not compared", t_text(se), t_text(le), t_text(se), t_text(le)));
+        }
+    }
     let mut shift = o.offset;   // B's time less A's
     let mut next_tenth = 1;
     // --align: each side held at the change of the segment signal that starts its next segment
@@ -1086,8 +1140,10 @@ fn run(o: &Opt) -> Result<(bool, Value), String> {
         }
         let (mut ta, mut tb) = (a.peek(), b.peek().map(|t| t - shift));
         let mut cut: Option<i64> = None;
+        let mut a_held = false;   // --align: A waits at its next segment for B to get there (B's times may pass A's end)
         if o.align {
             let ah = at_bound(&a, seg_ia, &m.va);
+            a_held = ah;
             let bh = !b_out && at_bound(&b, seg_ib, &m.vb);
             if ah && (bh || b.done || b_out) {
                 // both at the start of their next segment (or B has none): the segments start together
@@ -1150,7 +1206,7 @@ fn run(o: &Opt) -> Result<(bool, Value), String> {
             (None, Some(y)) => y,
             (None, None) => break,
         };
-        if t > m.to {
+        if t > m.to && !a_held {
             break;
         }
         let tail = b_out || cut.is_some_and(|c| t >= c);
@@ -1190,7 +1246,10 @@ fn run(o: &Opt) -> Result<(bool, Value), String> {
         m.to = from;
     }
     if !m.started {
+        // nothing changed inside the window: every pair compared at its start, the last step's ones too (their stamp is
+        // of a step before the window, not one that counted them)
         m.started = true;
+        m.step += 1;
         m.start(m.from);
     }
     let to = m.to;

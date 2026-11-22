@@ -518,7 +518,10 @@ def lookup_key(sigs, path, tops=frozenset()):   # (path: as the types name it, r
     if len(parts) == 2 and parts[0] in tops and parts[1] in sigs:
         return parts[1]
     base = re.sub(r'(\.?\[-?\d+\])+$', '', path)
-    return lookup_key(sigs, base, tops) if base != path else None
+    if base != path:
+        return lookup_key(sigs, base, tops)
+    inst = re.sub(r'\[-?\d+\](?=\.)', '', path)   # an instance array's element (u_arr[0].state): Verilator's types name the array (review 2026-11-22 B-51)
+    return lookup_key(sigs, inst, tops) if inst != path else None
 
 
 INT_KINDS = {'integer', 'int', 'shortint', 'longint', 'byte'}

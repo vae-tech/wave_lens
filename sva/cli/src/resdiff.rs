@@ -128,7 +128,8 @@ fn read(f: &str) -> Result<Vec<Asr>, String> {
         fails.sort_by_key(|f| (f.start, f.at));
         let matches = (x["kind"] == "cover").then(|| x["stats"]["matches"].as_u64().or(x["stats"]["pass"].as_u64()).unwrap_or(0));
         // the list cut (review 2026-11-18 B-06): sva eval --max-attempts lists the failures first, the first by start
-        let total = (x["stats"]["fail"].as_u64().unwrap_or(0) as usize).max(fails.len());
+        // a cover has no failures: its attempts that never matched are none (B-30 of review 2026-11-22)
+        let total = if matches.is_some() { 0 } else { (x["stats"]["fail"].as_u64().unwrap_or(0) as usize).max(fails.len()) };
         let upto = (matches.is_none() && total > fails.len()).then(|| fails.iter().map(|f| f.start + 1).max().unwrap_or(0));
         out.push(Asr { name: x["name"].as_str().unwrap_or("").to_string(), scope: x["scope"].as_str().unwrap_or("").to_string(), stats: x["stats"].clone(),
             fails: if matches.is_some() { Vec::new() } else { fails }, matches, total, upto });

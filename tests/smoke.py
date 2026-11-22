@@ -3032,8 +3032,9 @@ def vscode_tab(browser, build):
     # B-23: ⟳ keeps a run picked as A; B-09: an A picked whose waves do not open leaves no compare for the next ⟳
     page.evaluate("window.postMessage({ type: 'changed', auto: true }, '*')")
     until(f"(v => v && v.runsP && v.runPickA === 3){one}", timeout=15000)
+    page.wait_for_timeout(int(1500 * SCALE))   # the ⟳ over (its open of the run takes the last ask): Compare asked after it
     page.evaluate("window.__RUNERR = { open: 'the file is gone' }"); js("(v.compareGo(), 0)")
-    until(f"(v => v && v.runsP && /the file is gone/.test(v.runsP.stEl.textContent)){one}")
+    until(f"(v => v && v.runsP && /the file is gone/.test(v.runsP.stEl.textContent)){one}", timeout=15000)   # one slow core: more than 5 s
     g9 = js("[v.runsGoAfter, v.runPickA]"); page.evaluate("window.__RUNERR = null")
     nr = len([m for m in sent('runs') if m['op'] == 'compare'])
     page.evaluate("window.postMessage({ type: 'changed', auto: true }, '*')"); page.wait_for_timeout(int(600 * SCALE))
@@ -5270,9 +5271,14 @@ def savepage(browser, build):
     ctx.close()
     ctx = browser.new_context(viewport={'width': 1400, 'height': 1000})   # another browser: nothing kept
     page = ctx.new_page(); page.on('pageerror', lambda e: errs.append(str(e)))
-    page.goto(pb.as_uri()); page.wait_for_load_state('networkidle'); page.wait_for_timeout(200 * SCALE)
-    got = page.evaluate(f"{V}.state()")
+    page.goto(pb.as_uri(), wait_until='commit')
+    try:   # waited for, not read after a pause: a toast lasts 1.6 s, less than a slow machine's networkidle
+        page.wait_for_function(f"window.WaveLens && {V} && {V}.root.querySelector('.toast').textContent.includes('edits applied')")
+    except Exception:
+        pass
     toast = page.evaluate(f"{V}.root.querySelector('.toast').textContent")
+    page.wait_for_load_state('networkidle'); page.wait_for_timeout(200 * SCALE)
+    got = page.evaluate(f"{V}.state()")
     diff = {k: (pick(want)[k], pick(got)[k]) for k in pick(want) if pick(want)[k] != pick(got)[k]}
     check(not diff and 'edits applied' in toast and same and shown, f'the saved page opens in another browser as it was left (differs: {diff}), '
           f'its waves byte for byte the page\'s ({same}), the button there ({shown}) {toast!r}')
@@ -5617,6 +5623,9 @@ def compare_view(browser, build):
       out.short = [r3.to, e.cmp.rows.get(W).spans, e.cmp.from];
       const none = await e.compare('$timescale 1ps $end $scope module other $end $var wire 1 ! z $end $upscope $end $enddefinitions $end #0 0! #40', 'none.vcd');
       out.none2 = [none, toastOf(e), e.cmp.name, e.cmp.differ];
+      // B declares the signals and changes none (review 2026-11-22 B-31): nothing compared, as sva diff
+      const nv = await e.compare('$timescale 1ps $end $scope module tb $end $var wire 1 " a $end $upscope $end $enddefinitions $end #40', 'still.vcd');
+      out.still = [nv, toastOf(e)];
       // B's view: the edges are B's (the rises made again), the time B does not cover shaded (T33, T34)
       const g = mk(doc()), G = n => g.M.rows.find(r => r.name === n);
       await g.compare(B.replace('#120', '#100'), 'short.vcd');
@@ -5668,6 +5677,8 @@ def compare_view(browser, build):
     check(got['short'] == [90, [[0, 90]], 0], f'B shorter than A: compared to B\'s end, no band past it {got["short"]}')
     check(got['none2'][0] is None and got['none2'][1].startswith('none.vcd: none of these 2 signals is in it: nothing compared; still compared with wide.vcd')
           and got['none2'][2:] == ['wide.vcd', 1], f'no signal in common: nothing compared, the one before kept {got["none2"]}')
+    check(got['still'][0] is None and got['still'][1].startswith('still.vcd: no value change in it: nothing compared'),
+          f'B with no value change: nothing compared (not every signal differs) {got["still"]}')
     check(got['edges'] == [30, 20, 1, 100, 30, 20], f'B\'s view: its edges, the time it does not cover shaded {got["edges"]}')
     check(got['step'] == [10, 50, 10], f']d leaves out what is hidden and what Only leaves out {got["step"]}')
     check(got['px'] == 2, f'a thousand stretches closer than a pixel: one band (its shade and line, {got["px"]} rects)')
@@ -6165,7 +6176,7 @@ def edit(browser, build):
                 (st.get('paint') or {}).get('PADDR'))
     a, b = wp7_said(pg), wp7_said(fy)
     by = lambda op, n=0: [x for o, x in zip(wp7, a[0]) if o['op'] == op][n]
-    check(a == b and by('cursor') == {'t': 0} and by('view')['from'] == 0 and by('view', 1)['to'] - by('view', 1)['from'] == 10
+    check(a == b and by('cursor') == {'t': 0, 'outside': True} and by('view')['from'] == 0 and by('view', 1)['to'] - by('view', 1)['from'] == 10
           and by('rows').get('next_offset') == 3 and a[1:7] == (0, by('cursor2')['t'], [0], [0], False, '#123456')
           and all('error' in x for x in a[0][wp7.index({'op': 'paint', 'clear': True, 'color': 'no colour!'}) - 1:]),
           f'out of the waves, a divider, rows, a junk state, paint clear, the gaps\' values: the page and viewedit.py alike (B-44..B-50)\n{a}\n{b}')
@@ -8742,6 +8753,15 @@ UNITS = [   # (JavaScript expression, its JSON value); NaN / ±Infinity / undefi
     ("I.clipCuts([[0, 20], [50, 60]], 10, 55)", [[10, 20], [50, 55]]), ("I.clipCuts([[0, 20], [50, 60]], 30, 40)", [[30, 40]]),
     ("I.idleCuts([50], 0, 1000, 200, 10)", [[0, 60], [990, 1000]]), ("I.idleCuts([50], 0, 100, 200, 10)", [[0, 100]]),
     ("I.idleCuts([], 0, 100, 50, 45, [], 20)", [[0, 100]]), ("I.idleCuts([], 0, 100, 50, 0)", [[0, 100]]),
+    # keep 0, no clock (review 2026-11-21 B-09: the idle before the first change kept, every second gap not cut): the gaps that
+    # meet one, the busy stretches kept; nothing left at all: no gap
+    ("I.idleCuts([100, 130, 2000, 2030], 0, 10000, 50, 0)", [[0, 0], [100, 130], [2000, 2030], [10000, 10000]]),
+    ("I.idleCuts([100, 130, 2000, 2030], 0, 10000, 10, 0)", [[0, 10000]]),
+    ("I.idleCuts([100, 130, 2000, 2030, 2040], 0, 10000, 20, 0)", [[0, 0], [2030, 2040], [10000, 10000]]),
+    # keep before : after apart (gapKeep "2:4"): before the next change or stretch, after the last one
+    ("I.keepCuts([[40, 50], [200, 210]], 0, 300, 20, [5, 10])", [[0, 0], [35, 60], [195, 220], [300, 300]]),
+    ("I.idleCuts([50], 0, 1000, 200, [10, 20])", [[0, 70], [990, 1000]]), ("I.keepPair('2:4', 10)", [20, 40]), ("I.keepPair(3, 10)", [30, 30]),
+    ("I.keepPair('2:x', 10)[1]", 'undefined'),   # (a time that does not read: keepOk refuses it)
     # gaps around the matches of expressions: keep after one and before the next, the ends left out, a part of nothing there
     ("I.keepCuts([[40, 50], [200, 210]], 0, 300, 20, 5)", [[0, 0], [35, 55], [195, 215], [300, 300]]),
     ("I.keepCuts([[40, 50], [60, 70]], 0, 100, 20, 0)", [[0, 0], [40, 70], [100, 100]]), ("I.keepCuts([[40, 50]], 0, 100, 200, 0)", [[0, 100]]),
@@ -9421,6 +9441,521 @@ def expr_follow(browser, build):
       const d2 = Object.assign({}, d, { config: Object.assign({}, d.config, { gapSignals: ['apb_tb.PSEL'] }) }); const s2 = WaveLens.WaveSVG.toString(d2);
       return [s.includes('ƒ PSEL'), (s.match(/ ns<\\/text>/g) || []).length, s === s2]; }""")
     check(sv[0] and not sv[2], f'the static SVG: the gaps by the row ƒ the config names, not the signals\' {sv[:1] + sv[2:]}')
+    check(not errs, 'no page errors' + (': ' + ' | '.join(errs[:2]) if errs else ''))
+    ctx.close()
+
+def events_page(browser, build):
+    """wave_events' page (out .html) opened: the expression valued on its clock, the gaps keeping before : after cycles round
+    its matches (gapKeep "1:3"); the gaps menu: keep before and after apart by its checkbox, one again without it."""
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import svabuild, wavemcp
+    if not svabuild.find_bin():
+        skip('the sva CLI', 'make sva-build')
+        return
+    print('wave_events: its page, keep before and after apart')
+    d = build / 'smoke' / 'events'; d.mkdir(parents=True, exist_ok=True)
+    ev = {}
+    for t in range(0, 801, 5):
+        ev.setdefault(t, []).append(('1' if (t // 5) % 2 else '0') + '!')   # clk: rises at 5, 15, 25 …
+    for t, x in ((0, '0"'), (200, '1"'), (210, '0"'), (600, '1"'), (610, '0"')):
+        ev.setdefault(t, []).append(x)
+    vcd = d / 'e.vcd'
+    vcd.write_text('$timescale 1ns $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 " req $end\n$upscope $end\n'
+                   '$enddefinitions $end\n' + ''.join(f'#{t}\n' + '\n'.join(ev[t]) + '\n' for t in sorted(ev)), encoding='utf-8')
+    out = d / 'e.html'
+    text, err = wavemcp.call('wave_events', {'dump': str(vcd), 'expr': 'req', 'before': 1, 'after': 3, 'out': str(out), 'format': 'none'})
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto(out.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('localStorage.clear()'); page.reload(); page.wait_for_load_state('networkidle')
+    page.evaluate('SVA.ready()')
+    got = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, x = v.svaExprs;
+      for (let i = 0; i < 50 && !(x.list[0] && x.list[0].res); i++) await new Promise(f => setTimeout(f, 100));
+      const g = v.gapParts(50), r = x.list[0].res;
+      return [r.err || null, r.spans.map(p => p.map(t => t / 1000)), v.gapOpt().gapKeep, g.parts.map(p => p.map(t => t / 1000))]; })()""")
+    # req sampled 1 at the edge of 205 and 605: its stretches [205, 215), [605, 615); kept from 1 cycle before to 3 after
+    check(not err and got[0] is None and got[1] == [[205, 215], [605, 615]] and got[2] == '1:3' and got[3] == [[195, 245], [595, 645]],
+          f'wave_events out: the expression on its clock, the waves kept 1 cycle before and 3 after each match {err and text} {got}')
+    # the gaps menu: one keep; its checkbox: before and after apart; off again: one
+    got = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, o = [];
+      const r = (v.rowsAll || v.allRows()).find(y => y.type === 'sig'); await v.need([r]);
+      const open = () => { v.menu(200, 200, r, v.t0 + v.span / 2); return document.querySelector('.wv-menu'); };
+      let m = open(); o.push([m.querySelector('.gkx').checked, m.querySelector('.gk').value, m.querySelector('.gk2w').hidden, m.querySelector('.gk2').value]);
+      v.closeMenu(); v.setGaps({ gapKeep: 2 }); m = open();
+      o.push([m.querySelector('.gkx').checked, m.querySelector('.gk2w').hidden]);
+      const cb = m.querySelector('.gkx'); cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true }));
+      m.querySelector('.gk2').value = '5'; m.querySelector('.gk2').dispatchEvent(new Event('change', { bubbles: true }));
+      o.push([v.gapOpt().gapKeep, m.querySelector('.gk2w').hidden]);
+      cb.checked = false; cb.dispatchEvent(new Event('change', { bubbles: true })); o.push(v.gapOpt().gapKeep);
+      v.closeMenu(); return o; })()""")
+    check(got == [[True, '1', False, '3'], [False, True], ['2:5', False], 2],
+          f'the gaps menu: keep "1:3" shown apart; one keep: its checkbox off, the second field hidden; on: "2:5"; off: one again {got}')
+    # review 2026-11-21-wave-events B-14: a pair typed in the one field, then the box ticked: its two halves, not "2:6:6" refused
+    got = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView;
+      const r = (v.rowsAll || v.allRows()).find(y => y.type === 'sig'); v.setGaps({ gapKeep: 2 });
+      v.menu(200, 200, r, v.t0 + v.span / 2); const m = document.querySelector('.wv-menu'), k = m.querySelector('.gk');
+      k.value = '2:6'; k.dispatchEvent(new Event('change', { bubbles: true }));
+      const cb = m.querySelector('.gkx'); cb.checked = true; cb.dispatchEvent(new Event('change', { bubbles: true }));
+      const o = [k.value, m.querySelector('.gk2').value, v.gapOpt().gapKeep, getComputedStyle(m.querySelector('.gk2')).width === getComputedStyle(k).width];
+      v.closeMenu(); return o; })()""")
+    check(got == ['2', '6', '2:6', True], f'the gaps menu: "2:6" in the keep field, then apart: 2 and 6, the second field styled as the first {got}')
+    # B-15: a state's keep [2, 4] read as "2:4"; one that does not read ("2:x") left out and said, not 0 on a side; T-09: the gaps
+    # command with a pair live, its parts round the matches (two cycles before, four after)
+    got = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, o = [];
+      const st = v.state(); await v.setState({ ...st, config: { ...(st.config || {}), gapKeep: [2, 4] } }); o.push(v.gapOpt().gapKeep);
+      await v.setState({ ...st, config: { ...(st.config || {}), gapKeep: '2:x' } }); o.push(v.gapOpt().gapKeep);
+      o.push(v.logList().some(e => /gapKeep: "2:x" not taken/.test(e.text)));
+      const a = [].concat(v.run({ op: 'gaps', keep: '2:4' }))[0] || {}; o.push(v.gapOpt().gapKeep, a.error || null);
+      o.push(v.gapParts(50).parts.map(p => p.map(t => t / 1000)));
+      return o; })()""")
+    check(got[:5] == ['2:4', '2:4', True, '2:4', None] and got[5] == [[185, 255], [585, 655]],
+          f'a state\'s keep [2, 4] as "2:4", "2:x" left out and said; the gaps command\'s "2:4" live, the parts 2 before and 4 after {got}')
+    check(not errs, f'no page errors {errs}')
+    ctx.close()
+
+
+def around_page(browser, build):
+    """wave_around's page (out), opened (review 2026-11-21 B-02, B-04, T-01: its unit test read the state only, the page said
+    "not found: req" and cut nothing): the expression valued there, sampled on the clock, the waves cut round its matches with
+    every match of the answer kept."""
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import svabuild, wavemcp
+    if not svabuild.find_bin():
+        skip('the sva CLI', 'make sva-build')
+        return
+    print('wave_around: its page')
+    d = build / 'smoke' / 'around'; d.mkdir(parents=True, exist_ok=True)
+    ev = {}
+    for t in range(0, 401, 5):
+        ev.setdefault(t, []).append(('1' if (t // 5) % 2 else '0') + '!')   # clk: rises at 5, 15, 25 …
+    for t, x in ((0, '0"'), (20, '1"'), (40, '0"'), (220, '1"'), (230, '0"'), (0, '0#'), (43, '1#'), (63, '0#'), (243, '1#'), (263, '0#')):
+        ev.setdefault(t, []).append(x)
+    vcd = d / 'r.vcd'
+    vcd.write_text('$timescale 1ns $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 " req $end\n$var wire 1 # ack $end\n'
+                   '$upscope $end\n$enddefinitions $end\n' + ''.join(f'#{t}\n' + '\n'.join(ev[t]) + '\n' for t in sorted(ev)), encoding='utf-8')
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
+    for at in ('start', 'both'):
+        out = d / f'{at}.html'
+        text, err = wavemcp.call('wave_around', {'dump': str(vcd), 'expr': 'req', 'signals': ['ack'], 'before': 2, 'after': 2, 'at': at, 'out': str(out)})
+        r = json.loads(text)
+        page.goto(out.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('localStorage.clear()'); page.reload(); page.wait_for_load_state('networkidle')
+        page.evaluate('SVA.ready()')
+        got = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView;
+          for (let i = 0; i < 50 && !(v.svaExprs.list[0] && v.svaExprs.list[0].res); i++) await new Promise(f => setTimeout(f, 100));
+          const x = v.svaExprs.list[0], g = v.gapParts(50);
+          return [x.res && x.res.err || null, (x.res && x.res.spans || []).map(p => p.map(t => t / 1000)), g.gaps, g.parts.map(p => p.map(t => t / 1000))]; })()""")
+        inside = all(any(a <= p and q <= b for a, b in got[3]) for p, q in (m for w in r['windows'] for m in w['matches']))
+        check(not err and got[0] is None and got[1] and got[2] >= 1 and inside and r['stretches'] == 2,
+              f'wave_around at {at}: its page values the expression (its own signal there though "signals" is ack), the waves cut, '
+              f'every match of the answer kept {err and text} {got} {r.get("windows")}')
+    check(not errs, f'no page errors {errs}')
+    ctx.close()
+
+
+def review_1122(browser, build):
+    """On the APB page (its SVA engine), a view of a VCD read here: what the global review of 2026-11-22 found in the page's
+    expressions and fixed — a bus wider than 64 bits read whole refused, its low bits by a select (B-79), a real refused (B-80),
+    a select of a vector declared [0:7] / [8:1] by its own indices (B-35)."""
+    apb = build / 'examples' / 'apb' / 'apb.html'
+    if not need(apb, how='make examples'):
+        return
+    print('the page: the global review of 2026-11-22')
+    page = browser.new_page()
+    errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto(apb.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('SVA.ready()')
+    r = page.evaluate("""(async () => {
+      const z = '0'.repeat(64), text = `$timescale 1ns $end $scope module tb $end $var wire 1 ! clk $end $var wire 72 " w [71:0] $end
+        $var real 64 # r $end $var wire 8 $ a [0:7] $end $var wire 8 % o [8:1] $end $upscope $end $enddefinitions $end
+        #0 0! b0 " r-1 # b11000101 $ b10100011 % #5 1! #10 0! b1${z} " r0.5 # #15 1! #20 0! #30`;
+      const el = document.body.appendChild(document.createElement('div')), v = new WaveLens.WaveView(el, WaveLens.vcdToWave(text).doc, {});
+      const texts = ['@(posedge clk) w != 0', '@(posedge clk) w[7:0] == 0', '@(posedge clk) r < 0', '@(posedge clk) a[0] && a[1] && !a[2] && a[7]',
+        '@(posedge clk) a[0:3] == 4\\'b1100', '@(posedge clk) o[8] && !o[7] && o[1]', '@(posedge clk) o[4 -: 4] == 4\\'b0011'];
+      const add = [];   // one at a time: a refused one is said, the others go on
+      for (const t of texts) add.push((await v.run([{ op: 'expr', text: t, scope: 'tb' }]))[0]);
+      return add.map(x => x.error || x.n);
+    })()""")
+    check(isinstance(r[0], str) and "'w' is 72 bits wide: at most 64 bits are evaluated" in r[0] and r[1] == 1,
+          f'a bus wider than 64 bits: read whole refused (it was valued on its low 64 bits), a select of them read (B-79) {r[:2]}')
+    check(isinstance(r[2], str) and 'r is a real' in r[2], f'a real in an expression refused, not its text taken as bits (B-80) {r[2]}')
+    check(r[3:] == [1, 1, 1, 1], f'selects of [0:7] and [8:1] by their declared indices: bits, a part, -: (B-35) {r[3:]}')
+    # B-81: a packed struct of the types: its vector and its fields by their paths; B-85: an enum's label said how to write it
+    r = page.evaluate("""(async () => {
+      const el = document.body.appendChild(document.createElement('div'));
+      const v = new WaveLens.WaveView(el, { signal: [['tb', { name: 'clk', path: 'tb.clk', tv: [[0, '0'], [5000, '1'], [10000, '0'], [15000, '1'], [20000, '0']] },
+        { name: 'u', path: 'tb.u', width: 16, tv: [[0, '1234'], [8000, 'ff05']], fields: [{ name: 'hdr.hi', msb: 15, lsb: 8 }, { name: 'lo', msb: 7, lsb: 0 }] },
+        { name: 'st', path: 'tb.st', width: 2, tv: [[0, '0'], [8000, '2']], enum: { 0: 'IDLE', 2: 'RUN' } },
+        { name: 'two', path: 'tb.two', width: 4, tv: [[0, '6']], fields: [{ name: 'two[1]', msb: 3, lsb: 2 }, { name: 'two[0]', msb: 1, lsb: 0 }] }]],
+        time: { t0: 0, t1: 20000, unit: 'ps' } }, {});
+      const out = [];
+      for (const t of ["u == 16'h1234", "tb.u == 16'hff05", "u.hdr.hi == 8'hff", "tb.u.lo == 5", 'st == RUN', 'two[1]'])
+        out.push((await v.run([{ op: 'expr', text: t }]))[0]);
+      return out.map(x => x.error || 'ok');
+    })()""")
+    check(r[:4] == ['ok'] * 4 and 'RUN is a label of st (2): write st == 2' in r[4] and 'not found: two' in r[5],
+          f'a struct in an expression: its vector and its fields (B-81); an enum label: how to write it (B-85), an array\'s element not a bit of it {r}')
+    # B-03: a pulse shorter than a WaveDrom cell is counted in the foot; B-04: a clock over the budget leaves the other signals in; B-05: the
+    # times of a sub-ps dump apart; B-17: every digit of the cursor
+    r = page.evaluate("""(async () => {
+      const mk = (doc, o = {}) => new WaveLens.WaveView(document.body.appendChild(document.createElement('div')), doc, o);
+      const vcd = (ts, vars, body) => `$timescale ${ts} $end $scope module tb $end ${vars} $upscope $end $enddefinitions $end ${body}`;
+      const a = mk(WaveLens.vcdToWave(vcd('1ns', '$var wire 1 ! req $end $var wire 1 " on $end', '#0 0! 0" #900001 1! #900002 0! #1500000 1" #2000000')).doc);
+      const foot = JSON.stringify(a.toWaveDrom(0, 2e9));
+      let clk = ''; for (let i = 0; i < 600; i++) clk += `#${i * 5} ${i & 1}! `;
+      const b = WaveLens.vcdToWave(vcd('1ns', '$var wire 1 ! clk $end $var wire 1 " en $end $var wire 8 # d [7:0] $end',
+        '#0 0" b1 # ' + clk + '#3000 1" b10 # #3100'), { budget: 100 }).doc;
+      const names = []; const walk = l => l.forEach(x => (Array.isArray(x) ? walk(x.slice(1)) : x && x.name && names.push(x.name))); walk(b.signal);
+      const c = mk(WaveLens.vcdToWave(vcd('1fs', '$var wire 1 ! q $end', '#0 0! #1234600 1! #1235000 0! #2000000')).doc);
+      const d = mk(WaveLens.vcdToWave(vcd('1ns', '$var wire 1 ! q $end', '#0 0! #123456789 1! #200000000')).doc);
+      d.moveTo(123456789000); d.cuEl.value = 'ns'; d.syncCursorFields(true); const ns = d.ctEl.value;
+      return { foot: /shorter than a cell left out/.test(foot), names, sub: [c.when(1234.6), c.when(1235)], ns, unit: [...d.cuEl.options].map(o => o.value) };
+    })()""")
+    check(r['foot'] and 'en' in r['names'] and 'd' in r['names'] and 'clk' not in r['names'],
+          f'WaveDrom: a pulse shorter than a cell said (B-03); the budget leaves the busy clock out, not the rest (B-04) {r}')
+    check(r['sub'][0] != r['sub'][1] and r['ns'] == '123456789', f'the times of a dump finer than 1 ps apart (B-05), the cursor\'s field to its last digit (B-17) {r}')
+    # B-82 … B-85: the transfers of the buses against the hand: a packet's beats, an APB access begun before the dump, psel[1:0], a BUSY
+    # in an AHB burst, a Wishbone read ended by ERR, an Avalon burst write, a clock sys_ck
+    r = page.evaluate("""(async () => {
+      const ev = new Map(), vars = []; let id = 33; const put = (t, s) => { if (!ev.has(t)) ev.set(t, []); ev.get(t).push(s); };
+      const E = k => 5 + 10 * k, NC = 12;
+      const port = (scope, clk, sigs, table) => {
+        vars.push(`$scope module ${scope} $end`); const ids = {};
+        for (const [n, w] of Object.entries({ ...sigs, [clk]: 1 })) { const c = String.fromCharCode(id++); ids[n] = c; vars.push(`$var wire ${w} ${c} ${n} $end`); }
+        vars.push('$upscope $end');
+        for (let t = 0; t <= E(NC); t += 5) put(t, `${(t / 5) % 2}${ids[clk]}`);
+        const cur = {};
+        for (let k = -1; k < NC; k++) for (const n of Object.keys(sigs)) {
+          const row = table[k] || {}, v = n in row ? row[n] : k === -1 ? 0 : cur[n]; if (v === cur[n]) continue; cur[n] = v;
+          put(k < 0 ? 0 : E(k), sigs[n] === 1 ? `${v}${ids[n]}` : `b${v.toString(2)} ${ids[n]}`); }
+      };
+      port('axis', 'aclk', { tvalid: 1, tready: 1, tdata: 8, tlast: 1 }, { '-1': { tready: 1 }, 2: { tvalid: 1, tdata: 0xd1 }, 3: { tdata: 0xd2 },
+        4: { tdata: 0xd3, tlast: 1 }, 5: { tvalid: 0, tlast: 0 } });
+      port('mid', 'pclk', { psel: 1, penable: 1, pwrite: 1, paddr: 8, pwdata: 8, pready: 1 }, { '-1': { psel: 1, penable: 1, pwrite: 1, paddr: 0x44, pwdata: 0x99 },
+        2: { pready: 1 }, 3: { psel: 0, penable: 0 } });
+      port('vec', 'pclk', { psel: 2, penable: 1, pwrite: 1, paddr: 8, pwdata: 8 }, { 2: { psel: 2, pwrite: 1, paddr: 0x10, pwdata: 1 }, 3: { penable: 1 },
+        4: { psel: 0, penable: 0 }, 6: { psel: 1, paddr: 0x20, pwdata: 2 }, 7: { penable: 1 }, 8: { psel: 0, penable: 0 } });
+      port('ahb', 'hclk', { htrans: 2, haddr: 16, hwrite: 1, hrdata: 16, hready: 1 }, { '-1': { hready: 1 }, 2: { htrans: 2, haddr: 0x400 },
+        3: { htrans: 1, haddr: 0x404, hrdata: 0x41 }, 4: { htrans: 3, hrdata: 0 }, 5: { htrans: 0, hrdata: 0x42 }, 6: { hrdata: 0 } });
+      port('wb', 'clk', { cyc: 1, stb: 1, we: 1, ack: 1, err: 1, adr: 8, dat_i: 8 }, { 2: { cyc: 1, stb: 1, adr: 0x38, dat_i: 0x99 }, 3: { err: 1 },
+        4: { cyc: 0, stb: 0, err: 0 } });
+      port('av', 'clk', { address: 8, read: 1, write: 1, writedata: 8, waitrequest: 1, burstcount: 4 }, { 2: { write: 1, address: 0x30, burstcount: 3, writedata: 0x51 },
+        3: { writedata: 0x52 }, 4: { writedata: 0x53 }, 5: { write: 0 } });
+      port('ck', 'sys_ck', { psel: 1, penable: 1, pwrite: 1, paddr: 8, pwdata: 8 }, { 2: { psel: 1, pwrite: 1, paddr: 1, pwdata: 2 }, 3: { penable: 1 },
+        4: { psel: 0, penable: 0 } });
+      const text = '$timescale 1ns $end $scope module tb $end ' + vars.join(' ') + ' $upscope $end $enddefinitions $end\\n' +
+        [...ev].sort((a, b) => a[0] - b[0]).map(([t, l]) => `#${t}\\n${l.join('\\n')}`).join('\\n') + `\\n#${E(NC)}\\n`;
+      const el = document.body.appendChild(document.createElement('div')), v = new WaveLens.WaveView(el, WaveLens.vcdToWave(text).doc, {});
+      const x = (await v.run([{ op: 'bus_list', limit: 99 }]))[0];
+      return x.transactions.map(t => [t.port.split('.')[0], t.t0 / 1000, t.kind, t.addr, t.data, t.len, t.err, t.lat]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] - b[1]));
+    })()""")
+    want = [['ahb', 25, 'R', '0x400', '0x41', 2, False, 4], ['av', 25, 'W', '0x30', '0x51', 3, False, 3], ['axis', 25, 'P', '', '0xd1', 3, False, 3],
+            ['ck', 25, 'W', '0x1', '0x2', 1, False, 2], ['mid', 0, 'W', '0x44', '0x99', 1, False, 4], ['vec', 25, 'W', '0x10', '0x1', 1, False, 2],
+            ['vec', 65, 'W', '0x20', '0x2', 1, False, 2], ['wb', 25, 'R', '0x38', '?', 1, True, 2]]
+    check(r == want, f'the transfers of the buses against the hand (B-82 … B-85)\n{r}\n{want}')
+    check(not errs, f'no page error {errs}')
+    page.close()
+    # B-33: a clock-sampled view of a testbench that drives req 1 ns after the edge (ack by the design at the edge): Evaluate in
+    # the page gives the build's verdicts (sva eval over the dump), not the cell after the edge read as the sample
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix='wavelens-r1122-') as d:
+        d = pathlib.Path(d)
+        ev = ['#0', '0!', '0"', '0#']
+        for k in range(10):
+            ev += [f'#{5 + 10 * k}', '1!', f'#{10 + 10 * k}', '0!']
+        for t, x in ((16, '1"'), (25, '1#'), (26, '0"'), (35, '0#'), (56, '1"'), (65, '1#'), (66, '0"'), (75, '0#')):
+            i = ev.index(f'#{t}') if f'#{t}' in ev else None
+            if i is None:
+                at = next(j for j, w in enumerate(ev) if w.startswith('#') and int(w[1:]) > t)
+                ev[at:at] = [f'#{t}', x]
+            else:
+                ev.insert(i + 1, x)
+        (d / 'skew.vcd').write_text('$timescale 1ns $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 " req $end\n'
+                                    '$var wire 1 # ack $end\n$upscope $end\n$enddefinitions $end\n' + '\n'.join(ev) + '\n#100\n', encoding='utf-8')
+        (d / 'skew.sv').write_text('module tb(input clk, req, ack);\n  a_req_ack: assert property (@(posedge clk) req |=> ack);\n'
+                                   '  a_ack_only: assert property (@(posedge clk) ack |-> $past(req));\nendmodule\n', encoding='utf-8')
+        cfg = {'waves': str(d / 'skew.vcd'), 'sva': [str(d / 'skew.sv')], 'bind': [{'assert': '*', 'scope': 'tb'}], 'views': {'v': {'clock': 'tb.clk'}},
+               'signals': {'tb.clk': {'show': True}, 'tb.req': {'show': True}, 'tb.ack': {'show': True}}}
+        (d / 'c.json').write_text(json.dumps(cfg), encoding='utf-8')
+        rr = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'mkhtml.py'), '--config', str(d / 'c.json'), '--out', str(d / 'p.html')],
+                            capture_output=True, text=True)
+        check(rr.returncode == 0, f'the clock-sampled page built {rr.stderr[-300:]}')
+        page = browser.new_page()
+        page.goto((d / 'p.html').as_uri()); page.wait_for_load_state('networkidle')
+        got = page.evaluate("""async () => { const v = document.querySelector('.wv').waveView; await SVA.ready(); await v.sva.queue;
+          const st = () => v.sva.bindings.map(b => [b.assert, b.results && b.results.assertions[0].stats.pass, b.results && b.results.assertions[0].stats.fail]);
+          const built = st(); await v.sva.evaluateMany(v.sva.bindings.slice()); await v.sva.queue; return [built, st(), v.M.timed]; }""")
+        check(got[0] == got[1] and all(x[2] == 0 for x in got[1]) and all(x[1] for x in got[1]),
+              f'a clock-sampled view: Evaluate in the page gives the build\'s verdicts, the samples just before the edges (B-33) {got}')
+        page.close()
+        # B-36: a view of a window: Evaluate in the page fails nothing on the attempts that look back over its start ($past …)
+        # B-38: the text ✎ shows: the whole statement, its action block (begin … end, else …) with it, a macro's use alone
+        ev = ['#0', '0!', '0"', '0#']
+        for k in range(20):
+            ev += [f'#{5 + 10 * k}', '1!'] + (['1#'] if 5 + 10 * k >= 45 else []) + [f'#{10 + 10 * k}', '0!']
+        (d / 'w.vcd').write_text('$timescale 1ns $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 " a $end\n$var wire 1 # c $end\n'
+                                 '$upscope $end\n$enddefinitions $end\n' + '\n'.join(ev) + '\n#220\n', encoding='utf-8')
+        (d / 'w.sv').write_text('`define CHK(n, e) n: assert property (@(posedge clk) e) else $error("n");\nmodule tb(input clk, a, c);\n'
+                                '  default clocking @(posedge clk); endclocking\n  w_past: assert property ($past(c) |-> c);\n'
+                                '  e_blk: assert property (c |-> c) else begin $error("x; y"); $display("z"); end\n  `CHK(e_mac, c) `CHK(e_mac2, a)\n'
+                                '  e_one: assert property (c); e_two: assert property (a);\nendmodule\n', encoding='utf-8')
+        cfg = {'waves': str(d / 'w.vcd'), 'sva': [str(d / 'w.sv')], 'bind': [{'assert': '*', 'scope': 'tb'}], 'views': {'v': {'exact': True, 'from': '62ns', 'to': '158ns'}},
+               'signals': {'tb.clk': {'show': True}, 'tb.a': {'show': True}, 'tb.c': {'show': True}}}
+        (d / 'w.json').write_text(json.dumps(cfg), encoding='utf-8')
+        rr = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'mkhtml.py'), '--config', str(d / 'w.json'), '--out', str(d / 'w.html')],
+                            capture_output=True, text=True)
+        check(rr.returncode == 0, f'the windowed page built {rr.stderr[-300:]}')
+        page = browser.new_page(); page.goto((d / 'w.html').as_uri()); page.wait_for_load_state('networkidle')
+        got = page.evaluate("""async () => { const v = document.querySelector('.wv').waveView; await SVA.ready(); await v.sva.queue;
+          await v.sva.evaluateMany(v.sva.bindings.slice()); await v.sva.queue;
+          const b = n => v.sva.bindings.find(x => x.assert === n), st = n => b(n) && b(n).results && b(n).results.assertions[0];
+          return [st('w_past').stats.fail, (st('w_past').notes || []).join(), ['e_blk', 'e_mac', 'e_mac2', 'e_one', 'e_two'].map(n => SVA.statement(n).text)]; }""")
+        check(got[0] == 0 and 'attempts start at cycle 1' in got[1], f'a windowed view: $past at its first cycles gives no failures (B-36) {got[:2]}')
+        check(got[2] == ['  e_blk: assert property (c |-> c) else begin $error("x; y"); $display("z"); end', '  `CHK(e_mac, c)', '`CHK(e_mac2, a)',
+                         '  e_one: assert property (c);', 'e_two: assert property (a);'],
+              f'the text ✎ shows is the whole statement, a macro\'s use alone (B-38) {got[2]}')
+        page.close()
+        # B-78: a write-only APB test (PWRITE tied high): mkconfig leaves PWRITE out of the page (it never changes), its value
+        # goes with it (meta.constants) and the port reads it: the write is a write, not "R 0x10 → ?"
+        ap = ['$timescale 1ns $end', '$scope module tb $end', '$var wire 1 ! pclk $end', '$var wire 1 " psel $end', '$var wire 1 # penable $end',
+              '$var wire 1 $ pwrite $end', '$var wire 8 % paddr [7:0] $end', '$var wire 8 & pwdata [7:0] $end', '$upscope $end', '$enddefinitions $end',
+              '#0', '0!', '0"', '0#', '1$', 'b0 %', 'b0 &', '#5', '1!', '#10', '0!', '#15', '1!', '1"', 'b10000 %', 'b10100001 &', '#20', '0!',
+              '#25', '1!', '1#', '#30', '0!', '#35', '1!', '0"', '0#', '#40', '0!', '#45', '1!', '#50', '0!']
+        (d / 'apb.vcd').write_text('\n'.join(ap) + '\n', encoding='utf-8')
+        for tool, args in (('mkconfig.py', [str(d / 'apb.vcd'), '--out', str(d / 'apb.json')]), ('mkhtml.py', ['--config', str(d / 'apb.json'), '--out', str(d / 'apb.html')])):
+            rr = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / tool), *args], capture_output=True, text=True)
+            check(rr.returncode == 0, f'{tool} {rr.stderr[-200:]}')
+        page = browser.new_page()
+        page.goto((d / 'apb.html').as_uri()); page.wait_for_load_state('networkidle')
+        bl = page.evaluate("async () => (await document.querySelector('.wv').waveView.run([{ op: 'bus_list' }]))[0]")
+        names = page.evaluate("document.querySelector('.wv').waveView.M.rows.filter(r => r.type === 'sig').map(r => r.name)")
+        check([x['label'] for x in bl['transactions']] == ['W 0x10 ← 0xa1'] and 'pwrite' not in names,
+              f'a bus port reads its constant PWRITE from the page\'s constants, not 0: the write is a write, no row for it (B-78) {bl} {names}')
+        page.close()
+        # B-12: a page built again after a new run, under a browser that keeps a copy of its bookmarks (one of yours added):
+        # the page's bookmark "at" posedge of the reset moves with the new run, the config's new bookmark shows, yours stays
+        def run_of(rise):
+            ev = ['#0', '0!', '0"'] + [x for k in range(1, 40) for x in ([f'#{5 * k}', f'{k % 2}!'] + (['1"'] if 5 * k == rise else []))]
+            (d / 'rb.vcd').write_text('$timescale 1ns $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 " rst_n $end\n$upscope $end\n'
+                                      '$enddefinitions $end\n' + '\n'.join(ev) + '\n#200\n', encoding='utf-8')
+        def build_rb(bms):
+            (d / 'rb.json').write_text(json.dumps({'waves': str(d / 'rb.vcd'), 'signals': ['tb.clk', 'tb.rst_n'],
+                                                    'views': {'all': {'exact': True, 'bookmarks': bms}}}), encoding='utf-8')
+            rr = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'mkhtml.py'), '--config', str(d / 'rb.json'), '--out', str(d / 'rb.html')],
+                                capture_output=True, text=True)
+            check(rr.returncode == 0, f'the page built {rr.stderr[-200:]}')
+        ctx = browser.new_context()
+        run_of(25); build_rb([{'n': 1, 'at': 'posedge tb.rst_n', 'text': 'reset released'}])
+        page = ctx.new_page(); page.goto((d / 'rb.html').as_uri()); page.wait_for_load_state('networkidle')
+        page.evaluate("document.querySelector('.wv').waveView.run([{ op: 'bookmark', n: 2, t: '150ns', text: 'mine' }])"); page.close()
+        run_of(105); build_rb([{'n': 1, 'at': 'posedge tb.rst_n', 'text': 'reset released'}, {'n': 3, 't': '60ns', 'text': 'new in the config'}])
+        page = ctx.new_page(); page.goto((d / 'rb.html').as_uri()); page.wait_for_load_state('networkidle')
+        bm = page.evaluate("(v => [v.bookmarks().map(b => [b.n, b.t, b.text]), v.logList().map(e => e.text).find(t => /built again/.test(t)) || null])"
+                           "(document.querySelector('.wv').waveView)")
+        check(bm[0] == [[1, 105000, 'reset released'], [2, 150000, 'mine'], [3, 60000, 'new in the config']] and bm[1] and 'bookmarks 1, 3' in bm[1],
+              f'a page built again: its bookmarks of the new run in place of the ones of then you did not change, yours kept, said in the log (B-12) {bm}')
+        ctx.close()
+        # B-42: Save page, more work in the same browser, then an agent's one bookmark into the file (viewedit.py): only that is
+        # applied there, over the work done since (it was the whole state of the file, which wiped the group, the marker, the paint)
+        ctx = browser.new_context(); page = ctx.new_page()
+        go = lambda: (page.goto((d / 'apb.html').as_uri()), page.wait_for_load_state('networkidle'), page.wait_for_timeout(300))
+        V = "document.querySelector('.wv').waveView"
+        go(); page.evaluate(f"{V}.run([{{ op: 'marker', t: '10ns', label: 'before save' }}])")
+        (d / 'apb.html').write_text(page.evaluate('WaveLens.pageText()'), encoding='utf-8'); go()
+        page.evaluate(f"{V}.run([{{ op: 'group', name: 'mine', signals: ['tb.psel'] }}, {{ op: 'marker', t: '20ns', label: 'after save' }},"
+                      f" {{ op: 'paint', signals: 'tb.psel', color: '#ff0000' }}, {{ op: 'bookmark', t: '15ns', text: 'mine' }}])"); page.wait_for_timeout(300)
+        rr = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'viewedit.py'), str(d / 'apb.html'), '--ops',
+                             '[{"op": "bookmark", "t": "30ns", "text": "the agent\'s"}]'], capture_output=True, text=True)
+        check(rr.returncode == 0, f'viewedit: one bookmark into the saved page {rr.stderr[-200:]}')
+        go()
+        st = page.evaluate(f"(s => [s.bookmarks.map(b => [b.n, b.text]), s.groups.map(g => g.name), s.markers.map(m => m.label), s.paint])({V}.state())")
+        check(st == [[[1, 'mine'], [2, "the agent's"]], ['mine'], ['before save', 'after save'], {'tb.psel': '#ff0000'}],
+              f'an agent\'s one bookmark into a page: added to your work in this browser, not your view replaced by the file\'s (B-42) {st}')
+        ctx.close()
+        # B-13: a bit of a bus in your group is in the state and back (setState, undo, Load, Save page, a reload); its radix too
+        ctx = browser.new_context(); page = ctx.new_page(); page.goto((d / 'apb.html').as_uri()); page.wait_for_load_state('networkidle')
+        st = page.evaluate(f"""async () => {{ const v = {V}, G = () => v.groupList().find(g => g.name === 'G').signals;
+          await v.run([{{ op: 'bits', signals: 'tb.paddr' }}, {{ op: 'group', name: 'G', signals: ['tb.psel', 'tb.paddr[1]', 'tb.paddr[0]'] }},
+            {{ op: 'radix', signals: 'tb.paddr[1]', radix: 'dec' }}]);
+          const a = G(); await v.run([{{ op: 'group', name: 'G', color: '#e03131' }}]); await v.undo(-1); const b = G();
+          const s = v.state(); delete s.title; await v.setState(s); const c = G(); return [a, b, c, v.state().radix['tb.paddr[1]'], v.ugRows().map(r => r.name)]; }}""")
+        check(st[0] == st[1] == st[2] == ['tb.psel', 'tb.paddr[1]', 'tb.paddr[0]'] and st[3] == 'dec' and st[4] == ['G', 'psel', '[1]', '[0]'],
+              f'a bit of a bus in your group and its radix survive undo and setState (B-13) {st}')
+        # B-16: two tabs of one page: the work of each is in the other, none lost at the next open
+        t2 = ctx.new_page(); t2.goto((d / 'apb.html').as_uri()); t2.wait_for_load_state('networkidle')
+        page.evaluate(f"{V}.run([{{ op: 'bookmark', t: '12ns', text: 'tab one' }}, {{ op: 'hide', signals: 'tb.penable' }}])"); page.wait_for_timeout(300)
+        t2.evaluate(f"{V}.run([{{ op: 'marker', t: '22ns', label: 'tab two' }}, {{ op: 'paint', signals: 'tb.psel', color: '#2f9e44' }}])"); t2.wait_for_timeout(300)
+        page.evaluate(f"{V}.run([{{ op: 'radix', signals: 'tb.paddr', radix: 'dec' }}])"); page.wait_for_timeout(300)
+        page.close(); t2.close(); page = ctx.new_page(); page.goto((d / 'apb.html').as_uri()); page.wait_for_load_state('networkidle')
+        st = page.evaluate(f"(s => [s.bookmarks.map(b => b.text), s.markers.map(m => m.label), s.hidden, s.radix['tb.paddr'], s.paint['tb.psel']])({V}.state())")
+        check('tab one' in st[0] and 'tab two' in st[1] and 'tb.penable' in st[2] and st[3] == 'dec' and st[4] == '#2f9e44',
+              f'two tabs of one page: what each did is kept (B-16) {st}')
+        # B-15: a state of longer waves: the marks past the end are said
+        page.evaluate(f"() => {V}.loadState(JSON.stringify({{ wavelens: 'state', version: 1, markers: [{{ t: 9e9, label: 'late' }}], bookmarks: [{{ n: 1, t: 8e9, text: 'late' }}] }}))")
+        page.wait_for_timeout(300)
+        said = page.evaluate(f"{V}.root.querySelector('.toast').textContent")
+        check('1 bookmark, 1 marker outside these waves' in said, f'a state of a longer run: its marks past the end are said (B-15) {said!r}')
+        ctx.close()
+        # B-18 … B-22: the fields and commands of the page
+        ctx = browser.new_context(); page = ctx.new_page(); page.goto((d / 'rb.html').as_uri()); page.wait_for_load_state('networkidle')
+        st = page.evaluate(f"""async () => {{ const v = {V}, o = {{}};
+          await v.run([{{ op: 'marker', t: '50ns', label: 'm' }}]); v.notesOn = true; v.renderNotes();
+          const errs = []; addEventListener('error', e => errs.push(e.message));
+          const put = (inp, x) => {{ inp.value = x; inp.dispatchEvent(new Event('change', {{ bubbles: true }})); }};
+          const mt = v.notesEl.querySelector('input.mt'); if (mt) put(mt, '5000ns'); o.marker = v.markList()[0].t === v.M.t1;
+          o.bad = [(await v.run([{{ op: 'bookmark', n: 1e308, t: '5ns' }}]))[0].error || null];
+          v.saveBookmarks(false); v.bms = []; v.arrows = []; v.saveBookmarks(false); await v.run([{{ op: 'marker', t: '70ns', label: 'after' }}]);
+          o.stored = JSON.parse(localStorage.getItem(v.bmKey)).bookmarks === undefined;
+          o.sel = [await v.run([{{ op: 'hide', signals: 'tb.rst_n' }}]), (await v.run([{{ op: 'goto', sel: 'tb.rst_n' }}]))[0], v.root.querySelector('.toast').textContent];
+          o.errs = errs; return o; }}""")
+        check(st['marker'] and st['bad'][0] and st['stored'] and 'hidden' in st['sel'][2] and not st['errs'],
+              f'a marker field clamps (B-18), bookmark n 1e308 refused, Clear keeps the page\'s bookmarks for the reload (B-19), goto a hidden signal said (B-22) {st}')
+        # B-20: x.vcd and x.view.json dropped together: the dump, then the view
+        page.goto(ROOT.joinpath('wavelens', 'viewer.html').as_uri()); page.wait_for_load_state('networkidle')
+        st = page.evaluate("""async vcd => { const v = WaveLens.views()[0], dt = new DataTransfer();
+          dt.items.add(new File([JSON.stringify({ wavelens: 'state', version: 1, markers: [{ t: 12000, label: 'from the view' }] })], 'n.view.json'));
+          dt.items.add(new File([vcd], 'n.vcd')); v.root.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+          await new Promise(r => setTimeout(r, 800)); const w = WaveLens.views()[0]; return [w.opts.title, w.markList().map(m => m.label)]; }""", (d / 'skew.vcd').read_text())
+        check(st == ['n.vcd', ['from the view']], f'a dump and its view dropped together, the view over the dump (B-20) {st}')
+        ctx.close()
+        # B-14: ctrl+Z after the dump was read again (view kept): the last edit of before, not the Only that ⟳ put back
+        page = browser.new_page(); page.goto(ROOT.joinpath('wavelens', 'viewer.html').as_uri()); page.wait_for_load_state('networkidle')
+        st = page.evaluate("""async vcd => { const f = () => new File([vcd], 'n.vcd'); let v = await WaveLens.views()[0].openDump(f());
+          await v.run([{ op: 'only', modules: ['tb'] }, { op: 'marker', t: '10ns', label: 'a' }]); await v.run([{ op: 'marker', t: '15ns', label: 'b' }]);
+          v = await v.openDump(f(), null, true); await v.ready; const before = [v.onlyState(), v.markList().map(m => m.label), v.undoS.length];
+          await v.undo(-1); return [before, v.markList().map(m => m.label), v.onlyState() != null]; }""", (d / 'skew.vcd').read_text())
+        check(st[0][1] == ['a', 'b'] and st[0][2] > 0 and st[1] == ['a'] and st[2], f'undo after a reload takes the last edit back, the Only stays (B-14) {st}')
+        page.close()
+
+
+def expr_review(browser, build):
+    """On the APB page: what the review of 2026-11-21 found in the expressions' follow and ✂, fixed — a path ƒ left by delete
+    all (B-10), the line's "gaps" one step of undo (B-11), Apply keeps the row's radix (B-12), a * in a followed text (B-21), one
+    text in two scopes (B-22), a row ƒ with commas in a text of names (B-23), "false" for a boolean (B-24), expr_matches' limit
+    (B-25), the head of ✂ after a bookmark (B-26), gaps by names not there (B-27), follow with the gaps off (B-28), gaps by a
+    signal while ✂ is on (B-31)."""
+    apb = build / 'examples' / 'apb' / 'apb.html'
+    if not need(apb, how='make examples'):
+        return
+    print('assertions: the expressions\' follow and ✂, the review of 2026-11-21')
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto(apb.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('localStorage.clear()'); page.reload(); page.wait_for_load_state('networkidle')
+    page.evaluate('SVA.ready()')
+    r = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, x = v.svaExprs, o = {};
+      const run = async (...ops) => (await v.run(ops)).map(y => y.error || y);
+      const gs = () => v.gapOpt(true).gapSignals;
+      await x.setList([]); v.setGaps(null);
+      await run({ op: 'expr', text: 'PSEL', follow: true }, { op: 'expr', id: 'all', delete: true });
+      o.b10 = [gs(), (await run({ op: 'expr', text: 'PSEL' }))[0].follow];
+      await x.setList([]); v.setGaps(null); await new Promise(f => setTimeout(f, 50));
+      await run({ op: 'expr', text: 'PSEL' }); x.open = true; x.render();
+      x.el.querySelector('ol.xl > li [data-x=follow]').click(); await new Promise(f => setTimeout(f, 50));
+      o.b11a = [x.list[0].row, gs(), x.following(x.list[0])];
+      o.b11u = await v.undo(); o.b11 = [x.list[0].row, gs(), v.gapOpt(true).gaps];
+      await x.setList([]); v.setGaps(null);
+      await run({ op: 'expr', text: '{PSEL, PENABLE}', row: true, radix: 'bin' });
+      x.edit(x.list[0]); x.el.querySelector('.xed textarea.src').value = '{PSEL, PENABLE}'; await x.apply();   // the same text: kept
+      o.b12 = [v.radixes.get('ƒ {PSEL, PENABLE}') || null];
+      x.edit(x.list[0]); x.el.querySelector('.xed textarea.src').value = '{PENABLE, PSEL}'; await x.apply();
+      o.b12.push(v.radixes.get('ƒ {PENABLE, PSEL}') || null, v.radixes.has('ƒ {PSEL, PENABLE}'), x.list[0].text);
+      await x.setList([]); v.setGaps(null);
+      await run({ op: 'expr', text: 'PADDR * 2', follow: true }, { op: 'expr', text: 'PADDR * 2 + PWDATA * 2', row: true });
+      v.flushHeld(); o.b21 = [...v.gapRefSet()].map(r => r.full);
+      await x.setList([]); v.setGaps(null);
+      o.b22 = (await run({ op: 'expr', text: 'PSEL' }, { op: 'expr', text: 'PSEL', scope: 'apb_tb.u_regs' }))[1];
+      o.b24 = (await run({ op: 'expr', id: 1, gap: 'false' }))[0];
+      o.b25 = (await run({ op: 'expr_matches', id: 1, limit: 0 }, { op: 'expr_matches', id: 1, offset: -1 })).map(y => typeof y === 'string');
+      o.b23 = (await run({ op: 'gaps', signals: 'ƒ {PSEL, PENABLE}, apb_tb.PREADY' }))[0].gaps.gapSignals; v.setGaps(null);
+      const g27 = await run({ op: 'gaps', on: true, view: true, signals: ['nosuch', 'apb_tb.PREADY'] }, { op: 'gaps', clock: 'nosuch2' }, { op: 'gaps', clock: 'apb_tb.PADDR' });
+      o.b27 = [g27[0].missing, g27[1], g27[2]]; v.setGaps(null);
+      await run({ op: 'expr', id: 1, follow: true }, { op: 'gaps', on: false });
+      o.b28 = [(await run({ op: 'expr', id: 1 }))[0].follow, x.el.querySelector('ol.xl > li [data-x=follow]').getAttribute('aria-pressed')];
+      x.el.querySelector('ol.xl > li [data-x=follow]').click(); await new Promise(f => setTimeout(f, 50));
+      o.b28on = [x.following(x.list[0]), v.gapOpt(true).gaps];
+      await x.setList([]); v.setGaps(null);
+      await run({ op: 'bookmark', n: 'all', delete: true }, { op: 'gaps', idle: 3, keep: 1 }, { op: 'expr', text: 'PSEL && PENABLE && PREADY && PWRITE', gap: true });
+      await run({ op: 'bookmark', t: 100000 }); await new Promise(f => setTimeout(f, 50));
+      const P = v.gapParts(0); o.b26 = [x.el.querySelector('.xcut').textContent, P.gaps, P.kept, P.total];
+      return o; })()""")
+    check(r['b10'] == [[], False], f'B-10: delete all takes the path ƒ off the gaps; the same text again follows nothing {r["b10"]}')
+    check(r['b11a'][0] is True and r['b11a'][1] == ['ƒ PSEL'] and r['b11a'][2] is True and r['b11'] == [False, [], False],
+          f'B-11: the line\'s "gaps": its row and the gaps on, one undo takes both back {r["b11a"]} {r["b11u"]} {r["b11"]}')
+    check(r['b12'] == ['bin', 'bin', False, '{PENABLE, PSEL}'], f'B-12: Apply of a new text: its row keeps its radix {r["b12"]}')
+    check(r['b21'] == ['ƒ PADDR * 2'], f'B-21: a * in a followed text is no pattern: the gaps by that row only {r["b21"]}')
+    check('it is there already (id 1, scope the top)' in str(r['b22']), f'B-22: one text once, whatever its scope {r["b22"]}')
+    check('gap is true or false' in str(r['b24']), f'B-24: "false" is no boolean {r["b24"]}')
+    check(r['b25'] == [True, True], f'B-25: expr_matches limit 0, offset -1 refused {r["b25"]}')
+    check(r['b23'] == ['ƒ {PSEL, PENABLE}', 'apb_tb.PREADY'], f'B-23: a row ƒ with commas in a text of names is one name {r["b23"]}')
+    check(r['b27'][0] == ['nosuch'] and 'no signal "nosuch2"' in str(r['b27'][1]) and 'not a 1-bit signal' in str(r['b27'][2]),
+          f'B-27: the names that find no row said, a clock not there or wider refused {r["b27"]}')
+    check(r['b28'] == [False, 'false'] and r['b28on'] == [True, True], f'B-28: the gaps off: not following; a press turns them on {r["b28"]} {r["b28on"]}')
+    m = re.search(r'(\d+) gaps? · (.+) of (.+) kept', r['b26'][0])
+    check(m and int(m.group(1)) == r['b26'][1], f'B-26: the head of ✂ after a bookmark in a gap: what the waves keep {r["b26"]}')
+    # B-31: gaps by a signal (the menu) while ✂ cuts to an expression: ✂ off, the gaps by it
+    got = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, x = v.svaExprs;
+      const r = (v.rowsAll || v.allRows()).find(y => y.full === 'PREADY' && y.type === 'sig'); await v.need([r]);
+      v.menu(200, 200, r, v.t0 + v.span / 2); const it = document.querySelector('.wv-menu button[data-m=gref]');
+      if (!it) return 'no item'; it.click(); await new Promise(f => setTimeout(f, 50));
+      return [x.list.some(y => y.gap), v.gapOpt(true).gaps, v.gapOpt(true).gapSignals]; })()""")
+    check(got == [False, True, ['PREADY']], f'B-31: gaps by a signal while ✂ is on: ✂ off, the gaps on by it {got}')
+    check(not errs, f'no page errors {errs}')
+    ctx.close()
+
+
+def expr_cut(browser, build):
+    """On the APB page, its bookmarks taken off: ✂ by the expr command (review 2026-11-21, behaviour that had no check). The waves
+    cut to the matches of the expressions with ✂, together; undo and redo of it; off: the viewer's own gaps as they were (off, or
+    by its signals); an expression never true cuts nothing; a state brings ✂ with idle and keep back; a bookmark in a gap is
+    kept; the frame of the cut waves maps a place to its time and back."""
+    apb = build / 'examples' / 'apb' / 'apb.html'
+    if not need(apb, how='make examples'):
+        return
+    print('assertions: the waves cut to expressions, by command')
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto(apb.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('localStorage.clear()'); page.reload(); page.wait_for_load_state('networkidle')
+    page.evaluate('SVA.ready()')
+    r = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, x = v.svaExprs;
+      const P = () => { const g = v.gapParts(50); return g && [g.gaps, g.kept / 1000, g.parts.map(p => p.map(t => t / 1000))]; };
+      await x.setList([]); v.setGaps(null);
+      await v.run([{ op: 'bookmark', n: 'all', delete: true }, { op: 'gaps', idle: 3, keep: 1 }, { op: 'expr', text: 'PSEL && PENABLE && PREADY && PWRITE' },
+        { op: 'expr', text: 'PSEL && PENABLE && PREADY && !PWRITE' }, { op: 'expr', text: '0' }]);
+      const o = {}; o.sp = x.list.map(y => y.res.spans.map(p => p.map(t => t / 1000)));
+      o.cut = (await v.run([{ op: 'expr', id: 1, gap: true }]))[0].cut; o.a = P();
+      await v.run([{ op: 'expr', id: 2, gap: true }]); o.ab = P(); o.by = v.gapOpt().gapBy;
+      await v.run([{ op: 'expr', id: 1, gap: false }]); o.b = P();
+      o.u = await v.undo(); o.abu = P(); o.r = await v.undo(1); o.br = P();
+      await v.run([{ op: 'expr', id: 2, gap: false }]); o.none = P(); o.own = [v.gapOpt(true).gaps, v.gapOpt(true).gapView];
+      await v.run([{ op: 'expr', id: 3, gap: true }]); o.zero = P(); await v.run([{ op: 'expr', id: 3, gap: false }]);
+      await v.run([{ op: 'gaps', on: true, view: true, signals: ['apb_tb.PREADY'] }]); o.mine = P();
+      await v.run([{ op: 'expr', id: 1, gap: true }]); o.over = P(); await v.run([{ op: 'expr', id: 1, gap: false }]); o.back = P(); o.gs = v.gapOpt(true).gapSignals;
+      await v.run([{ op: 'gaps', reset: true }, { op: 'gaps', idle: 3, keep: 1 }, { op: 'expr', id: 1, gap: true }, { op: 'gaps', idle: 2, keep: 0 }]);
+      const s = v.state(); o.cfg = [s.config.gapIdle, s.config.gapKeep, s.exprs.map(e => !!e.gap)]; o.p0 = P();
+      await v.run([{ op: 'expr', id: 'all', delete: true }, { op: 'gaps', reset: true }]); o.gone = P();
+      await v.setState(s); await new Promise(f => setTimeout(f, 300)); o.p1 = P();
+      await v.run([{ op: 'bookmark', t: 100000 }]); o.bm = P();
+      const F = v.warpSync(); o.rt = [0.05, 0.3, 0.5, 0.8, 0.95].map(f => Math.abs(F.X(F.T(f * F.W)) - f * F.W) < 1);
+      o.in = v.t0 >= v.M.t0 && v.t0 + v.span <= v.M.t1;
+      return o; })()""")
+    inside = lambda spans, parts: all(any(a <= p and q <= b for a, b in parts) for p, q in spans)
+    check(r['sp'] == [[[55, 65], [155, 165]], [[115, 125]], []], f'the matches of the three expressions {r["sp"]}')
+    check(r['a'] == [3, 60, [[45, 75], [145, 175]]] and r['cut'] == {'gaps': 3, 'kept': 60000, 'total': 200000, 'parts': [[45000, 75000], [145000, 175000]]},
+          f'expr gap: the waves cut to its matches, a cycle kept round each (keep 1), the command answers the same {r["a"]} {r["cut"]}')
+    check(r['by'] == [1, 2] and r['ab'] == [3, 100, [[45, 75], [105, 175]]] and inside(r['sp'][0] + r['sp'][1], r['ab'][2]),
+          f'✂ on two: the matches of both together, parts nearer than idle one {r["ab"]}')
+    check(r['b'] == [2, 30, [[105, 135]]], f'✂ off the first: only the second\'s {r["b"]}')
+    check(r['u'] == r['r'] == 'expressions' and r['abu'] == r['ab'] and r['br'] == r['b'], f'undo and redo of ✂: the cut back and again {r["u"]} {r["abu"]} {r["br"]}')
+    check(r['none'] is None and r['own'] == [False, False], f'✂ off every one: the viewer\'s own gaps as they were, off {r["none"]} {r["own"]}')
+    check(r['zero'] == [0, 200, [[5, 205]]], f'✂ on an expression never true: nothing cut {r["zero"]}')
+    check(r['mine'] and r['mine'][0] > 0 and r['over'] == r['a'] and r['back'] == r['mine'] and r['gs'] == ['apb_tb.PREADY'],
+          f'✂ over the gaps by a signal, then off: those again {r["mine"]} {r["over"]} {r["back"]} {r["gs"]}')
+    check(r['cfg'] == [2, 0, [True, False, False]] and r['gone'] is None and r['p1'] == r['p0'] and r['p0'] == [3, 20, [[55, 65], [155, 165]]],
+          f'a state has ✂, idle and keep, and brings the same cut back {r["cfg"]} {r["p0"]} {r["p1"]}')
+    check(r['bm'][0] == r['p0'][0] + 1 and any(a <= 100 <= b for a, b in r['bm'][2]), f'a bookmark in a gap of ✂ is kept {r["bm"]}')
+    check(all(r['rt']) and r['in'], f'the cut waves: a place to its time and back, the window in the waves {r["rt"]} {r["in"]}')
     check(not errs, 'no page errors' + (': ' + ' | '.join(errs[:2]) if errs else ''))
     ctx.close()
 
@@ -11700,6 +12235,12 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
     'buses': 'stage 11: bus transactions (AXI4, AXI4-Stream, APB, AHB, Avalon-MM / ST, Wishbone, OBI) on a dump of every protocol and the examples',
     'sva_report': 'stage 8: the report against sva eval',
     'expr_follow': 'the gaps follow an expression\'s changes as a signal\'s: its line, g, expr follow, the menu on its row ƒ, pictures, WaveDrom, a static SVG',
+    'expr_cut': '✂ by command: two expressions together, undo, the own gaps back, never true, a state, a bookmark in a gap, the frame',
+    'review_1122': 'the global review of 2026-11-22 on the page: expressions over a bus wider than 64 bits, a real, a range [0:7] / [8:1]',
+    'expr_review': 'the review of 2026-11-21 on the page: follow and ✂ of the expressions, the gaps command\'s names, expr_matches\' limit',
+    'events_page': 'wave_events\' page opened: the expression on its clock, keep before : after; the gaps menu\'s keep apart, a pair '
+                   'typed in one field; a state\'s keep [2, 4] and "2:x"; the gaps command with a pair live',
+    'around_page': 'wave_around\'s page opened: the expression valued on its clock, the waves cut round every match of the answer',
     'sva_float': '$past / $stable marks, the floating editor of an assertion, ⟳ from where Load file… read it',
     'sva_edit': 'an assertion edited in the page (✎, Apply, kept, Revert, a bad text) and read from the disk again (⟳, Watch)',
     'sva_report_hardening': 'stage 8.1: names, aliases, recovery, caps, print, mkconfig --update, make html SVA=',
@@ -11994,6 +12535,11 @@ def main():
         run('sva_edit', sva_edit, b, build)
         run('sva_float', sva_float, b, build)
         run('expr_follow', expr_follow, b, build)
+        run('expr_cut', expr_cut, b, build)
+        run('around_page', around_page, b, build)
+        run('events_page', events_page, b, build)
+        run('expr_review', expr_review, b, build)
+        run('review_1122', review_1122, b, build)
         run('sva_report_hardening', sva_report_hardening, b, build)
         b.close()
     run('sva_wasm', sva_wasm, build)

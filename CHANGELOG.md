@@ -5,6 +5,45 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.66 — 22 November 2026
+
+The project reviewed as its user meets it: 85 bugs found, 84 fixed — wrong answers shown as right first; the MCP tool
+`wave_events` gives every occurrence of events with the cycles round each; the gaps keep another number of cycles before
+than after; an FST is read by its parts.
+
+- Compare: `sva diff --from --to` (VS Code's Compare over the window, `wave_diff`) said "equal" for a window that differs
+  throughout when nothing changes inside it; with `--segment --align` a longer case of B hid A's later cases. The window is
+  `[from, to)`, as the page's; the longer run's tail is said; the page refuses a B with no value change, as the CLI.
+- Assertions and expressions: a bus, a select or a `{…}` wider than 64 bits is an error where it stands (it was valued on its low
+  64 bits); a select by the declared range (`[0:7]`); a checker's parameter takes the instance's value (`sva eval --param NAME=V`); a
+  clock-sampled view's Evaluate and Apply sample just before the edge (passes turned into failures); a real or a string refused; a
+  packed struct and its fields by their names (`pkt.crc`); an enum label: the error says the number; attempts of a window's view
+  start after what `$past` looks back over.
+- Buses: a signal that never changes is read on a built page too (writes with `PWRITE` tied high were listed as reads); a packet's
+  beats; a vector `psel`; an APB access begun before the dump; AHB BUSY; an Avalon burst write; a clock of another name.
+- The page: typed times with a unit exact (`1.005us`), the cursor's field to its last digit; a rebuilt page's bookmarks against this
+  browser's, yours kept; an edit of `viewedit.py` or an agent changes only what it names (it wiped what you did since); bits in
+  a group, undo after ⟳, two tabs of one page; a VCD and its state dropped together; a WaveDrom export says the changes it has no
+  cell for; `dumpBudget` leaves out the busiest signal, not the rest; times finer than 1 ps; strings without VCD escapes.
+- Readers: a VCD cut off at its end (the simulation still writes it) is read up to the cut by `sva` too; what its reader refuses
+  or misreads (`$timezero`, two widths of a code) goes through an FST, said; a fs timescale.
+- Tools: cocotb marks of several test modules in one file (only the last one's were kept), `@wl.test()` over
+  `@cocotb.parametrize`; `mkconfig --update --map` renames everywhere; `viewedit --config` knows the signals; lint
+  `view-past-dump` and `marks-other-run`.
+- MCP: `wave_page` writes over no file but a page of its own and keeps the person's marks; a live page acknowledges a command,
+  else the edit goes to its file; `*` patterns in `signals`; either words for an edge; memory bounded (`WAVELENS_MCP_CHANGES`).
+- VS Code: two runs opened one after the other (one shown, the values of the other); a `wavelens.sva` of another machine passed
+  over; "changed on the disk" stays lit; a small FST of a long run read as it is needed; Copy link leads to the dump's tab; a
+  dump's kept view stays 30 days after a `make clean`.
+- MCP `wave_events`: every occurrence of events over the whole dump in one call (expressions, a signal's edges or values,
+  assertions' results), each with a window of clock cycles round it, a string per signal; the shapes of the windows counted;
+  `cursor`, `pick`, `out` a `.json` of every window or a page cut to them.
+- The gaps: `gapKeep` `"before:after"` (`"2:4"`), the Gaps submenu's check box *before and after apart*.
+- An FST by its parts: `sva vcd --counts`; the Python tools read its declarations, its counts and the signals asked, not the whole
+  text (a 100 MB VCD's FST: `wave_info` in 5 s, the VCD 26 s).
+- The gaps and the expressions, reviewed 21 November: 31 bugs fixed (a cut list of matches said; `wave_around`'s window edges, `end` and
+  clock; keep 0 without a clock; follow's undo, its commas and its names); `wave_events`' own review: 16.
+
 ## 0.65 — 19 November 2026
 
 One ⟳ reads everything again: the dump and every assertion file, changed or not, VS Code too; the gaps follow an

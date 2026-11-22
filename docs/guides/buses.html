@@ -99,8 +99,11 @@
   <li><b>The signals that make the protocol.</b> One of the sets in the table below must be there whole; the rest of the roles are taken
     when they exist.</li>
   <li><b>The clock</b>: the prefix with the protocol's clock name (<code>s_axi_aclk</code>), else that name in the module, else in the
-    modules above, else a 1-bit <code>*clk</code> of the module. No clock, no port.</li>
+    modules above, else a 1-bit <code>*clk</code> of the module, else the only signal of it that reads as a clock
+    (<code>sys_ck</code>, <code>clk_100m</code>; not an enable of one). No clock, no port: the log says which.</li>
 </ol>
+<p>A signal the page leaves out because it never changes (<code>PWRITE</code> tied high, an always-ready slave) still counts, with its value. A
+  select that is a vector (<code>psel[1:0]</code>) is on when any of its bits is. A transfer that began before the dump starts with it.</p>
 <p>Values are sampled just before each rising edge of that clock — what a flop samples, as the assertions and the <code>sva</code> CLI
   do. A port seen again at another level of the hierarchy (the same nets) is drawn once.</p>
 <table>
@@ -168,7 +171,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

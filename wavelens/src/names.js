@@ -360,7 +360,11 @@ class Notes {
     const v = this.v; // time and signal of a bookmark (a marker's time, a group's name): on Enter / leaving the field
     const T = e.target, li = T.closest('li'), bm = li && v.bms.find(x => x.n === +li.dataset.n);
     if (li && li.dataset.k != null && T.matches('input.mt')) { const m = v.umarks[+li.dataset.k], t = m && v.parseWhen(T.value, m.t);
-      if (!m) return; if (t == null || !isFinite(t)) { T.value = v.when(m.t); v.bad(T); return; } m.t = t; v.setMarks(); return; }
+      if (!m) return; if (t == null || !isFinite(t)) { T.value = v.when(m.t); v.bad(T); return; }
+      // a time outside these waves: at their end, said (a bookmark's field clamps, the marker's took any: review 2026-11-22 B-18)
+      m.t = Math.min(Math.max(t, v.M.t0), v.M.t1);
+      if (m.t !== t) v.toast(`${v.when(t)} is outside these waves (${v.when(v.M.t0)} … ${v.when(v.M.t1)}): the marker at the end`);
+      v.setMarks(); return; }
     if (li && li.dataset.k != null && T.matches('input.msig')) { const k = +li.dataset.k;
       v.run({ op: 'marker', id: k + 1, signal: T.value.trim() || null }).then(r => { if (!r[0].error) return;
         T.value = v.umarks[k].signal || ''; v.bad(T); v.toast(r[0].error); }); return; }
@@ -374,8 +378,13 @@ class Notes {
       if (bm.t < v.t0 || bm.t > v.t0 + v.span) v.center(bm.t);
       v.changed(true);
     } else if (T.matches('input.sig')) {   // a full path or a name; empty: the time axis
-      const val = T.value.trim(), r = val && (v.sigByPath(val) || v.M.rows.find(x => x.type === 'sig' && x.name === val));
+      const val = T.value.trim(), named = val && !v.sigByPath(val) ? v.M.rows.filter(x => x.type === 'sig' && x.name === val) : [];
+      const r = val && (v.sigByPath(val) || named[0]);
       if (val && !r) { T.value = bm.signal || ''; v.bad(T); return; }
+      // a name of several signals: not the first of them in silence (review 2026-11-22 B-22)
+      if (named.length > 1) { T.value = bm.signal || ''; v.bad(T);
+        v.toast(`${val}: ${named.length} signals (${named.slice(0, 3).map(x => x.full).join(', ')}${named.length > 3 ? ', …' : ''}): ` +
+          'give the full path'); return; }
       bm.signal = r ? r.full : null; v.changed(true);
     }
   }

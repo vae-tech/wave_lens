@@ -44,7 +44,8 @@ tools/                        what you run: python3 -I tools/<tool>.py
                               svabuild's full path; its twin in the page is edit.js pickRows, tests/unit/test_naming.py)
   wavemcp.py                  the tools as an MCP server for AI agents (stdio; USAGE § AI agents)
   wavelive.py                 wavemcp's live link to a page: the HTTP / SSE server (Bridge, LiveHandler), the token, the
-                              port file and VS Code's open requests in ~/.cache/wavelens/live, where a view tool works
+                              port file and VS Code's open requests in ~/.cache/wavelens/live, where a view tool works; a page
+                              posts /ack when it starts a command: none in ACK_WAIT (4 s), the command is withdrawn, not lost
   viewedit.py                 the viewer's commands on a page's edits or a saved state (USAGE § Commands and edits)
   wavepage.py                 the files viewedit edits: a page's blocks (Page, put_block), a config's bookmarks, arrows,
                               spans and window (cfg_*)
@@ -223,7 +224,8 @@ type of it through the extension (and a large dump's `source` / `codes`, an FST'
 checks that `extension.js` and `media/host.js` name its types and no other; the smoke's fake host (section `vscode`)
 answers by it and fails on a message or an answer it does not name. A new message: its row in the table first. A tab
 shows one file at a time, the dump or a run kept (`runs open`: `Tab.shown`, the run's FST served by `srcOf` as the dump is,
-so `bytes` and `codes` read the file shown); `source` (⟳, the dump changed) serves the dump of now and clears it. A read of
+so `bytes` and `codes` read the file shown); `source` (⟳, the dump changed) serves the dump of now and clears it. Each file served has a
+number (`serial`, taken when the ask comes), which the page's reads of values name: they come from the file it shows. A read of
 signals (`codes`, optionally a window: `from to lod keep`, numbered `rid`) always settles: at most 48 MB of text
 (`CODES_MAX`), an answer in 120 s (`CODES_TIMEOUT`, `$WAVELENS_CODES_TIMEOUT` in the tests), two CLIs of a tab at once
 (`CODES_PROCS`, the rest in turn); `codes-stop` takes one out of the queue or kills its CLI (answered `stopped`); `spawnRun`

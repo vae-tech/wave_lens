@@ -123,15 +123,16 @@ const USAGE: &str = "usage: sva parse [--json] [--expand] [-D NAME[=VALUE]] FILE
        sva eval --waves DUMP [--scope tb.dut] --sva FILE [--sva FILE ...] [FILE ...] [--assert NAME ...]
                 [--from TIME] [--to TIME] [--out results.json] [--json] [--attempts] [--x fail|false] [--vacuous]
                 [--no-lane] [--resolve up|scope] [--ignore-prefix i_,o_] [--alias NAME=PATH ...] [-D NAME[=VALUE]]
-                [--max-threads N] [--report report.md|.html|.json|.xml] [--junit report.xml] [--max-failures N]
-                [--no-pass] [--max-attempts N] [--cycle-runs]
+                [--param [MODULE.]NAME=VALUE ...] [--max-threads N] [--report report.md|.html|.json|.xml] [--junit report.xml] [--max-failures N]
+                [--no-pass] [--max-attempts N] [--max-matches N] [--cycle-runs]
        sva FILE... --waves DUMP [...]          (the same as sva eval)
        sva --waves DUMP --info
        sva vcd DUMP [--out FILE.vcd]          (an FST as VCD text, enum tables included, as fst2vcd -e writes it)
        sva fst DUMP.vcd [--out FILE.fst]      (a VCD as an FST, by default DUMP.fst; enum tables and tb.types.json's FSM states kept)
        sva fst DUMP --from T --to T [--zero] [--signals PAT,...] [--signals-from FILE] --out PIECE.fst   (a cut, as an FST)
        sva vcd DUMP --from T --to T [--signals PAT,...] [--signals-from FILE] [--out cut.vcd]   (a cut of a dump: a window, some signals)
-       sva vcd DUMP.fst --header | --codes FILE    (the declarations alone; the changes of those id codes)
+       sva vcd DUMP.fst --header | --counts | --codes FILE    (the declarations alone; and the values each variable takes;
+                                               the changes of those id codes)
        sva diff A B [--signals PAT,...] [--signals-from FILE] [--scope S] [--from T --to T] [--offset T] [--map A=B ...]
                 [--segment SIGNAL [--align]] [--rank [N]] [--json [FILE.json|-]] [--junit FILE] [--limit N] [--spans N] [--quiet]
                 (two dumps compared change by change: sva diff --help)
@@ -144,12 +145,14 @@ const USAGE: &str = "usage: sva parse [--json] [--expand] [-D NAME[=VALUE]] FILE
                 (the runs kept of a dump in .wavelens-runs beside it, the dump or a run compared with them: sva runs --help)
        sva report [--title T] [--md F] [--junit F] [--html F] [--json F] [--max-failures N] RESULTS.json...   (- for stdout)
 TIME is a number with a unit (100ns, 2.5us; ps without one). --alias: a shown name of a config (the page's alias) for
-the variable at PATH. --report: .md, .html, .xml (JUnit), .json (the results with the meta, as a page's report.json;
+the variable at PATH. A checker's `parameter` takes the value of the simulated instance: the dump's parameter of that
+name under --scope (said on stderr when it is not the file's default); --param NAME=V (or MODULE.NAME=V) gives it. --report: .md, .html, .xml (JUnit), .json (the results with the meta, as a page's report.json;
 sva report --json writes the summary). --max-failures: failures listed per assertion in the texts (default 20, 0 all).
 A large dump (the page reads it so): --no-pass lists the failures and the attempts without verdict, the passes only
 counted; --max-attempts N lists N attempts of each assertion, the failures first (the first by start), then the others
 by start, the rest counted only, never held (a note and \"listed\" say how many there were and the failures found first
-and last: the report and sva diff --results read it); --cycle-runs
+and last: the report and sva diff --results read it); --max-matches N lists N matches of each cover (default 100, 0
+none), all counted (\"stats\".\"matches\"; a cut list: a note and \"listed\": {\"of\": all}); --cycle-runs
 writes the cycles' times in the JSON as runs, \"cycle_runs\": [[first, step, count], ...], not one number per cycle.
 Exit status: 0 everything evaluated passed; 1 a failure or an attempt without verdict (capped, the thread limit:
 --max-threads, default 256); 2 nothing checked as asked (usage, syntax error, a signal not in the dump, no assertion,
@@ -180,6 +183,8 @@ struct Args {
     max_failures: Option<u64>,
     /// --cycle-runs: the cycles' times in the JSON as runs [first, step, count]
     cycle_runs: bool,
+    /// --param [MODULE.]NAME=VALUE: a checker's parameter (else the dump's under --scope, else the file's default)
+    params: Vec<(String, i64)>,
 }
 
 /// `100ns`, `2.5us`, `40` (ps) -> ps.
@@ -243,6 +248,7 @@ fn args(argv: &[String]) -> Result<Args, String> {
             "--max-threads" => a.opt.max_threads = count(&next(&mut it, "--max-threads")?, "--max-threads")?.max(1) as usize,
             "--max-failures" => a.max_failures = Some(count(&next(&mut it, "--max-failures")?, "--max-failures")?),
             "--max-attempts" => a.opt.max_listed = Some(count(&next(&mut it, "--max-attempts")?, "--max-attempts")? as usize),
+            "--max-matches" => a.opt.cover_traces = count(&next(&mut it, "--max-matches")?, "--max-matches")? as usize,
             "--cycle-runs" => a.cycle_runs = true,
             "--no-pass" => a.opt.passes = false,
             "--x" => {
@@ -264,6 +270,13 @@ fn args(argv: &[String]) -> Result<Args, String> {
                 }
             }
             "--info" => a.info = true,
+            "--param" => {
+                let p = next(&mut it, "--param")?;
+                let (n, v) = p.split_once('=').ok_or_else(|| format!("--param NAME=VALUE, not '{p}'"))?;
+                let v = v.trim();
+                let num = if let Some(h) = v.strip_prefix("0x").or_else(|| v.strip_prefix("0X")) { i64::from_str_radix(h, 16) } else { v.parse() };
+                a.params.push((n.trim().to_string(), num.map_err(|_| format!("--param {n}: '{v}' is no integer"))?));
+            }
             "-D" => a.defines.push(next(&mut it, "-D")?),
             d if d.starts_with("-D") => a.defines.push(d[2..].to_string()),
             "-h" | "--help" => return Err(USAGE.into()),
@@ -421,6 +434,27 @@ fn lookup(h: &Hierarchy, scope: &str, name: &str, up: bool, pfx: &[String], alia
     })
 }
 
+/// The signals of an assertion found in a scope above --scope (--resolve up, the default), the clock left out: said, so a
+/// name that is missing in the scope is not taken from above in silence (review 2026-11-22 B-40).
+fn read_above(paths: &BTreeMap<String, (String, VarRef)>, scope: &str, clock: &str) -> Vec<String> {
+    if scope.is_empty() {
+        return Vec::new();
+    }
+    paths.iter().filter(|(n, (p, _))| n.as_str() != clock && !p.starts_with(&format!("{scope}.")))
+        .map(|(n, (p, _))| format!("{n} = {p}")).collect()
+}
+
+/// A message on one line (wellen's have line breaks).
+pub(crate) fn one_line(e: impl std::fmt::Display) -> String {
+    e.to_string().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A variable's declared range `[msb:lsb]` when it is not `[width-1:0]` (`[0:7]`, `[8:1]`): its selects are by it.
+fn odd_range(h: &wellen::Hierarchy, v: VarRef) -> Option<(i64, i64)> {
+    let n = h[v].length(h)? as i64;
+    h[v].index().map(|i| (i.msb(), i.lsb())).filter(|&(m, l)| m.abs_diff(l) as i64 + 1 == n && (m, l) != (n - 1, 0))
+}
+
 /// A value of the dump as a 4-state value: the low 64 bits; nine-valued `h` / `l` are 1 / 0, the rest unknown.
 fn value(v: wellen::SignalValueRef) -> V {
     match v.to_bit_string() {
@@ -561,7 +595,7 @@ fn eval_cmd(a: Args) -> ExitCode {
         return ExitCode::from(2);
     }
     reading(&a.waves);
-    // a VCD whose vectors are glued to their codes (Questa 2023's integers): wellen stops at one, its FST is read instead
+    // a VCD whose vectors are glued to their codes (Questa 2023's integers), …: wellen stops at one, its FST is read instead
     let glued = match fst::glued_fst(&a.waves) {
         Ok(g) => g,
         Err(e) => {
@@ -569,15 +603,48 @@ fn eval_cmd(a: Args) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if glued.is_some() {
-        eprintln!("sva: {}: values written without b, glued to their codes (Questa 2023's integers): read through an FST of it", a.waves);
+    if let Some((_, what)) = &glued {
+        eprintln!("sva: {}: {what}: read through an FST of it", a.waves);
     }
-    let src = glued.as_ref().map_or(a.waves.clone(), |g| g.0.to_string_lossy().into_owned());
-    let mut w = match simple::read(&src) {
-        Ok(w) => w,
+    let src = glued.as_ref().map_or(a.waves.clone(), |g| g.0.0.to_string_lossy().into_owned());
+    // (the FST of a rescued dump is kept while it is read)
+    let (mut w, _rescued) = match simple::read(&src) {
+        Ok(w) => (w, None),
         Err(e) => {
-            eprintln!("sva: {}: {e}", a.waves);
-            return ExitCode::from(2);
+            // a dump cut short (still being written): this reader's way, as the page and the tools read it (review 2026-11-22 B-02)
+            let t = if glued.is_none() { fst::rescued_fst(&a.waves) } else { None };
+            match t.and_then(|t| simple::read(&t.0).ok().map(|w| (w, t))) {
+                Some((w, t)) => {
+                    eprintln!("sva: {}: {}: read through an FST of it, up to the cut (still being written?)", a.waves, one_line(&e));
+                    (w, Some(t))
+                }
+                None => {
+                    eprintln!("sva: {}: {}", a.waves, one_line(&e));
+                    return ExitCode::from(2);
+                }
+            }
+        }
+    };
+    // the parameters of the instance under --scope, as the dump has them (a checker's parameter takes the instance's value:
+    // review 2026-11-22 B-34)
+    let dump_params: Vec<(String, String, i64)> = {
+        let h = w.hierarchy();
+        let refs: Vec<(String, String, SignalRef)> = h.all_vars().map(|r| &h[r]).filter(|v| matches!(v.var_type(), VarType::Parameter))
+            .filter_map(|v| {
+                let full = v.full_name(h);
+                let (sc, leaf) = full.rsplit_once('.')?;
+                (sc == a.scope).then(|| (leaf.to_string(), full.clone(), v.signal_ref()))
+            }).collect();
+        let sigs: Vec<SignalRef> = refs.iter().map(|r| r.2).collect();
+        if sigs.is_empty() {
+            Vec::new()
+        } else {
+            w.load_signals(&sigs);
+            refs.into_iter().filter_map(|(n, full, s)| {
+                let (_, v) = w.get_signal(s)?.iter_changes().next()?;
+                let b = v.to_bit_string()?;
+                (!b.is_empty() && b.len() <= 63 && b.bytes().all(|c| c == b'0' || c == b'1')).then(|| (n, full, i64::from_str_radix(&b, 2).unwrap_or(0)))
+            }).collect()
         }
     };
     let h = w.hierarchy();
@@ -592,6 +659,12 @@ fn eval_cmd(a: Args) -> ExitCode {
     let mut unit = Unit::new();
     for d in &a.defines {
         define(&mut unit, d);
+    }
+    for (n, _, v) in &dump_params {
+        unit.param(n, *v);
+    }
+    for (n, v) in &a.params {
+        unit.param(n, *v);
     }
     let mut asserts: Vec<(Assertion, String)> = Vec::new();
     let mut bad = false;
@@ -615,6 +688,13 @@ fn eval_cmd(a: Args) -> ExitCode {
     }
     if bad {
         return ExitCode::from(2);
+    }
+    for (m, n, def, v) in unit.params_used() {
+        if def != &Some(*v) {
+            let from = if a.params.iter().any(|(k, _)| k == n || *k == format!("{m}.{n}")) { "--param".to_string() }
+                else { dump_params.iter().find(|p| &p.0 == n).map_or("--param".into(), |p| format!("the dump's {}", p.1)) };
+            eprintln!("sva: parameter {m}.{n} = {v} ({from}; the file's default {})", def.map_or("none".into(), |d| d.to_string()));
+        }
     }
     for n in &a.asserts {
         if !asserts.iter().any(|(x, _)| &x.label == n) {
@@ -643,8 +723,13 @@ fn eval_cmd(a: Args) -> ExitCode {
         let mut missing = Vec::new();
         for s in &x.signals {
             match lookup(h, &a.scope, &s.name, !a.strict || s.name == x.clock.signal, &a.prefixes, &a.aliases) {
-                Some(Found::Var(v)) if s.width.is_some_and(|w| h[v].length(h).is_some_and(|l| l < w)) => {
+                Some(Found::Var(v)) if s.width.is_some_and(|w| h[v].length(h).is_some_and(|l| l < w)) && odd_range(h, v).is_none() => {
                     missing.push(format!("{} (a select needs {} bits, {} has {})", s.name, s.width.unwrap(), h[v].full_name(h), h[v].length(h).unwrap_or(0)));
+                }
+                // a real or a string has no bits to read: refused, not taken as x (review 2026-11-22 B-80)
+                Some(Found::Var(v)) if matches!(h[v].var_type(), VarType::Real | VarType::RealTime | VarType::ShortReal | VarType::RealParameter | VarType::String) => {
+                    missing.push(format!("{} ({} is a {}: an assertion reads bits)", s.name, h[v].full_name(h),
+                        if matches!(h[v].var_type(), VarType::String) { "string" } else { "real" }));
                 }
                 Some(Found::Var(v)) => {
                     m.insert(s.name.clone(), (h[v].full_name(h), v));
@@ -672,6 +757,7 @@ fn eval_cmd(a: Args) -> ExitCode {
     // each assertion with the index of its clock's times in gtimes (once per clock: a 5 M-cycle dump's are 40 MB)
     let mut outs: Vec<(usize, Outcome, usize)> = Vec::new();
     let mut gtimes: Vec<Vec<u64>> = Vec::new();
+    let mut above: std::collections::BTreeSet<String> = Default::default();
     for (gi, ((clk, edge), members)) in groups.iter().enumerate() {
         let h = w.hierarchy();
         let mut refs: Vec<(String, VarRef)> = Vec::new();
@@ -691,6 +777,7 @@ fn eval_cmd(a: Args) -> ExitCode {
         let clk_name = h[*clk].full_name(h);
         let clk_sig = h[*clk].signal_ref();
         let wide: Vec<(String, u32)> = refs.iter().filter_map(|r| h[r.1].length(h).filter(|l| *l > 64).map(|l| (r.0.clone(), l))).collect();
+        let ranges: Vec<Option<(i64, i64)>> = refs.iter().map(|r| odd_range(h, r.1)).collect();
         w.load_signals(&sigs);
         let ed = edges(&w, clk_sig, edge);
         let times: Vec<u64> = ed.iter().map(|&ti| (w.time_table()[ti as usize] as f64 * ps).round() as u64).collect();
@@ -709,11 +796,15 @@ fn eval_cmd(a: Args) -> ExitCode {
             bad = true;
         }
         let mut tr = Trace { cycles: ed.len(), times: times.clone(), unit: Some("ps".into()), ..Default::default() };
-        for ((name, _), (sig, (width, two))) in refs.iter().zip(sigs.iter().zip(&info)) {
-            tr.signals.insert(name.clone(), sample(&w, *sig, &ed, *width, *two));
-        }
-        for (name, l) in wide {
-            eprintln!("sva: {name} is {l} bits wide: its low 64 bits are evaluated");
+        for (((name, _), range), (sig, (width, two))) in refs.iter().zip(&ranges).zip(sigs.iter().zip(&info)) {
+            let mut c = sample(&w, *sig, &ed, *width, *two);
+            // its declared range when not [w-1:0] (a select names its bits by it), its width past 64 (only a select of its
+            // low 64 bits reads it: review 2026-11-22 B-32, B-35)
+            if let Some((_, l)) = wide.iter().find(|(n, _)| n == name) {
+                c.wide = *l;
+            }
+            c.range = *range;
+            tr.signals.insert(name.clone(), c);
         }
         let mut opt = a.opt.clone();
         opt.from = a.from.map_or(0, |f| times.partition_point(|t| *t < f));
@@ -731,6 +822,9 @@ fn eval_cmd(a: Args) -> ExitCode {
                     o.file = Some(file.clone());
                     o.scope = (!a.scope.is_empty()).then(|| a.scope.clone());
                     o.signals = paths[k].iter().map(|(n, (p, _))| (n.clone(), p.clone())).collect();
+                    for m in read_above(&paths[k], &a.scope, &x.clock.signal) {
+                        above.insert(m);
+                    }
                     if gi > 0 {
                         o.clock = Some(clk_name.clone());
                         o.cycles = Some(shown.clone());
@@ -753,7 +847,10 @@ fn eval_cmd(a: Args) -> ExitCode {
         // a failure of an assert / assume, or an attempt without verdict (capped) of any kind, a cover too: exit 1
         failed |= (o.kind != Kind::Cover && o.stats.fail > 0) || o.stats.capped > 0;
         if !a.json {
-            outln!("{}", summary(o, times, width));
+            // one label of two files (or modules): which is which, after the line (review 2026-11-22 B-40)
+            let twice = outs.iter().filter(|x| x.1.name == o.name).count() > 1;
+            let file = o.file.as_deref().filter(|_| twice).map_or(String::new(), |f| format!("  [{f}:{}]", o.line));
+            outln!("{}{file}", summary(o, times, width));
             if a.attempts {
                 for x in &o.attempts {
                     let steps: Vec<String> = x.trace.iter().map(|s| format!("{}@{}", s.id, s.cycle)).collect();
@@ -802,6 +899,9 @@ fn eval_cmd(a: Args) -> ExitCode {
                 }
             }
         }
+    }
+    if !above.is_empty() {
+        eprintln!("sva: not in {}, read from above it (--resolve up): {}", a.scope, above.into_iter().collect::<Vec<_>>().join(", "));
     }
     eprintln!("sva: {} assertions over {} cycles; read {:.3} s, total {:.3} s", doc.assertions.len(), doc.cycles.len(), read_s, t0.elapsed().as_secs_f64());
     if missing_any || bad {

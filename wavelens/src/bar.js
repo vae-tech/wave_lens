@@ -122,8 +122,9 @@ const TIPS = {
   '.gview': ['The waves themselves with the gaps cut out: scroll and zoom them, every change of a gap setting shows at once; a picture saved is what ' +
     'you see', ['gv']],
   '.bgi': ['A gap where nothing changes this long: clock cycles (16) or a time (2us); the waves follow as you type'],
-  '.bgk': ['Kept after a change and before the next one: cycles or a time'], 'act:gapvx': ['The waves in continuous time again', ['gv']],
-  '.gi': ['A gap where nothing changes this long: clock cycles (16) or a time (2us)'], '.gk': ['Kept after a change and before the next one: cycles or a time'],
+  '.bgk': ['Kept round a change: cycles or a time; "2:4" two before it and four after'], 'act:gapvx': ['The waves in continuous time again', ['gv']],
+  '.gi': ['A gap where nothing changes this long: clock cycles (16) or a time (2us)'],
+  '.gk': ['Kept round a change (before it, when apart): cycles or a time; "2:4" two before and four after'],
   'm:gref': ['The gaps follow the changes of these signals only (marked // in the names); none: of every signal in the picture'],
   'm:grefx': ['The gaps by every signal in the picture again'],
   'm:gbyx': ['The waves no more cut to the matches of expressions (✂ off in their list)'],
@@ -547,10 +548,15 @@ class Bar {
       !e.target.closest('.names, .sva')) { e.preventDefault(); r.classList.add('wv-drop'); } }, own);
     r.addEventListener('dragleave', e => { if (!r.contains(e.relatedTarget)) r.classList.remove('wv-drop'); }, own);
     r.addEventListener('drop', e => {
-      r.classList.remove('wv-drop'); const it = [...(e.dataTransfer.items || [])].find(x => x.kind === 'file');
-        if (!it || e.target.closest('.names, .sva')) return;
-      e.preventDefault(); const f = it.getAsFile(), h = it.getAsFileSystemHandle ? it.getAsFileSystemHandle() : null;
-      if (f && /\.json$/i.test(f.name)) v.loadState(f, h); else if (f) v.openDump(f, h);
+      r.classList.remove('wv-drop'); const its = [...(e.dataTransfer.items || [])].filter(x => x.kind === 'file');
+      if (!its.length || e.target.closest('.names, .sva')) return;
+      e.preventDefault();
+      const all = its.map(it => ({ f: it.getAsFile(), h: it.getAsFileSystemHandle ? it.getAsFileSystemHandle() : null })).filter(x => x.f);
+      // a dump and its saved view (x.vcd + x.view.json) dropped together: the dump, then the view over it, whatever order they
+      // came in (review 2026-11-22 B-20: the first only, a view before its dump "applied to no dump yet")
+      const isJson = x => /\.json$/i.test(x.f.name), dump = all.find(x => !isJson(x)), view = all.find(isJson);
+      if (dump) { const p = v.openDump(dump.f, dump.h); if (view) p.then(nv => (nv || v).loadState(view.f, view.h)); }
+      else if (view) v.loadState(view.f, view.h);
     }, own);
     v.sfile = r.querySelector('input.sfile');
     v.sfile.addEventListener('change', () => { const f = v.sfile.files[0]; v.sfile.value = ''; if (f) v.loadState(f); });

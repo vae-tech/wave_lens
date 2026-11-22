@@ -90,8 +90,15 @@ def parse_time(v, plain=1):
         x = float(m.group(1))
     except ValueError:
         return None
-    t = x * (UNIT_PS[m.group(2).lower()] if m.group(2) else plain)
-    return t if abs(t) != float('inf') else None
+    by = UNIT_PS[m.group(2).lower()] if m.group(2) else plain
+    t = x * by
+    return (fs_round(t) if by != 1 else t) if abs(t) != float('inf') else None   # (a plain number of ps as it is, as the page's parseT)
+
+
+def fs_round(t):
+    """A time in ps from a decimal text times a unit, its float noise gone (15 significant digits): 1.005 * 1e6 is
+    1004999.9999999999, a hair before the edge at 1005 ns it names (review 2026-11-22 B-11); the page's fsRound."""
+    return float(f'{t:.15g}') if t else t
 
 
 def glob_re(pattern, one=True):

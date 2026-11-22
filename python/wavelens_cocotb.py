@@ -61,6 +61,7 @@ def bound_ps(x):
         if t.endswith(u):
             try:
                 v = float(t[:-len(u)]) * UNIT_PS[u]
+                v = float(f'{v:.15g}') if v else v   # its float noise gone: 1.005us is 1005000 (review 2026-11-22 B-11)
             except ValueError:
                 break
             if not v >= 0 or v == float('inf'):   # "infns", "nanns", "1e400ns": float() reads them
@@ -182,6 +183,16 @@ class LogTap(logging.Handler):
         self.marks.logged(record)
 
 
+RUNS = {}   # marks file -> the state of the run its Marks share: tests, step labels, the test signal seen
+
+
+def test_name(fn, module, args, tests):
+    """The test's name on the waves: its function's, the parameters of @cocotb.parametrize after it ("test_x/n=2"), its module before
+    it when another module's test has that name."""
+    name = fn.__name__ + ''.join(f'/{k}={v!r}' for k, v in args.items())
+    return f'{module}.{name}' if any(t['name'] == name and t.get('module') not in (module, None) for t in tests) else name
+
+
 class Marks:
     """What one simulation marks. `signal`: the testbench's test number (None: no such signal); `step`: its phase's; `path`: the
     marks file (default the environment's WAVELENS_MARKS, else wavelens.marks.json; "off": plain cocotb); `logs`: False leaves the logs out;
@@ -190,13 +201,19 @@ class Marks:
     def __init__(self, signal='TEST_CASE', step='TEST_STEP', path=None, logs=True, hide=()):
         self.signal, self.step_name, self.logs, self.hide = signal, step, logs, tuple(hide)
         self.step_open = None   # the phase of wl.step(): until the next one, or the test's end
-        self.steps, self.step_now, self.step_handle, self.step_late = {}, 0, None, None   # label -> its number on the waves; 0: no phase
+        self.steps, self.step_now, self.step_handle, self.step_late = {}, 0, None, None   # (run['steps']) label -> its number on the waves; 0: no phase
         self.path = path or os.environ.get('WAVELENS_MARKS') or 'wavelens.marks.json'
-        self.tests, self.now_test, self.dut = [], None, None
+        # the run's state of this marks file, shared by every Marks of the process (a module's `wl = Marks()` each: one file,
+        # the tests of all of them, their numbers going on — review 2026-11-22 B-41: the last module's only were written)
+        new = {'tests': [], 'steps': {}, 'seen': False}
+        run = RUNS.setdefault(os.path.abspath(self.path), new) if self.path != 'off' else new
+        self.run = run
+        self.tests, self.now_test, self.dut = run['tests'], None, None
         self.open_measures = []   # the measurements started and not stopped
         self.groups = []   # the `with wl.checks(…)` open, the innermost last
         self.warned, self.last_log = False, ''
-        self.signal_seen = False   # the design has the test signal (a test found its handle): else the file names none (B-54)
+        self.steps = run['steps']
+        self.signal_seen = run['seen']   # the design has the test signal (a test found its handle): else the file names none (B-54)
         self.tap = LogTap(self)
 
     # ---------------- inside a test ----------------
@@ -274,19 +291,28 @@ class Marks:
         if len(args) == 1 and callable(args[0]) and not kw:
             return self.test()(args[0])
 
-        def wrap(fn):
+        def marked(fn):
             @functools.wraps(fn)
             async def run(dut, *a, **k):
                 if self.now_test is not None:   # awaited inside another test: a part of that one
                     return await fn(dut, *a, **k)
-                self.begin(dut, fn, rows)
+                self.begin(dut, fn, rows, k)
                 try:
                     await fn(dut, *a, **k)
                 except BaseException as e:   # also the cancelling of a timed-out test: said, and raised on
                     self.end(e, kw)
                     raise
                 self.end(None, kw)
-            return cocotb.test(*args, **kw)(run)
+            return run
+
+        def wrap(fn):
+            # @cocotb.parametrize(…) under it: the function inside is marked (it runs once per parameter set), cocotb makes
+            # its tests as it would (review 2026-11-22 B-46: the whole regression ended with a traceback)
+            tmpl = getattr(fn, 'test_template', None)
+            if not hasattr(fn, '__name__') and tmpl is not None and hasattr(tmpl, 'func'):
+                tmpl.func = marked(tmpl.func)
+                return cocotb.test(*args, **kw)(fn)
+            return cocotb.test(*args, **kw)(marked(fn))
         return wrap
 
     # ---------------- the rest ----------------
@@ -303,12 +329,13 @@ class Marks:
         path, top = str(signal._path), str(self.dut._path) if self.dut is not None else ''
         return path[len(top) + 1:] if top and path.startswith(top + '.') else path
 
-    def begin(self, dut, fn, rows=None):
+    def begin(self, dut, fn, rows=None, params=None):
         self.dut, self.last_log = dut, ''
         text = inspect.cleandoc(fn.__doc__ or '')
         doc = ' '.join(text.split('\n\n')[0].split())   # its first paragraph, a line however it is wrapped
         n = len(self.tests) + 1
-        self.now_test = {'n': n, 'name': fn.__name__, 'doc': doc, 'from': self.now(), 'to': None, 'result': 'run', 'message': '', 'where': '',
+        mod = getattr(fn, '__module__', '') or ''
+        self.now_test = {'n': n, 'name': test_name(fn, mod, params or {}, self.tests), 'module': mod, 'doc': doc, 'from': self.now(), 'to': None, 'result': 'run', 'message': '', 'where': '',
                          'phases': [], 'marks': [], 'dropped': 0, 'passed': 0, 'failed': 0}
         if text != doc:
             self.now_test['text'] = text
@@ -318,6 +345,7 @@ class Marks:
         self.tests.append(self.now_test)
         handle = self.signal and getattr(dut, self.signal, None)
         self.signal_seen = self.signal_seen or handle is not None
+        self.run['seen'] = self.run['seen'] or self.signal_seen
         self.save()   # a crash inside the test leaves it, result "run"
         self.step_handle, self.step_late = self.step_name and getattr(dut, self.step_name, None), None
         self.set_step(0)
@@ -395,7 +423,8 @@ class Marks:
                 self.in_log = False
 
     def save(self):
-        doc = {'wavelens': 'marks', 'version': FORMAT, 'signal': self.signal if self.signal_seen else None, 'tests': self.tests}
+        seen = self.signal_seen or self.run['seen']
+        doc = {'wavelens': 'marks', 'version': FORMAT, 'signal': self.signal if seen else None, 'tests': self.tests}
         if self.steps:
             doc.update(step=self.step_name, steps={str(n): label for label, n in self.steps.items()})
         tmp = f'{self.path}.tmp'

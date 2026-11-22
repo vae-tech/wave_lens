@@ -604,24 +604,29 @@ fn vcd_of_an_fst_keeps_names_strings_and_the_end() {
     assert!(t.ends_with("#5\n0!\n#10\n"), "the end of the dump is the last line:\n{t}");
 }
 
-/// A dump its reader cannot take (a value longer than its variable: wellen asserts) is one line naming the file, exit
-/// 2, not an internal error.
+/// A dump its reader cannot take (no $enddefinitions) is one line naming the file, exit 2, not an internal error. A value
+/// longer than its variable (wellen refuses it) is read as the page and the tools read it: cut to the variable's width
+/// (review 2026-11-22 B-10).
 #[test]
 fn a_dump_that_does_not_read_is_named() {
-    let bad = write("long.vcd", "$timescale 1ns $end\n$scope module tb $end\n$var wire 2 % m $end\n$upscope $end\n\
-        $enddefinitions $end\n#0\nb101 %\n#1\nb1 %\n");
+    let long = write("longer.vcd", "$timescale 1ns $end\n$scope module tb $end\n$var wire 2 % m $end\n$upscope $end\n\
+        $enddefinitions $end\n#0\nb101 %\n#1\nb1 %\n#2\n");
+    let o = sva(&["vcd", &long]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(out(&o).contains("#0\nb01 ") && out(&o).contains("#1\nb01 "), "{}", out(&o));
+    let bad = write("long.vcd", "$timescale 1ns $end\n$scope module tb $end\n$var wire 2 % m $end\n$upscope $end\n#0\nb10 %\n");
     for args in [&["vcd", &bad][..], &["--waves", &bad, "--info"][..]] {
         let o = sva(args);
         assert_eq!(o.status.code(), Some(2), "{args:?}");
         let e = err(&o);
         assert!(e.contains("long.vcd") && !e.contains("internal error") && e.trim_end().lines().count() == 1, "{args:?}: {e}");
     }
-    // sva diff: the reader's panic in its thread, said once, of the dump it is (review 0.31 R5)
+    // sva diff: said once, of the dump it is (review 0.31 R5)
     let good = write("good.vcd", "$timescale 1ns $end\n$scope module tb $end\n$var wire 2 % m $end\n$upscope $end\n$enddefinitions $end\n#0\nb10 %\n#1\nb1 %\n");
     let o = sva(&["diff", &good, &bad]);
     assert_eq!(o.status.code(), Some(2));
     let e = err(&o);
-    assert!(e.contains("long.vcd: the dump does not read") && !e.contains("good.vcd") && e.trim_end().lines().count() == 1, "{e}");
+    assert!(e.contains("long.vcd: ") && !e.contains("good.vcd") && e.trim_end().lines().count() == 1, "{e}");
 }
 
 /// A VCD of the fst tests in a directory of its own (they run in parallel, and `sva fst` writes beside the dump).
@@ -813,6 +818,28 @@ fn vcd_parts_of_an_fst() {
     let decl = |t: &str| t.split("$enddefinitions $end").next().unwrap().to_string();
     assert_eq!(decl(&head), decl(&whole));
     assert!(head.ends_with("$enddefinitions $end\n#0\n#20\n"), "{head}");
+    // --counts: the header, the span, then the values each variable takes (a large dump's reader: review 2026-11-21 I-05)
+    let counts = out(&sva(&["vcd", &fst.to_string_lossy(), "--counts"]));
+    assert_eq!(decl(&counts), decl(&whole));
+    let lines: Vec<&str> = counts.split("$comment wavelens counts\n").nth(1).expect("the counts").lines().take_while(|l| *l != "$end").collect();
+    // clk (!) a bit, state (") a vector: as many as the whole text's lines of them
+    let had = |code: &str| changes(&whole).into_iter().flat_map(|(_, v)| v).filter(|l| l.strip_prefix(|c| matches!(c, '0' | '1' | 'x' | 'z'))
+        .is_some_and(|r| r == code) || l.rsplit_once(' ').is_some_and(|(_, c)| c == code)).count();
+    for code in ["!", "\""] {
+        let n = lines.iter().find_map(|l| l.strip_prefix(code).and_then(|r| r.strip_prefix(' '))).expect(code);
+        assert_eq!(n.parse::<usize>().unwrap(), had(code), "{code}: {counts}");
+    }
+    assert!(err(&sva(&["vcd", &fst.to_string_lossy(), "--counts", "--codes", "-"])).contains("--counts is of the whole dump"));
+    assert!(err(&sva(&["vcd", &fst.to_string_lossy(), "--counts", "--header"])).contains("--header or --counts, not both"));
+    assert!(err(&sva(&["vcd", &vcd.to_string_lossy(), "--counts"])).contains("--counts and --codes read an FST"));
+    // a value written again is no change (review 2026-11-21-wave-events B-07): v and c written at every time, the FST keeps
+    // each; the counts are the text's: clk 3, v and c 1 each (their first value, never another)
+    let rep = own("vcd-parts", "rep.vcd", "$timescale 1ns $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 \" v $end\n\
+        $var wire 4 # c $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\n1\"\nb0101 #\n#5\n1!\n1\"\nb0101 #\n#10\n0!\n1\"\nb0101 #\n#15\n");
+    assert_eq!(sva(&["fst", &rep.to_string_lossy(), "-q"]).status.code(), Some(0));
+    let counts = out(&sva(&["vcd", &rep.with_extension("fst").to_string_lossy(), "--counts"]));
+    let body = counts.split("$comment wavelens counts\n").nth(1).expect("the counts");
+    assert!(body.starts_with("! 3\n\" 1\n# 1\n$end"), "{counts}");
     // state (") with its enum table and its reference, r (%); clk (!) is clk_copy too
     let codes = own("vcd-parts", "codes.txt", "\" %\n!");
     let part = out(&sva(&["vcd", &fst.to_string_lossy(), "--codes", &codes.to_string_lossy()]));
@@ -1493,7 +1520,7 @@ fn diff_maps_names_and_picks_signals() {
     assert!(e.contains("no signal matches tb.nope*"), "{e}");
 }
 
-/// --from / --to: the window in A's time, its ends included; --offset: B later by that much (the same run 5 ns
+/// --from / --to: the window in A's time, [from, to) as the page's (a change at `to` is not compared); --offset: B later by that much (the same run 5 ns
 /// later: equal with it, not without); no time in common is exit 2.
 #[test]
 fn diff_windows_and_offsets() {
@@ -1504,12 +1531,23 @@ fn diff_windows_and_offsets() {
     let (code, v, e) = diff_json(&[&a, &b, "--offset", "5ns"]);
     assert_eq!((code, v["compared"].as_u64(), v["offset"].as_i64()), (Some(0), Some(15), Some(5_000)), "{e}");
     let (code, v, _) = diff_json(&[&a, &b, "--offset", "5ns", "--from", "10ns", "--to", "30ns"]);
-    assert_eq!((code, v["compared"].as_u64(), v["from"].as_u64(), v["to"].as_u64()), (Some(0), Some(7), Some(10_000), Some(30_000)));
+    assert_eq!((code, v["compared"].as_u64(), v["from"].as_u64(), v["to"].as_u64()), (Some(0), Some(4), Some(10_000), Some(30_000)));
     let (code, _, e) = diff_json(&[&b, &a, "--offset", "-5ns"]);
     assert_eq!(code, Some(0), "{e}");
     let (code, _, e) = diff_json(&[&a, &b, "--from", "60ns"]);
     assert_eq!(code, Some(2));
     assert!(e.contains("no time in common"), "{e}");
+    // review 2026-11-22 B-26: a dump starts at its first time, not at the first change of the signals compared
+    let late = "$timescale 1ns $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 # v $end\n$upscope $end\n$enddefinitions $end\n\
+                #0\n0!\n#5\n1!\n#10\n0!\n#15\n1!\n1#\n#20\n0!\n#30\n";
+    let (la, lb) = (write("dwla.vcd", late), write("dwlb.vcd", late));
+    let (code, v, e) = diff_json(&[&la, &lb, "--signals", "tb.v"]);
+    assert_eq!((code, v["a"]["start"].as_u64(), v["from"].as_u64()), (Some(0), Some(0), Some(0)), "{e}");
+    // runs of different length: the longer one's tail said, not counted as a difference (B-25)
+    let short = write("dwls.vcd", &late.replace("#30\n", "#20\n").replace("#20\n0!\n#20\n", "#20\n0!\n"));
+    let (code, v, e) = diff_json(&[&la, &short]);
+    assert_eq!(code, Some(0), "{e} {v}");
+    assert!(v["notes"][0].as_str().unwrap_or("").starts_with("B ends at 20 ns, A goes on to 30 ns"), "{v}");
 }
 
 /// --segment: the counts per change of the test case number in A (its value as a number); --align: segment k of B
@@ -1805,6 +1843,9 @@ fn diff_results_covers_and_twice_one_name() {
     assert!(out(&o).contains("cover c @ tb: lost — matches A 2, B 0"), "{}", out(&o));
     let (code, v, _) = diff_json(&["--results", &b, &a]);
     assert_eq!((code, v["found"].as_u64()), (Some(0), Some(1)), "a cover that starts matching is no failure: {v}");
+    // its attempts that did not match are no failures in the header (review 2026-11-22 B-30: "1 assertions, 17 failures")
+    assert_eq!((v["a"]["fails"].as_u64(), v["b"]["fails"].as_u64()), (Some(0), Some(0)), "{v}");
+    assert!(out(&o).contains("1 assertions, 0 failures"), "{}", out(&o));
     // one name twice in one scope (two files bound the same label): the same file is no change
     let twice = write("tw.json", &serde_json::json!({"clock": "tb.clk", "unit": "ps", "cycles": [0, 10_000, 20_000, 30_000], "assertions": [
         {"name": "p", "kind": "assert", "scope": "tb", "stats": {"fail": 1}, "attempts": [{"start": 0, "end": 1, "result": "fail", "failed_at": 1}]},

@@ -126,7 +126,13 @@ const toolAts = v => {
   return o;
 };
 const compactOf = c => (c === true || c === 'on' || c === 'true' ? true : c === false || c === 'off' || c === 'false' ? false : 'auto');
-const prefixes = v => (Array.isArray(v) ? v : String(v ?? '').split(',')).map(s => String(s).trim()).filter(Boolean);
+// a list of names: an array, or a text of them with commas between (not inside ( ) [ ] { }: a row ƒ {PSEL, PENABLE} is one
+// name, review 2026-11-21 B-23)
+const splitTop = t => { const out = []; let d = 0, cur = '';
+  for (const ch of t) { if ('([{'.includes(ch)) d++; else if (')]}'.includes(ch)) d = Math.max(0, d - 1);
+    if (ch === ',' && !d) { out.push(cur); cur = ''; } else cur += ch; }
+  out.push(cur); return out; };
+const prefixes = v => (Array.isArray(v) ? v : splitTop(String(v ?? ''))).map(s => String(s).trim()).filter(Boolean);
 const jsonOr = t => { try { return JSON.parse(t); } catch (e) { return null; } };
 // your keys (the setting "keys": {"gx": "gm", "m": null, "ctrl+k": "ctrl+g"}): a key or a sequence typed -> the key it stands for (one of
 // the viewer's: a key, a sequence of g z y [ ], ctrl+g ctrl+f; null: none) -> {map: {typed: target | null}, bad: [why]}. A sequence of your
@@ -404,7 +410,9 @@ function fmtTime(ps, ref, unitRef) { // ref = resolution (axis step, span/1000 �
 // bookmarks read the same at any zoom (1234567 ps -> "1.234567 µs")
 function fmtExact(ps, unitRef) {
   const uref = Math.abs(unitRef || ps) || 1, [f, u] = UNITS.find(([f]) => uref >= f) || UNITS[UNITS.length - 1];
-  let s = (ps / f).toFixed(Math.max(0, Math.round(Math.log10(f))));
+  // a dump finer than 1 ps: three digits more, down to the fs (two edges 400 fs apart read alike: review 2026-11-22 B-05)
+  const sub = Math.abs(ps - Math.round(ps)) > 1e-4 ? Math.max(0, 3 + Math.min(0, Math.round(Math.log10(f)))) : 0;
+  let s = (ps / f).toFixed(Math.max(0, Math.round(Math.log10(f))) + sub);
   if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
   return s + ' ' + u;
 }
@@ -429,9 +437,12 @@ function parseT(v) { // "1.5us" -> 1.5e6 (ps); plain numbers are model units
   if (v == null || v === '') return undefined;
   const m = /^\s*(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(fs|ps|ns|us|µs|ms|s)?\s*$/i.exec(String(v));
   if (!m) return undefined;
-  const t = parseFloat(m[1]) * (m[2] ? UNIT_PS[m[2].toLowerCase()] : 1);
+  const t = m[2] ? fsRound(parseFloat(m[1]) * UNIT_PS[m[2].toLowerCase()]) : parseFloat(m[1]);   // (no unit: as it is, a state's number comes back the same)
   return isFinite(t) ? t : undefined;
 }
+// a time in ps from a decimal text times a unit, its float noise gone (15 significant digits): 1.005 × 1e6 is
+// 1004999.9999999999, a hair before the edge at 1005 ns it names (review 2026-11-22 B-11)
+function fsRound(t) { return isFinite(t) && t !== 0 ? Number(t.toPrecision(15)) : t; }
 function niceStep(target, cycles) { // smallest 1-2-5 step >= target
   const e = 10 ** Math.floor(Math.log10(Math.max(target, 1e-9)));
   const s = [1, 2, 5, 10].find(m => m * e >= target - 1e-12) * e;
@@ -769,6 +780,9 @@ function parse(src) {
         const r = it.tv ? parseTV(it, sig) : parseWave(it, C);
         if (!it.tv && num(it.width) > 1) sig.width = num(it.width);   // a clock-sampled bus: its width (signed search, analog, fields)
         sig.tr = r.tr; sig.gaps = r.gaps;
+        // a clock-sampled row's values just before its edges where they are not the cell before ("pre" [[cell, value]]: the
+        // assertions sample them; vcd2wavedrom.py, review 2026-11-22 B-33): by the edge's time
+        if (!it.tv && Array.isArray(it.pre)) sig.pre = new Map(it.pre.filter(p => Array.isArray(p) && p.length === 2).map(([k, v]) => [C(num(k)), String(v)]));
         if (r.end != null) { cyc = Math.max(cyc, r.end); sig.end = C(r.end); }
         if (sig.tr.length) { if (it.tv) tmin = Math.min(tmin, sig.tr[0].t); tmax = Math.max(tmax, sig.tr[sig.tr.length - 1].t); }
         if (it.node && !it.tv) {
@@ -899,8 +913,10 @@ function denseAt(p, a, b) {
 }
 // a row's changes over [a, b] are all held: read, and in a part row inside its window and in no dense span
 const exactIn = (r, a, b) => { if (!r || r.lazy) return false; const p = partOf(r); return !p || (p.a <= a && b <= p.b && !denseAt(p, a, b)); };
+// the group of a struct's whole value put together of its signals (an expression reads it as a row), any other row itself
+const wholeOf = (M, r) => (r.struct ? Object.values(M.groups).find(g => g.sig === r) || r : r);
 // the rows a row on the screen needs read (lazy): itself, the vector of a field, every signal of a struct
-const lazyOf = (M, r0, r = r0.dupOf || r0) => (r.type === 'sig' ? (r.lazy ? [r] : r.field && r.of && r.of.lazy ? [r.of] : []) :
+const lazyOf = (M, r0, r = wholeOf(M, r0.dupOf || r0)) => (r.type === 'sig' ? (r.lazy ? [r] : r.field && r.of && r.of.lazy ? [r.of] : []) :
   r.type === 'group' && r.sig && r.sig.struct ? M.rows.slice(M.rows.indexOf(r) + 1, r.last + 1).filter(q => q.lazy) :
     r.type === 'group' && r.sig && r.sig.lazy ? [r.sig] : []);
 // template.html's dump format ({ t0, t1, signals: [{ name, w, t: [[ps, value]] }] }) -> WaveJSON with the time extension
@@ -1015,7 +1031,7 @@ const cycTime = (ups, iz, n) => (Number.isInteger(n) && iz + n >= 0 && iz + n < 
 // long at least; its ends on the rising edges ups (sorted, if any): the cycle of p and keep more kept, keep before the cycle
 // of q -> the parts kept, [[from, to], …] ([[a, b]]: no gap)
 function idleCuts(ts, a, b, idle, keep, ups = [], min = 0, busy = null) {
-  const out = [];
+  const out = [], [kb, ka] = Array.isArray(keep) ? keep : [keep, keep];
   let st, en;   // the starts and ends of what goes on: the changes, and the busy stretches (gapBusy) as a whole
   if (busy && busy.length) {
     const S = mergeSpans([...ts.map(t => [t, t]), ...busy]).filter(([p, q]) => q > a && p < b);
@@ -1025,23 +1041,33 @@ function idleCuts(ts, a, b, idle, keep, ups = [], min = 0, busy = null) {
   for (let i = 1; i < st.length; i++) {
     const p = en[i - 1], q = st[i];
     if (!(q - p >= idle)) continue;
-    let hs = p + keep, he = q - keep;
+    let hs = p + ka, he = q - kb;   // after the change, before the next
     if (ups.length) { const j = lastBefore(ups.length, k => ups[k], hs) + 1, k = lastBefore(ups.length, k => ups[k], he);
       hs = j < ups.length ? ups[j] : Infinity; he = k >= 0 ? ups[k] : -Infinity; }
-    if (he - hs > 0 && he - hs >= min && hs > from) { out.push([from, hs]); from = he; }
+    // a gap that starts where the last one ended (keep 0, no clock to round to): one with it, no part of no length but
+    // the leading [a, a] (as keepCuts); it was left uncut, and the idle before the first change kept (review 2026-11-21 B-09)
+    if (he - hs > 0 && he - hs >= min && hs >= from) { if (hs > from || !out.length) out.push([from, hs]); from = he; }
   }
   out.push([from, b]);
-  return out;
+  return out.every(([p, q]) => q <= p) ? [[a, b]] : out;   // nothing left to show: no gap
 }
 // a gap's length: clock cycles (a number, "16") or a time ("2us"; model units when the waves have no time)
 const gapLen = (v, cyc) => (/^\s*[\d.]+(e[-+]?\d+)?\s*$/i.test(String(v ?? '')) ? +v * cyc : parseT(v));
+// keep before : after a change or a stretch ("2:4", each cycles or a time; one value: the same on both sides) -> [before, after],
+// NaN where one does not read
+const keepPair = (v, cyc) => { if (Array.isArray(v)) return v.length === 2 ? v.map(x => gapLen(x, cyc)) : [NaN, NaN];   // [2, 4] as "2:4"
+  const m = /^([^:]*):([^:]*)$/.exec(String(v ?? ''));
+  return m ? [gapLen(m[1], cyc), gapLen(m[2], cyc)] : [gapLen(v, cyc), gapLen(v, cyc)]; };
+const keepOk = v => keepPair(v, 1).every(n => isFinite(n) && n >= 0);
 // the signals the gaps follow (setting gapSignals: full paths, names or * patterns; none: []), one row per path (the first);
 // the clock they count cycles of (gapClock): gapRefs(rows, gapClock)[0]
-function gapRefs(rows, list) {
-  const ps = prefixes(list), rx = ps.filter(p => p.includes('*')).map(glob), at = new Set(ps.filter(p => !p.includes('*'))), seen = new Set();
+function gapRefs(rows, list, loaded = true) {
+  // a row ƒ is its expression's text: a * there is a product, no pattern (B-21)
+  const pat = p => p.includes('*') && !p.startsWith('ƒ ');
+  const ps = prefixes(list), rx = ps.filter(pat).map(glob), at = new Set(ps.filter(p => !pat(p))), seen = new Set();
   const abs = r => (r.src && r.src.abs) || r.full;
   const hit = r => at.has(r.full) || at.has(r.name) || at.has(abs(r)) || rx.some(x => x.test(r.full) || x.test(abs(r)));
-  return ps.length ? rows.filter(r => r.type === 'sig' && r.tr && hit(r) &&
+  return ps.length ? rows.filter(r => r.type === 'sig' && (r.tr || !loaded) && hit(r) &&
     !seen.has(r.full) && seen.add(r.full)) : [];
 }
 // a signal in a gap [p, q): its rising edges (kind "rise"), falling ("fall"), both ("edges"), or changes ("any"; a bus: its
@@ -1086,10 +1112,11 @@ function partPeriod(clk) {
 // cycle; ups: its edges, min: the shortest gap (two cycles), when it has any there
 function gapLens(S, clk, a, b, cycle) {
   const per = partPeriod(clk);   // a large dump's busy clock: its period from its summary, no edges to put the ends of a gap on
-  if (per) return { idle: gapLen(S.gapIdle, per), keep: Math.max(0, gapLen(S.gapKeep, per) || 0), ups: [], min: 2 * per };
+  const keep = c => keepPair(S.gapKeep, c).map(k => Math.max(0, k || 0));   // [before, after]
+  if (per) return { idle: gapLen(S.gapIdle, per), keep: keep(per), ups: [], min: 2 * per };
   const ups = clk ? riseTimes(clk) : [], u = ups.filter(t => t >= a && t <= b), d = u.slice(1).map((t, i) => t - u[i]).sort((x, y) => x - y);
   const cyc = d.length ? d[d.length >> 1] : cycle, ok = d.length > 0;
-  return { idle: gapLen(S.gapIdle, cyc), keep: Math.max(0, gapLen(S.gapKeep, cyc) || 0), ups: ok ? ups : [], min: ok ? 2 * cyc : 0 };
+  return { idle: gapLen(S.gapIdle, cyc), keep: keep(cyc), ups: ok ? ups : [], min: ok ? 2 * cyc : 0 };
 }
 // gaps around stretches of time (the matches of expressions; sorted, apart): between two of them for idle or longer, the
 // stretch from keep after the one to keep before the next is left out, and before the first and after the last up to the
@@ -1097,11 +1124,12 @@ function gapLens(S, clk, a, b, cycle) {
 // any), the first at or after and the last at or before -> the parts kept, [[from, to], …]
 function keepCuts(spans, a, b, idle, keep, ups = [], min = 0) {
   const out = [], S = spans.filter(([p, q]) => q >= a && p <= b), n = ups.length, edge = (t, strict) => lastBefore(n, k => ups[k], t, strict);
+  const [kb, ka] = Array.isArray(keep) ? keep : [keep, keep];   // before a stretch, after it (gapKeep "2:4")
   let from = a;
   for (let i = 0; i <= S.length; i++) {
     const first = !i, last = i === S.length, p = first ? a : S[i - 1][1], q = last ? b : S[i][0];
     if (!(q - p >= idle)) continue;
-    let hs = first ? a : p + keep, he = last ? b : q - keep;
+    let hs = first ? a : p + ka, he = last ? b : q - kb;
     if (n && !first) { const j = edge(hs, true) + 1; hs = j < n ? ups[j] : Infinity; }
     if (n && !last) { const k = edge(he); he = k >= 0 ? ups[k] : -Infinity; }
     if (he - hs > 0 && he - hs >= min && hs >= from) { out.push([from, hs]); from = he; }
@@ -1382,15 +1410,18 @@ function* vcdRead(opts = {}, size = 0) {
     if (n <= VCD_SAME) log.push({ level, line: at != null ? lineAt(at) : null, msg }); };
   const fail = (at, msg) => { const line = lineAt(at), e = new Error(`${msg} (line ${line})`); e.line = line; throw e; };
   const upTo = () => { const s = i; for (let x = word(); x && x !== '$end'; x = word()); return text.slice(s, w0).trim(); };   // the words to $end
-  const decls = new Map(), scope = [], kinds = {};   // path -> {path, name, scope, kind, depth, enum, ds: [[code, [msb, lsb] | null, size, glued bit]]}
+  const scope = [], ups = [], kinds = {};   // ups: whether the scopes open have a name
+  const decls = new Map();   // path -> {path, name, scope, kind, depth, enum, ds: [[code, [msb, lsb] | null, size, glued bit]]}
   const codes = new Map();   // id code -> its widest size (0: a text; events too: a value of theirs is no stranger)
   const tables = {}; let pending = null;   // the enum tables of an FST as VCD text (fst2vcd -e, sva vcd): handle -> {value: label}
   // the header: $scope / $var / $upscope / $timescale / $attrbegin up to $enddefinitions
   for (;;) {
     const w = word(), at = w0; if (!w) fail(text.length, 'no $enddefinitions: not a VCD, or its header is cut off');
     if (w === '$enddefinitions') { word(); break; }
-    if (w === '$scope') { const kind = word(), n = word(); word(); scope.push(n); if (kind !== 'module') kinds[scope.join('.')] = kind; }
-    else if (w === '$upscope') { word(); if (!scope.length) note('warning', at, 'upscope', '$upscope without its $scope'); scope.pop(); }
+    // (one without a name: a level of its own in the paths' nesting, no part of them, as the tools read it: review 2026-11-22 B-08)
+    if (w === '$scope') { const t = []; for (let x = word(); x && x !== '$end'; x = word()) t.push(x);
+      ups.push(!!t[1]); if (t[1]) { scope.push(t[1]); if (t[0] !== 'module') kinds[scope.join('.')] = t[0]; } }
+    else if (w === '$upscope') { word(); if (!ups.length) note('warning', at, 'upscope', '$upscope without its $scope'); else if (ups.pop()) scope.pop(); }
     else if (w === '$timescale') { const t = upTo().replace(/\s+/g, ''), m = /^(\d+)(s|ms|us|ns|ps|fs|as|zs)$/.exec(t);
       unit = m ? +m[1] * VCD_UNIT[m[2]] : 1; info.timescale = m ? t : null;
       if (!m) note('warning', at, 'timescale', `$timescale "${t}" not understood: a step of 1 ps taken`); }
@@ -1442,12 +1473,14 @@ function* vcdRead(opts = {}, size = 0) {
   const vars = [...decls.values()];
   for (const v of vars) {
     const ds = v.ds, key = p => (p ? p.join(':') : '');
-    if (!ds.some(d => d[3]) && ds.every(d => key(d[1]) === key(ds[0][1]))) { v.width = ds[0][2]; v.members = ds.map(d => [d[0], null]); }
+    if (!ds.some(d => d[3]) && ds.every(d => key(d[1]) === key(ds[0][1]))) { v.width = ds[0][2]; v.members = ds.map(d => [d[0], null]);
+      const r = ds[0][1]; if (r && !v.kind && Math.abs(r[0] - r[1]) + 1 === v.width && !(r[0] === v.width - 1 && r[1] === 0)) v.range = r; }
     else {
       const ps = ds.map(([k, p, n]) => [k, p || [n - 1, 0]]), ix = ps.flatMap(x => x[1]);
       const lo = ix.reduce((a, b) => Math.min(a, b)), hi = ix.reduce((a, b) => Math.max(a, b));
       const asc = ps.some(x => x[1][0] < x[1][1]), pos = i => (asc ? hi - i : i - lo);   // ascending ([0:3] [4:7]): index 0 on the left
       v.width = hi - lo + 1; v.members = ps.map(([k, p]) => [k, [pos(p[0]), pos(p[1])]]);
+      if (asc) v.range = [lo, hi]; else if (lo) v.range = [hi, lo];   // the declared range, not [w-1:0]: an assertion's select names bits by it
     }
     const seen = new Set(); v.members = v.members.filter(x => !seen.has(x[0] + ' ' + key(x[1])) && seen.add(x[0] + ' ' + key(x[1])));
     v.codes = [...new Set(v.members.map(x => x[0]))];   // each code once: its changes counted once for the budget
@@ -1553,9 +1586,17 @@ function* vcdRead(opts = {}, size = 0) {
   const changes = v => v.codes.reduce((s, k) => s + (count.get(k) || 0), 0);
   const order = vars.slice().sort((a, b) => a.depth - b.depth);   // stable: declaration order inside a level
   const keep = new Set(); let used = 0;
-  // the levels nearest the top, as many as fit
+  // the levels nearest the top, as many of their signals as fit: the ones with fewer changes first, one too busy for the budget alone
+  // is left out (a clock declared first left every other signal of the dump out: review 2026-11-22 B-04)
   if (only) for (const v of vars) { if (only.has(v.path) || only.has(v.path.slice(v.path.lastIndexOf('.') + 1))) keep.add(v); }
-  else for (const v of order) { const n = changes(v); if (used + n > budget && keep.size) break; keep.add(v); used += n; }
+  else {
+    const lv = new Map(); for (const v of order) { if (!lv.has(v.depth)) lv.set(v.depth, []); lv.get(v.depth).push(v); }
+    for (const vs of lv.values()) {
+      const by = vs.map((v, i) => [changes(v), i, v]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+      for (const [n, , v] of by) if (used + n <= budget) { keep.add(v); used += n; }
+    }
+    if (!keep.size && order.length) keep.add(order.reduce((a, b) => (changes(b) < changes(a) ? b : a)));
+  }
   // the transitions of the variables kept: per id code, then per variable (codes merged, bits put together)
   const raw = new Map(); for (const v of keep) for (const k of v.codes) raw.set(k, []);
   let t0 = null, t1 = 0;
@@ -1581,7 +1622,7 @@ function* vcdRead(opts = {}, size = 0) {
       return out;
     }
     const ev = v.codes.length === 1 ? raw.get(v.codes[0]) : v.codes.flatMap(k => raw.get(k)).sort((a, b) => a[0] - b[0]);
-    for (const [t, x] of ev) put(t, v.kind === 'real' ? vcdReal(x) : v.kind === 'string' ? x : vcdHex(x, v.width));
+    for (const [t, x] of ev) put(t, v.kind === 'real' ? vcdReal(x) : v.kind === 'string' ? vcdUnesc(x) : vcdHex(x, v.width));
     return out;
   };
   // WaveJSON: groups by scope in declaration order
@@ -1590,7 +1631,7 @@ function* vcdRead(opts = {}, size = 0) {
   for (const v of shownVars) {
     let key = '';
     for (const p of v.scope) { const k2 = key ? key + '.' + p : p; if (!node.has(k2)) { const g = [p]; node.get(key).push(g); node.set(k2, g); } key = k2; }
-    const s = { name: v.name, path: v.path, tv: tvOf(v) }; if (v.width > 1) s.width = v.width; if (v.kind) s.kind = v.kind;
+    const s = { name: v.name, path: v.path, tv: tvOf(v) }; if (v.width > 1) s.width = v.width; if (v.range) s.range = v.range; if (v.kind) s.kind = v.kind;
     if (lazy) s.lazy = v.codes;
     if (v.enum) s.enum = v.enum; else if (v.num) s.radix = 'signed';
     node.get(key).push(s);
@@ -1617,6 +1658,21 @@ function* vcdRead(opts = {}, size = 0) {
 }
 // the signals of vcdToWave's WaveJSON, out of their groups
 const vcdSignals = a => a.flatMap(x => (Array.isArray(x) ? vcdSignals(x.slice(1)) : [x]));
+// a VCD string value with its escapes read (\040 a space, \n, \x41, \303\251 the bytes of é; as tools/vcd2wavedrom.py
+// vcd_unescape and sva fst: review 2026-11-22 B-06)
+const VCD_ESC = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11 };
+const vcdUnesc = s => {
+  if (!s.includes('\\')) return s;
+  const out = [], enc = new TextEncoder();
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] !== '\\' || i + 1 >= s.length) {
+      const c = s.codePointAt(i); if (c > 127) { out.push(...enc.encode(String.fromCodePoint(c))); if (c > 0xffff) i++; } else out.push(c); continue; }
+    const m = /^(?:[xX]([0-9a-fA-F]{1,2})|([0-7]{1,3})|([\s\S]))/.exec(s.slice(i + 1, i + 5)); i += m[0].length;
+    if (m[1]) out.push(parseInt(m[1], 16)); else if (m[2]) out.push(parseInt(m[2], 8) & 255);
+    else { const e = VCD_ESC[m[3]]; if (e != null) out.push(e); else out.push(...enc.encode(m[3])); }
+  }
+  return new TextDecoder().decode(new Uint8Array(out));
+};
 // a VCD vector value in w digits: a shorter one extended with 0, or x / z; a longer one its last w
 const vcdExt = (b, w) => (b.length < w ? (b[0] === 'x' || b[0] === 'z' ? b[0] : '0').repeat(w - b.length) + b : b.length > w ? b.slice(b.length - w) : b);
 // a real as written (r1.5, rinf, r-inf, rnan) -> its number as gfmt prints it (15 digits); not a number: as written (the
@@ -1966,8 +2022,9 @@ function svLookupKey(paths, p, tops = new Set()) {
   if (hasKey(paths, p)) return p;
   const k = p.indexOf('.');
   if (k > 0 && tops.has(p.slice(0, k)) && hasKey(paths, p.slice(k + 1))) return p.slice(k + 1);
-  const base = p.replace(/(\.?\[-?\d+\])+$/, '');
-  return base !== p ? svLookupKey(paths, base, tops) : null;
+  const base = p.replace(/(\.?\[-?\d+\])+$/, ''); if (base !== p) return svLookupKey(paths, base, tops);
+  const inst = p.replace(/\[-?\d+\](?=\.)/g, '');   // an element of an instance array (u_arr[0].state): the types name the array (B-51)
+  return inst !== p ? svLookupKey(paths, inst, tops) : null;
 }
 const svLookup = (paths, p, tops) => { const k = svLookupKey(paths, p, tops); return k != null ? paths[k] : null; };
 // a dump's path as the types name it: the longest prefix of the map ({"top.dut_i": "dut"}: top.dut_i.state -> dut.state)
@@ -2781,8 +2838,9 @@ const TIPS = {
   '.gview': ['The waves themselves with the gaps cut out: scroll and zoom them, every change of a gap setting shows at once; a picture saved is what ' +
     'you see', ['gv']],
   '.bgi': ['A gap where nothing changes this long: clock cycles (16) or a time (2us); the waves follow as you type'],
-  '.bgk': ['Kept after a change and before the next one: cycles or a time'], 'act:gapvx': ['The waves in continuous time again', ['gv']],
-  '.gi': ['A gap where nothing changes this long: clock cycles (16) or a time (2us)'], '.gk': ['Kept after a change and before the next one: cycles or a time'],
+  '.bgk': ['Kept round a change: cycles or a time; "2:4" two before it and four after'], 'act:gapvx': ['The waves in continuous time again', ['gv']],
+  '.gi': ['A gap where nothing changes this long: clock cycles (16) or a time (2us)'],
+  '.gk': ['Kept round a change (before it, when apart): cycles or a time; "2:4" two before and four after'],
   'm:gref': ['The gaps follow the changes of these signals only (marked // in the names); none: of every signal in the picture'],
   'm:grefx': ['The gaps by every signal in the picture again'],
   'm:gbyx': ['The waves no more cut to the matches of expressions (✂ off in their list)'],
@@ -3206,10 +3264,15 @@ class Bar {
       !e.target.closest('.names, .sva')) { e.preventDefault(); r.classList.add('wv-drop'); } }, own);
     r.addEventListener('dragleave', e => { if (!r.contains(e.relatedTarget)) r.classList.remove('wv-drop'); }, own);
     r.addEventListener('drop', e => {
-      r.classList.remove('wv-drop'); const it = [...(e.dataTransfer.items || [])].find(x => x.kind === 'file');
-        if (!it || e.target.closest('.names, .sva')) return;
-      e.preventDefault(); const f = it.getAsFile(), h = it.getAsFileSystemHandle ? it.getAsFileSystemHandle() : null;
-      if (f && /\.json$/i.test(f.name)) v.loadState(f, h); else if (f) v.openDump(f, h);
+      r.classList.remove('wv-drop'); const its = [...(e.dataTransfer.items || [])].filter(x => x.kind === 'file');
+      if (!its.length || e.target.closest('.names, .sva')) return;
+      e.preventDefault();
+      const all = its.map(it => ({ f: it.getAsFile(), h: it.getAsFileSystemHandle ? it.getAsFileSystemHandle() : null })).filter(x => x.f);
+      // a dump and its saved view (x.vcd + x.view.json) dropped together: the dump, then the view over it, whatever order they
+      // came in (review 2026-11-22 B-20: the first only, a view before its dump "applied to no dump yet")
+      const isJson = x => /\.json$/i.test(x.f.name), dump = all.find(x => !isJson(x)), view = all.find(isJson);
+      if (dump) { const p = v.openDump(dump.f, dump.h); if (view) p.then(nv => (nv || v).loadState(view.f, view.h)); }
+      else if (view) v.loadState(view.f, view.h);
     }, own);
     v.sfile = r.querySelector('input.sfile');
     v.sfile.addEventListener('change', () => { const f = v.sfile.files[0]; v.sfile.value = ''; if (f) v.loadState(f); });
@@ -3674,7 +3737,11 @@ class Notes {
     const v = this.v; // time and signal of a bookmark (a marker's time, a group's name): on Enter / leaving the field
     const T = e.target, li = T.closest('li'), bm = li && v.bms.find(x => x.n === +li.dataset.n);
     if (li && li.dataset.k != null && T.matches('input.mt')) { const m = v.umarks[+li.dataset.k], t = m && v.parseWhen(T.value, m.t);
-      if (!m) return; if (t == null || !isFinite(t)) { T.value = v.when(m.t); v.bad(T); return; } m.t = t; v.setMarks(); return; }
+      if (!m) return; if (t == null || !isFinite(t)) { T.value = v.when(m.t); v.bad(T); return; }
+      // a time outside these waves: at their end, said (a bookmark's field clamps, the marker's took any: review 2026-11-22 B-18)
+      m.t = Math.min(Math.max(t, v.M.t0), v.M.t1);
+      if (m.t !== t) v.toast(`${v.when(t)} is outside these waves (${v.when(v.M.t0)} … ${v.when(v.M.t1)}): the marker at the end`);
+      v.setMarks(); return; }
     if (li && li.dataset.k != null && T.matches('input.msig')) { const k = +li.dataset.k;
       v.run({ op: 'marker', id: k + 1, signal: T.value.trim() || null }).then(r => { if (!r[0].error) return;
         T.value = v.umarks[k].signal || ''; v.bad(T); v.toast(r[0].error); }); return; }
@@ -3688,8 +3755,13 @@ class Notes {
       if (bm.t < v.t0 || bm.t > v.t0 + v.span) v.center(bm.t);
       v.changed(true);
     } else if (T.matches('input.sig')) {   // a full path or a name; empty: the time axis
-      const val = T.value.trim(), r = val && (v.sigByPath(val) || v.M.rows.find(x => x.type === 'sig' && x.name === val));
+      const val = T.value.trim(), named = val && !v.sigByPath(val) ? v.M.rows.filter(x => x.type === 'sig' && x.name === val) : [];
+      const r = val && (v.sigByPath(val) || named[0]);
       if (val && !r) { T.value = bm.signal || ''; v.bad(T); return; }
+      // a name of several signals: not the first of them in silence (review 2026-11-22 B-22)
+      if (named.length > 1) { T.value = bm.signal || ''; v.bad(T);
+        v.toast(`${val}: ${named.length} signals (${named.slice(0, 3).map(x => x.full).join(', ')}${named.length > 3 ? ', …' : ''}): ` +
+          'give the full path'); return; }
       bm.signal = r ? r.full : null; v.changed(true);
     }
   }
@@ -3818,6 +3890,7 @@ class WaveView {
     Object.assign(this, this.loadBookmarks()); root.waveView = this;   // this.bms, this.arrows, this.umarks
     this.markers = this.pageMarks.concat(this.umarks);
     this.build(); this.fit();
+    if (this.bmMerged) { this.log('info', this.bmMerged); this.saveBookmarks(); }   // a page built again: said, the copy of now kept
     if (opts.from != null || opts.to != null) { // initial view window (Fit still shows everything); an end that is no time: as not given
       const end = (k, d) => { const t = opts[k] == null ? d : tOf(opts[k]); if (isFinite(t)) return t; said.push(noTime(k, null, opts[k])); return d; };
       const a = end('from', M.t0), b = end('to', M.t1);
@@ -4326,6 +4399,7 @@ class WaveView {
       this.cntEl.textContent = badRe ? 'bad regex' : terms.length ? (n ? `${n} found` : 'no match') + (out ? ` · ${out} outside Only` : '') +
         (miss.length ? ` · ${miss.length} not in the page` : '') : '';
       this.cntEl.classList.toggle('none', badRe || (!!terms.length && !n));
+      if (this.qEl) this.qEl.classList.toggle('bad', badRe);   // the field of a pattern that is none (review 2026-11-22 B-22)
       if (miss.length) { const why = this.M.src.meta.omitted.why === 'dumpBudget' ? `past the dumpBudget (${this.S.dumpBudget} changes) of the page's ` +
           'reader: open the dump with a larger budget' : '"show": false in the config: set it true and make html again';
         this.cntEl.dataset.tip = ''; this.cntEl.dataset.ttl = `In the dump, not in this page (${why}):\n` + miss.slice(0, 12).map(r => r.full).join('\n') +
@@ -4370,7 +4444,7 @@ class WaveView {
   parseIn(v, sel, at = false) {   // at: a time on the waves (the cursor), where c147 is cycle 147's edge
     v = String(v ?? '').trim();
     if (!v) return undefined;
-    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return parseFloat(v) * (this.M.timed && sel ? UNIT_PS[sel.value] : 1) - (at ? this.tickOff() : 0);
+    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * (this.M.timed && sel ? UNIT_PS[sel.value] || 1 : 1)) - (at ? this.tickOff() : 0);
     const c = /^(?:c|cycle\s*)(-?\d+)$/i.exec(v);   // c147: the rising edge of cycle 147 of the cycles' clock (the band off: the clock found)
     if (c) { const d = at && this.cycData(true); return d ? cycTime(d.ups, d.iz, +c[1]) ?? undefined : undefined; }
     return this.M.timed ? parseT(v) : undefined;
@@ -4394,8 +4468,9 @@ class WaveView {
   }
   syncCursorFields(force) { // the fields show the cursor and the span, except while one is being typed in
     if (!this.ctEl) return;
-    const show = (inp, sel, t) => { if (force || document.activeElement !== inp) inp.value = String(Number((t / (this.M.timed &&
-      sel ? UNIT_PS[sel.value] : 1)).toPrecision(7))); };
+    // every digit down to the waves' resolution (7 digits put the cursor at 123456789 ns as 123456800: review 2026-11-22 B-17)
+    const show = (inp, sel, t) => { if (force || document.activeElement !== inp) inp.value = String(fsRound(t / (this.M.timed &&
+      sel ? UNIT_PS[sel.value] || 1 : 1))); };
     show(this.ctEl, this.cuEl, this.cursor + this.tickOff()); show(this.csEl, this.cuEl, this.span);
     this.ctSaid = `${this.ctEl.value}|${this.cuEl && this.cuEl.value}`;
   }
@@ -4451,7 +4526,7 @@ class WaveView {
   // the radix of a signal (a row or its path; one of RADIX, null: the page's) and hidden rows (signals, modules: all of
   // them), from the right button's menu; kept in this browser and in the saved state
   setRadix(row, radix, quiet = false) {   // quiet: no save / render / draw (a loop that does them once after)
-    if (typeof row === 'string') row = this.sigPool().find(r => r.type === 'sig' && r.full === row); else if (row && row.orig) row = row.orig;
+    if (typeof row === 'string') row = this.sigByPath(row); else if (row && row.orig) row = row.orig;
     if (!row || row.type !== 'sig') return this;
     if (!('radix0' in row)) row.radix0 = row.radix;
     if (row.dupOf) row.enum = isRadix(radix) ? undefined : row.enum0;   // a copy of an enum in a radix: the numbers under the names
@@ -4460,7 +4535,7 @@ class WaveView {
   }
   // a bus drawn analog (a step plot, n rows high; true: 3, 0 / false: as a bus; null: the page's own), kept like the radix
   setAnalog(row, n, quiet = false) {   // a bus only: a 1-bit signal has no values to plot (null: back to its own)
-    if (typeof row === 'string') row = this.sigPool().find(r => r.type === 'sig' && r.full === row); else if (row && row.orig) row = row.orig;
+    if (typeof row === 'string') row = this.sigByPath(row); else if (row && row.orig) row = row.orig;
     if (!row || row.type !== 'sig' || (n && (row.width || 1) < 2 && row.kind !== 'real')) return this;
     if (!('analog0' in row)) row.analog0 = row.analog;
     if (n == null) { row.analog = row.analog0; this.analogs.delete(row.full); } else { row.analog = n || false; this.analogs.set(row.full, n || false); }
@@ -4515,8 +4590,9 @@ class WaveView {
     if (!st || typeof st !== 'object' || Array.isArray(st) || st.wavelens !== 'state') throw new Error(st &&
       st.signal ? 'WaveDrom waves, not a saved viewer state (open them as a page)' : 'not a saved viewer state');
     const bad = stateKinds(st); if (bad) throw new Error(bad);   // before anything is applied: never half of it (B-45)
-    if (!(st.version <= STATE_VERSION)) this.log('warning', `a state of version ${st.version} (this viewer reads ${STATE_VERSION}): what it does not know is ` +
-      'left out');
+    if (st.version != null && !(st.version <= STATE_VERSION)) {
+      this.log('warning', `a state of version ${st.version} (this viewer reads ${STATE_VERSION}): what it does not know is left out`);
+    }
     // a colour this browser does not read ("blu", B-86) is left out, the rest of its entry kept: said once, no error
     const noCol = Object.entries(st.paint && typeof st.paint === 'object' ? st.paint : {}).filter(([, c]) => !colorOk(c)).map(([p, c]) => `paint ${p}: ${c}`);
     for (const k of ['bookmarks', 'arrows', 'markers', 'spans', 'groups']) for (const x of Array.isArray(st[k]) ? st[k] : [])
@@ -4527,7 +4603,11 @@ class WaveView {
     for (const x of this.extraState) if (st[x.key] !== undefined) {
       try { const r = await x.set(st[x.key]); if (Array.isArray(r)) r.forEach(p => miss.add(String(p))); } catch (e) { this.toast(`${x.key}: ${e.message}`); } }
     if (st.dups !== undefined) { this.setDups(st.dups).forEach(p => miss.add(p)); this.saveRows(); }   // first: all that follows may name a copy
-    const sigs = new Set(this.sigPool().map(r => r.full));
+    // then the buses shown bit by bit: a group, a colour, a radix names their bits (review 2026-11-22 B-13: a bit in your group went)
+    if (st.bits !== undefined) {
+      this.bitsOpen = new Set((Array.isArray(st.bits) ? st.bits : []).map(String).filter(p => isVec(this.sigByPath(p)) || (miss.add(p), false)));
+      this.ugMemo = null; this.rowsStale = true; this.saveRows(); }
+    const pool = new Set(this.sigPool().map(r => r.full)), sigs = { has: p => pool.has(p) || !!this.sigByPath(p) };   // (a bit: "data[3]")
     if (st.groups !== undefined) {   // a group of the same name stays the same object: its rows, folding and selection stay
       // a group found by its uid (undo's, over a rename), else by its name
       const old = new Map(this.ugroups.map(g => [g.name, g])), byUid = new Map(this.ugroups.filter(g => g.uid).map(g => [g.uid, g]));
@@ -4552,8 +4632,14 @@ class WaveView {
     if (C.toolAt !== undefined) this.setToolAt(C.toolAt ?? null, { only: !this.undoing });
     if (C.cursorStrip !== undefined) this.setCursorStrip(C.cursorStrip, { only: !this.undoing });
     if (C.cursorStripAt !== undefined) this.setStripAt(C.cursorStripAt, { only: !this.undoing });   // (0.53's states)
-    const gk = GAP_KEYS.filter(k => C[k] !== undefined);
-    if (gk.length) this.setGaps(Object.fromEntries(gk.map(k => [k, C[k]])), true);   // null: the clock found (not the page's)
+    // a keep that does not read (a state's "2:x", a list not of two) left out and said, not 0 on a side (review 2026-11-21 B-15);
+    // [2, 4] as "2:4"
+    const keepIn = v => (Array.isArray(v) && v.length === 2 ? `${v[0]}:${v[1]}` : v);
+    if (C.gapKeep != null && !keepOk(C.gapKeep)) {
+      this.log('warning', `the setting gapKeep: ${JSON.stringify(C.gapKeep)} not taken (cycles or a time, "2:4" before:after)`);
+    }
+    const gk = GAP_KEYS.filter(k => C[k] !== undefined && !(k === 'gapKeep' && C[k] !== null && !keepOk(C[k])));
+    if (gk.length) this.setGaps(Object.fromEntries(gk.map(k => [k, k === 'gapKeep' ? keepIn(C[k]) : C[k]])), true);   // null: the clock found (not the page's)
     const ck = CYC_KEYS.filter(k => C[k] !== undefined);
     if (ck.length) this.setCycles(Object.fromEntries(ck.map(k => [k, C[k]])));   // null: the clock found, the first edge (not the page's)
     if (C.sort !== undefined || C.sortIgnore !== undefined) {
@@ -4588,8 +4674,6 @@ class WaveView {
     if (st.radix !== undefined || st.analog !== undefined) this.saveRows();   // once (renderNames and draw: find() below)
     if (st.order !== undefined) { this.order = ownOrder(st.order); this.orderWas = null; this.rowsStale = true; this.saveRows(); }
     if (st.hidden !== undefined) { this.hiddenRows = new Set((st.hidden || []).filter(p => seen(p))); this.rowsStale = true; this.saveRows(); }
-    if (st.bits !== undefined) { this.bitsOpen = new Set((st.bits || []).map(String).filter(p => seen(p) && isVec(this.sigByPath(p)))); this.rowsStale = true;
-      this.saveRows(); }
     // the highlight after the bits (a bit of a bus shown bit by bit: its row); a path not found (a bit of a bus folded) left out, said
     if (C.highlight !== undefined) { const pk = this.picks = hlPick(M, C.highlight, this.rowPool().concat(this.ugRows().filter(r => r.type === 'group')));
       const got = new Set([...pk.keys()].flatMap(r => [r.full, r.name]));
@@ -4692,16 +4776,26 @@ class WaveView {
         const m = `${name}: of other waves (${fit.found} of the ${fit.named} signals and modules it names are here): not applied · r applies it`;
         this.toast(m); this.log('warning', m, { items: fit.miss.slice(0, 50) }); return null;
       }
-      const miss = await this.setState(j);
+      const miss = await this.setState(j), out = this.marksOutside();
       this.undoTick();   // the load is one step to undo
       if (handle && handle.then) handle = await handle.catch(() => null);
       if (typeof file !== 'string') this.keepState(handle || { name, getFile: async () => file });
       this.toast((`${name} ` +
-          `loaded${miss.length ? ` · not in these waves: ${miss.length} (${miss.slice(0, 3).join(', ')}${miss.length > 3 ? ', …' : ''})` : ''}`));
-      this.log(miss.length ? 'warning' : 'ok', `${name} loaded${miss.length ? `: ${miss.length} not in these waves, left out` : ''}`, { items: miss });
+          `loaded${miss.length ? ` · not in these waves: ${miss.length} (${miss.slice(0, 3).join(', ')}${miss.length > 3 ? ', …' : ''})` : ''}` +
+          `${out ? ` · ${out}` : ''}`));
+      this.log(miss.length || out ? 'warning' : 'ok', `${name} loaded${miss.length ? `: ${miss.length} not in these waves, left out` : ''}` +
+        `${out ? `; ${out}` : ''}`, { items: miss });
       return miss;
     } catch (e) { const m = e.json ? e.message : `${file.name || 'state'}: ${e.message}`;
       this.toast(m); this.logError(e, `cannot load: ${m}`); return null; }
+  }
+  // the marks past these waves' ends: kept (other waves may have them), not drawn, said by what brought them (a state of a longer
+  // run loaded on a shorter one, review 2026-11-22 B-15) -> '' none
+  marksOutside() {
+    const { t0, t1 } = this.M, off = t => isFinite(t) && (t < t0 || t > t1), n = (k, c) => (c ? [`${c} ${k}${c === 1 ? '' : 's'}`] : []);
+    const bm = this.bms.filter(b => off(b.t)).length, mk = this.umarks.filter(m => off(m.t)).length;
+    const sp = this.spans.filter(s => (s.from > t1 || s.to < t0)).length, parts = [...n('bookmark', bm), ...n('marker', mk), ...n('span', sp)];
+    return parts.length ? `${parts.join(', ')} outside these waves (${this.when(t0)} … ${this.when(t1)}): kept, not shown` : '';
   }
   // the last state loaded, for Reload (r): on the viewer's element, so a dump read after it keeps it; a browser's handle in its
   // database too, for the next page (no more than a button until a click lets it read)
@@ -4824,9 +4918,11 @@ class WaveView {
         panel = keep && this.fsmPanelOf(), runs = keep && this.runsOf();
       this.runsTo = undefined;
       if (this.runsP) this.runsP.close(true);   // its listeners go with it (the root is emptied)
+      if (keep) this.undoTick();   // what was done last, on the history that goes on
       this.destroy(); root.innerHTML = '';
       const v = new WaveView(root, r.doc, opts); v.panelBox = this.panelBox;   // the panels open where they were
-      if (st) { delete st.title; if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); }
+      if (st) { await v.ready;   // its own undo base first (the page's edits), then the state kept, then the history of before: ctrl+Z
+        delete st.title; if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); v.undoTake(this); }
       else if (piece) {
         try { await v.setState(Object.assign({}, piece, { wavelens: 'state' })); } catch (e) { v.logError(e, `${file.name}: its view: ${e.message}`); } }
       if (cmpAgain) v.comparePick({ file: cmpAgain.file, name: cmpAgain.name, show: cmpAgain.run });   // B picked again: Compare compares it (as shown)
@@ -4903,7 +4999,7 @@ class WaveView {
       return this; }
     const st = this.state(), root = this.root, opts = this.opts, panel = this.fsmPanelOf();
     this.destroy(); root.innerHTML = '';
-    const v = new WaveView(root, doc, opts); v.panelBox = this.panelBox; delete st.title; await v.setState(st);
+    const v = new WaveView(root, doc, opts); v.panelBox = this.panelBox; delete st.title; await v.ready; await v.setState(st); v.undoTake(this);
     v.fsmPanelAgain(panel);   // the FSM panel: its new FSMs
     v.toast(`${what}: labels or fields for ${n} signal${n === 1 ? '' : 's'}${said}`); v.log('ok', `labels or fields for ${n} signal${n === 1 ? '' : 's'}`);
     return v;
@@ -4915,7 +5011,8 @@ class WaveView {
   async reloadDump() {
     const d = this.opts.dumpSrc; if (!d) { this.toast('R: no dump read here: Open… first'); return this; }
     try { const f = d.handle ? await d.handle.getFile() : d.file; return this.openDump(f, d.handle, true); }
-    catch (e) { this.toast('cannot read it again (pick it with Open…): ' + e.message); return this; }
+    catch (e) { const gone = /NotReadable|NotFound|NotAllowed/.test(e.name || '');   // the browser's own text says nothing of what to do
+      this.toast('cannot read it again: ' + (gone ? 'the file changed since it was picked, or was moved: pick it again with Open…' : e.message)); return this; }
   }
   // ⟳ (R): everything read from a file again, from where it was last read, whether it changed or not: the dump (the view kept)
   // and then the plugins' files (sva.js: every assertion file with a source here, edits of the page replaced) -> the viewer
@@ -5031,6 +5128,7 @@ class WaveView {
   }
   renderHint() { const h = this.root.querySelector('.hint'); if (h) h.textContent = [this.hintBase, ...this.hints].join(' · '); }
   savePaint() {
+    if (this.noSave) return;
     try { if (this.painted.size) localStorage.setItem(this.paintKey, JSON.stringify(Object.fromEntries(this.painted)));
       else localStorage.removeItem(this.paintKey); } catch (e) { /* private mode */ }
     if (this.unpaintBtn) this.unpaintBtn.hidden = !this.painted.size;
@@ -5254,8 +5352,8 @@ class WaveView {
   arrow(from, to, opts = {}) { this.arrows.push(...arNorm([Object.assign({ from, to }, opts)])); this.saveBookmarks(); this.renderNotes(); this.draw();
     return this; }
   // JSON for a config file / WaveJSON (t in model units: ps for timed waves, else cycles); defaults are left out
-  bookmarks() { return this.bms.map(b => Object.fromEntries(Object.entries({ n: b.n, t: b.t, at: b.at, signal: b.signal, label: b.label, text: b.text,
-    color: b.color, lift: b.lift || null, top: b.top, link: b.link }).filter(([, v]) => v != null && v !== ''))); }
+  bookmarks(list = this.bms) { return list.map(b => Object.fromEntries(Object.entries({ n: b.n, t: b.t, at: b.at, signal: b.signal, label: b.label,
+    text: b.text, color: b.color, lift: b.lift || null, top: b.top, link: b.link }).filter(([, v]) => v != null && v !== ''))); }
   // a bookmark's link: the section of its view on this page (mkhtml.py: <h2 id=view>) and that view's viewer -> {h, view}
   linkTarget(l) {
     const h = l && document.getElementById(l.view), w = h && [...VIEWS].find(x => x !== this && x.root.dataset.wave &&
@@ -5269,8 +5367,8 @@ class WaveView {
     if (x) T.view.goBm(x); else if (T.view && b.link.bookmark) T.view.toast(`no bookmark ${b.link.bookmark} here`);
     return T;
   }
-  arrowList() {
-    return this.arrows.map(a => Object.fromEntries(Object.entries({ from: a.from, to: a.to, shape: a.shape, head: a.head === '>' ? null : a.head,
+  arrowList(list = this.arrows) {
+    return list.map(a => Object.fromEntries(Object.entries({ from: a.from, to: a.to, shape: a.shape, head: a.head === '>' ? null : a.head,
       line: a.line === 'solid' ? null : a.line,
       color: a.color, label: a.label }).filter(([k, v]) => v != null && (v !== '' || k === 'head'))));   // head "" = no head
   }
@@ -5286,7 +5384,7 @@ class WaveView {
     return this.spans.filter(s => t >= s.from && t <= s.to && on(s)).map(s => line(s.label || 'span', s.from, s.to)).concat(marks).filter(Boolean).join('\n');
   }
   timeMarks() { return this.extraMarks.flatMap(f => plugSafe(f, this, 'a plugin\'s marks', null) || []); }   // what the plugins mark on the waves now
-  spanList() { return this.spans.map(s => Object.fromEntries(Object.entries({ from: s.from, to: s.to, label: s.label, color: s.color,
+  spanList(list = this.spans) { return list.map(s => Object.fromEntries(Object.entries({ from: s.from, to: s.to, label: s.label, color: s.color,
     signals: s.signals && s.signals.length ? [...s.signals] : null }).filter(([, x]) => x != null && x !== ''))); }
   groupList() { return this.ugroups.map(g => Object.fromEntries(Object.entries({ name: g.name, signals: [...g.signals], color: g.color,
     divider: g.divider || null })
@@ -5303,19 +5401,48 @@ class WaveView {
       if (o && typeof o === 'object') {   // stored with the page's measures of then: the page rebuilt with others, its new pairs (yours kept)
         const now = JSON.stringify(this.M.measures || []), um = typeof o.meas === 'string' && o.meas !== now ?
           remeasure(markNorm(o.markers), jsonOr(o.meas) || [], this.M.measures) : markNorm(o.markers);
+        // stored with the page's bookmarks, arrows and spans of then (o.page): the page built again with others (a new run, an
+        // "at" event elsewhere) gives its new ones in place of the ones of then you did not change; yours stay (B-12 of the
+        // review of 2026-11-22: the browser's copy kept a bookmark at the old run's time)
+        const then = o.page && typeof o.page === 'object' ? o.page : null, cur = then && this.pageNotes(), merged = [];
+        const mix = (mine, old, nw, key, what) => {
+          const J = JSON.stringify, was = new Map((old || []).map(x => [key(x), J(x)])), out = [], kept = new Set(), took = [];
+          for (const x of mine || []) { if (was.has(key(x)) && was.get(key(x)) === J(x)) continue; out.push(x); kept.add(key(x)); }
+          for (const x of nw) if (!kept.has(key(x))) { out.push(x); if (!was.has(key(x)) || was.get(key(x)) !== J(x)) took.push(key(x)); }
+          for (const [k] of was) if (!nw.some(x => key(x) === k) && !kept.has(k)) took.push(k);
+          if (took.length) merged.push(`${what} ${took.join(', ')}`);
+          return out;
+        };
+        let bl = o.bookmarks, al = o.arrows, sl = o.spans;
+        if (then && JSON.stringify(then) !== JSON.stringify(cur)) {
+          if (o.bookmarks !== undefined) bl = mix(o.bookmarks, then.bookmarks, cur.bookmarks, b => b.n, 'bookmarks').sort((a, b) => a.n - b.n);
+          if (o.bookmarks !== undefined) al = mix(o.arrows, then.arrows, cur.arrows, a => `${a.from}→${a.to}`, 'arrows');
+          if (o.spans) sl = mix(o.spans, then.spans, cur.spans, s => `${s.from}…${s.to}`, 'spans');
+          if (merged.length) this.bmMerged = `the page was built again: its ${merged.join('; ')} taken from it, yours kept`;
+        }
         return Object.assign(o.bookmarks === undefined ? Object.assign(page, { umarks: um }) :
-          { bms: bmNorm(o.bookmarks), arrows: arNorm(o.arrows, o.bookmarks), umarks: um }, { spans: o.spans ? spanNorm(o.spans) : page.spans });
+          { bms: bmNorm(bl), arrows: arNorm(al, bl), umarks: um }, { spans: sl ? spanNorm(sl) : page.spans });
       }
     } catch (e) { /* no storage: page bookmarks */ }
     return page;
   }
+  // the page's own bookmarks, arrows and spans as this browser's copy writes them (what a rebuilt page is compared with)
+  pageNotes() { const bms = bmNorm(this.M.bookmarks || []);
+    return { bookmarks: this.bookmarks(bms), arrows: this.arrowList(arNorm(this.M.arrows || [], bms)), spans: this.spanList(spanNorm(this.M.spans || [])) }; }
   // this browser's copy; bms false (Clear): the markers only, so the page's bookmarks come back on reload
   saveBookmarks(bms = true) {
+    if (this.noSave) return;   // (what another tab wrote, taken here)
+    // after a Clear nothing of the bookmarks is kept (the page's come back on reload) till one is added again; the spans and the
+    // markers are the copy's as before (review 2026-11-22 B-19: the spans left it, any marker put an empty list in it)
+    if (!bms) this.bmCleared = true;
+    if (this.bms.length || this.arrows.length) this.bmCleared = false;
+    bms = !this.bmCleared;
     try {
       const o = bms ? { bookmarks: this.bookmarks(), arrows: this.arrowList(), markers: this.markList(), spans: this.spanList() } :
-        { markers: this.markList() };
+        { markers: this.markList(), spans: this.spanList() };
       o.meas = JSON.stringify(this.M.measures || []);   // the page's measures these markers began from (loadBookmarks)
-      if (!bms && !o.markers.length) localStorage.removeItem(this.bmKey); else localStorage.setItem(this.bmKey, JSON.stringify(o));
+      if (bms) o.page = this.pageNotes();   // and its bookmarks, arrows, spans: a page built again is merged with them (B-12)
+      if (!bms && !o.markers.length && !o.spans.length) localStorage.removeItem(this.bmKey); else localStorage.setItem(this.bmKey, JSON.stringify(o));
     } catch (e) { /* private mode */ }
     if (this.runsP) this.runsP.windows();   // the Runs panel's spans as they are now
   }
@@ -5324,7 +5451,7 @@ class WaveView {
   parseWhen(str, ref) {
     const v = String(str).trim().replace(/^cycle\s*/i, '');
     const u = (UNITS.find(([f]) => (Math.abs(ref) || 1) >= f) || UNITS[UNITS.length - 1])[0];   // fmtExact's unit: 0 is "0 ps", not fs (B-85)
-    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return parseFloat(v) * u;
+    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * u);
     return parseT(v);
   }
   // the bookmark, arrow, marker and group lists under the waves (Notes), the names column (Names); while view.run
@@ -5653,7 +5780,7 @@ class WaveView {
   // the values at the start of each cell (as vcd2wavedrom.py samples), buses as "=" with their text in the radix shown
   toWaveDrom(a = this.t0, b = this.t0 + this.span, rows = null) {
     const { sigs, clk } = this.wdRows(rows);
-    this.wdCut = null;
+    this.wdCut = null; this.wdLost = 0;
     let cuts = this.cutsOf(a, b, sigs), ng = cuts.length - 1;
     const kept = cuts.reduce((n, [p, q]) => n + q - p, 0);
     let cells = clk ? clk.tr.filter(o => o.k === '1' && o.t >= a && o.t < b).map(o => o.t) : [], cellT = 0;
@@ -5662,6 +5789,13 @@ class WaveView {
       let step = Infinity; for (let i = 1; i < ts.length; i++) step = Math.min(step, ts[i] - ts[i - 1]);
       cellT = step = isFinite(step) ? Math.max(step, kept / 512) : kept / 64;
       cells = []; for (const [p, q] of cuts) { if (cells.length) cells.push(null); for (let t = p; t < q && cells.length < 512; t += step) cells.push(t); }
+      // what a cell longer than a pulse does not show: the changes of each signal between two cells' starts, but the one its value
+      // is of at the next (review 2026-11-22 B-03: a pulse narrower than a cell went with no word)
+      const on = cells.filter(t => t !== null);
+      const at = r => t => { const i = lastLE(r.tr, t); return i < 0 ? 'x' : r.tr[i].k + (r.tr[i].raw ?? r.tr[i].v ?? ''); };
+      for (const r of sigs) { const val = at(r); for (let k = 0; k < on.length; k++) {
+        const t1 = k + 1 < on.length ? on[k + 1] : b, n = r.tr.filter(o => o.t > on[k] && o.t < t1).length;
+        if (n > 1) this.wdLost += n - (val(on[k]) === val(t1) ? 0 : 1); } }
     } else {   // the cells in a stretch left out (gaps): one null, a '|'
       let j = 0; cells = cells.reduce((out, t) => { while (j < ng && t >= cuts[j + 1][0]) j++;
         if (j < ng && t >= cuts[j][1]) { if (out[out.length - 1] !== null) out.push(null); } else out.push(t); return out; }, []);
@@ -5699,7 +5833,9 @@ class WaveView {
       foot: { text: (clk && !cellT ? `one cell per ${clk.full || clk.name} cycle` : `one cell per ${this.fmtLen(cellT, 1, cellT || 1)}`) +
         (ng ? `, | : ${ng} idle stretch${ng === 1 ? '' : 'es'} left out (` + cuts.slice(1).map(([q], i) => this.fmtLen(q - cuts[i][1], (q - cuts[i][1]) / 100,
           q - cuts[i][1])).join(', ') + ')' : '') + (this.wdCut ? `; the first ${WD_CELLS} cycles of a range to ${this.fmt(this.wdCut.asked,
-          (this.wdCut.asked - a) / 1000, this.wdCut.asked - a)}` : '') }, config: { hscale: 1 } };
+          (this.wdCut.asked - a) / 1000, this.wdCut.asked - a)}` : '') + (this.wdLost ? `; ${this.wdLost} change${this.wdLost === 1 ? '' : 's'} ` +
+        'shorter than a cell left out' : '') + (clk && !cellT && cells.length && cells[0] > a ? `; from the first rising edge, ${this.fmt(cells[0],
+          (b - a) / 1000, b - a)}` : '') }, config: { hscale: 1 } };
   }
   screenRows() {
     const top = this.oy || 0, h = this.hc || 0, hdr = this.hdrH;
@@ -5755,7 +5891,9 @@ class WaveView {
     const many = [...VIEWS].filter(x => x.root.isConnected).length > 1, h = hashOf({ t: o.t == null ? null : this.M.timed ? `${trimNum(o.t / 1000)}ns` : o.t,
       sel: o.sel, view: many ? this.editKey() : null, bm: o.bm });
     const tab = /^vscode-webview:/.test(location.protocol) && this.opts.dumpSrc;
-    return (tab ? this.opts.dumpSrc.name : location.href.replace(/#.*$/, '')) + h;
+    // (a name with spaces or other letters in quotes, as the link's reader takes it: vscode/links.js, review 2026-11-22 B-73)
+    const L = tab && G.WAVELENS_LINK, n = tab ? (L && L.name === this.opts.dumpSrc.name ? L.link : this.opts.dumpSrc.name) : '';
+    return (tab ? (/^[\w./\\~+@%=,-]+$/.test(n) ? n : `"${n}"`) : location.href.replace(/#.*$/, '')) + h;
   }
   copyText(t) { try { navigator.clipboard.writeText(t).then(() => this.toast('copied: ' + t), () => this.toast(t)); } catch (e) { this.toast(t); } }
   copyKey() {   // ctrl+C / yy: while searching it ends the search; else the selected signal (or the highlighted ones) to the clipboard
@@ -5804,7 +5942,7 @@ class WaveView {
   async needWhole(rows, what, inPart = false) {
     await this.need(rows);
     const M = this.M, S = this.S, sigs = new Set();
-    for (const r0 of rows) { const q = r0.orig || r0, r = q.dupOf || q.of || q;
+    for (const r0 of rows) { const q = r0.orig || r0, r = wholeOf(M, q.dupOf || q.of || q);
       if (r.type === 'sig') sigs.add(r);
       else if (r.type === 'group' && r.sig && !r.sig.struct) sigs.add(r.sig);   // a packed struct of the types: its own signal
       else if (r.type === 'group' && r.sig) M.rows.slice(M.rows.indexOf(r) + 1, r.last + 1).filter(k => k.type === 'sig').forEach(k => sigs.add(k)); }
@@ -6383,6 +6521,8 @@ Object.assign(WaveView.prototype, {
       for (const k of ['gapSignals', 'gapAux']) o[k] = g[k].filter(x => !fs.includes(x));
       if (key === 'gapClock') o.gapClock = on ? sig0.full : null; else { if (on) o[key].push(...fs); if (fs.includes(g.gapClock)) o.gapClock = null; }
       if (key === 'gapAux' && on && g.gapCount === 'off') o.gapCount = 'clock';   // counted: its counts in the picture
+      // gaps by a signal while ✂ cuts the waves to expressions: ✂ off (either), else its gaps: true was dropped (B-31)
+      if (key === 'gapSignals' && on && this.extraKeep && this.extraKeep.by().length) this.extraKeep.off();
       this.setGaps(o); };
     // an item: its keys from TIPS beside it; a tip of its own (title) when TIPS has none
     const b = (m, label, tip) => { const k = (TIPS['m:' + m] || [])[1];
@@ -6481,12 +6621,17 @@ Object.assign(WaveView.prototype, {
         b('png', 'Save image as PNG') + b('svg', 'Save image as SVG') + '<hr>' + b('wdjson', 'Save as WaveDrom') + b('wdcopy', 'Copy WaveDrom') +
         (this.M.timed ? b('wlpiece', 'Save as WaveLens (JSON)') : ''));
     // the gaps: a submenu (its settings, the role of the signals clicked, a reset)
+    const kp = String(gp.gapKeep ?? '').split(':');   // keep "2:4": before and after apart (the menu's second field)
     const gapsB = menuSub('subh', gn(),
       (`<div class="mi gp"><label><input type="checkbox" class="gon"${gp.gaps ? ' checked' : ''}> <span class="gn">${gn()}</span></label>` +
         `<label><input type="checkbox" ` +
         `class="gview"${gp.gapView ? ' checked' : ''}> on the waves</label></div><div class="mi gp"><span>idle ` +
         `<input class="gi" value="${esc(gp.gapIdle)}" aria-label="idle this long: clock cycles or a time"> keep <input class="gk" ` +
-        `value="${esc(gp.gapKeep)}" aria-label="kept around a change: clock cycles or a time"></span></div>`) +
+        `value="${esc(kp[0])}" aria-label="kept around a change (before it, when apart): clock cycles or a time">` +
+        `<span class="gk2w"${kp.length > 1 ? '' : ' hidden'}>` +
+        ` after <input class="gk2" value="${esc(kp[1] ?? kp[0])}" aria-label="kept after a change: clock cycles or a time"></span></span>` +
+        ` <label title="Keep one length before a change and another after it (a trigger's pre- and post-capture)">` +
+        `<input type="checkbox" class="gkx"${kp.length > 1 ? ' checked' : ''}> before and after apart</label></div>`) +
       (`<div class="mi gp"><span>${gby ? `✂ ${gby} expression${gby === 1 ? '' : 's'} <button type="button" class="gx" data-m="gbyx" ` +
         `aria-label="the gaps of the expressions off">✕</button>` : nref ? `by ${nref} signal${nref === 1 ? '' : 's'} <button type="button" class="gx" ` +
         `data-m="grefx" aria-label="the gaps by the signals drawn">✕</button>` : 'by the signals drawn'}` +
@@ -6644,12 +6789,16 @@ Object.assign(WaveView.prototype, {
     if (qfEl) qfEl.addEventListener('input', () => { const k = el.querySelector('select:not(.gcnt)').value; if (k === 'q' || k === 'sq') fixed(k); });
     el.addEventListener('input', e => { if (e.target.type === 'color' && sigs.length) { sigs.forEach(r => this.painted.set(r.full, e.target.value));
       this.savePaint(); this.renderNames(); this.draw(); } });
+    const gk2 = () => { const w = el.querySelector('.gk2w'); return w && !w.hidden ? el.querySelector('.gk2') : null; };   // keep after, when apart
     el.addEventListener('change', e => {   // the gaps: kept for this viewer, the menu stays open
       if (!e.target.closest('.gp')) return;
       const gon = el.querySelector('.gon'), gv = el.querySelector('.gview'), only = el.querySelector('.gonly');
       if (e.target === gv && gv.checked) gon.checked = true;   // on the waves: the gaps on
+      if (e.target.matches('.gkx')) { el.querySelector('.gk2w').hidden = !e.target.checked;   // keep before and after apart, or one again
+        const k = el.querySelector('.gk'), kp2 = k.value.split(':');   // a pair typed in the first: its two halves (review B-14)
+        if (e.target.checked) { k.value = kp2[0]; el.querySelector('.gk2').value = kp2[1] ?? kp2[0]; } }
       clearTimeout(this.gapTypeT);
-      this.setGaps({ gaps: gon.checked, gapView: gv.checked, ...this.gapFields(el.querySelector('.gi'), el.querySelector('.gk')),
+      this.setGaps({ gaps: gon.checked, gapView: gv.checked, ...this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), false, gk2()),
         ...(only ? { gapOnly: only.checked } : {}), gapCount: el.querySelector('.gcnt').value });
       for (const x of el.querySelectorAll('.gn, .gh')) x.textContent = gn();
     });
@@ -6667,8 +6816,8 @@ Object.assign(WaveView.prototype, {
       el.querySelector('.mkc').addEventListener('change', e => this.run({ op: 'marker', id: mkId, color: e.target.value }));
     }
     el.addEventListener('input', e => {   // idle, keep: as they are typed, on the waves at once
-      if (!e.target.matches('.gi, .gk') || !this.gapLive()) return;
-      this.gapType(() => this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), true));
+      if (!e.target.matches('.gi, .gk, .gk2') || !this.gapLive()) return;
+      this.gapType(() => this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), true, gk2()));
     });
     menuKeys(el, done, subs);
     // Windows sends contextmenu on the release of the button: by then this menu is under the pointer (no browser menu over it)
@@ -6955,7 +7104,8 @@ Object.assign(WaveView.prototype, {
   closeMenu() {
     if (this.askAc) { this.askAc.abort(); this.askAc = null; } this.askPlace = null;   // a box that follows its row (bookmarkKey)
     if (!this.menuEl) return;
-    this.menuEl.remove(); this.menuEl = null;
+    // (null before it goes: the change its own removal fires comes back here, review 2026-11-22 B-21)
+    const el = this.menuEl; this.menuEl = null; el.remove();
     document.removeEventListener('pointerdown', this.offMenu, true); window.removeEventListener('blur', this.offMenu);
   },
 });
@@ -6982,6 +7132,10 @@ const barKeep = (v, part) => {
   for (const w of VIEWS) if (w !== v && w.root.isConnected) w.barReload();
 };
 G.addEventListener('storage', e => { if (e.key === BARKEY || e.key === null) for (const w of VIEWS) if (w.root.isConnected) w.barReload(); });
+// another tab of the page wrote this viewer's copy (its bookmarks and markers; its groups, hidden rows, radix …; its paint): taken,
+// so the work of one tab is not overwritten by the other's whole copy (review 2026-11-22 B-16)
+G.addEventListener('storage', e => {
+  for (const w of VIEWS) if (w.root.isConnected && e.key && [w.bmKey, w.rowsKey, w.paintKey].includes(e.key)) w.storeReload(e.key); });
 // the horizontal scroll bar at the foot of the waves in sight (the setting scrollbar): its track all of the waves (the gaps on
 // the waves: the cut-out axis, as the window shows it), its thumb the window. A drag moves the window, a click on the track (its
 // lowest 4 px: the rest of the strip lets the clicks through to the last row, B-20) brings the window's middle there; while it is
@@ -7052,10 +7206,11 @@ Object.assign(WaveView.prototype, {
     this.bitsOpen = new Set(Array.isArray(o.bits) ? o.bits.map(String) : []);
     if (Array.isArray(o.dups)) this.setDups(o.dups);
     this.deltas = o.deltas !== undefined ? !!o.deltas : (this.M.measures || []).length > 0;   // a page with measurements: their Δ shown
-    for (const [p, n] of Object.entries(o.analog || {})) { const r = this.sigPool().find(x => x.type === 'sig' && x.full === p);
+    const at = p => this.sigPool().find(x => x.type === 'sig' && x.full === p) || (/\[\d+\]$/.test(p) && this.sigByPath(p)) || null;   // a bit of a bus too
+    for (const [p, n] of Object.entries(o.analog || {})) { const r = at(p);
       if (r) { if (!('analog0' in r)) r.analog0 = r.analog; r.analog = n || false; this.analogs.set(p, n); }
       else if (p.startsWith('ƒ ')) this.analogs.set(p, n); }
-    for (const [p, rx] of Object.entries(o.radix || {})) { const r = this.sigPool().find(x => x.type === 'sig' && x.full === p);
+    for (const [p, rx] of Object.entries(o.radix || {})) { const r = at(p);
       if (r && isRadix(rx)) { r.radix0 = r.radix; r.radix = rx; if (r.dupOf) r.enum = undefined; this.radixes.set(p, rx); }
       else if (!r && p.startsWith('ƒ ') && isRadix(rx)) this.radixes.set(p, rx); }   // an expression's row (sva.js): it takes it when it is made
     // a colour of a copy not here (a copy's bits removed before B-31 left theirs: the next copy of that name took them): out, quietly
@@ -7143,7 +7298,25 @@ Object.assign(WaveView.prototype, {
       if (base) this.dupPut(base, p.n); else if (!this.dups.has(id)) bad.push(id); }
     return bad;
   },
+  // this browser's copy as another tab wrote it now (storage event): its part here, nothing written back
+  async storeReload(key) {
+    if (this.undoing || PTR.down || this.held) { setTimeout(() => this.root.isConnected && this.storeReload(key), 300); return; }   // a drag, a batch: after it
+    this.noSave = true;
+    try {
+      if (key === this.bmKey) { const x = this.loadBookmarks(); Object.assign(this, { bms: x.bms, arrows: x.arrows, umarks: x.umarks, spans: x.spans });
+        this.markers = this.pageMarks.concat(this.umarks); this.renderNotes(); this.draw(); }
+      else if (key === this.paintKey) { this.painted.clear(); this.loadPaint(); this.renderNames(); this.draw(); }
+      else {
+        let o = {}; try { o = JSON.parse(localStorage.getItem(this.rowsKey) || '{}') || {}; } catch (e) { o = {}; }
+        await this.setState({ wavelens: 'state', version: STATE_VERSION, dups: o.dups || [], bits: o.bits || [], radix: o.radix || {}, analog: o.analog || {},
+          groups: o.groups || [], hidden: o.hidden || [], deltas: !!o.deltas, order: o.order || {} });
+      }
+    } catch (err) { this.logError(err, `what another tab kept was not read: ${err.message}`); } finally { this.noSave = false; }
+    if (this.undoCur != null) this.undoCur = this.undoPart();   // not a step of this tab's history
+    this.log('info', 'this view changed in another tab of the page: taken here', { quiet: true });
+  },
   saveRows() {
+    if (this.noSave) return;
     try {
       const order = Object.keys(this.order).length ? this.order : (this.orderWas && this.orderWas.order) || {};   // a sort's drop: kept aside (B-21)
       if (this.radixes.size || this.hiddenRows.size || Object.keys(order).length || this.analogs.size ||
@@ -8189,10 +8362,13 @@ Object.assign(WaveView.prototype, {
     for (const [c, v] of [['.bgi', g.gapIdle], ['.bgk', g.gapKeep]]) { const i = el.querySelector(c); if (i !== document.activeElement) i.value = v ?? ''; }
   },
   // idle and keep as typed, in the menu or on the bar: as a number where it reads as one; quiet: a value not done yet leaves them
-  gapFields(gi, gk, quiet) {
+  // gk2: keep after a change, apart from gk (before it): gapKeep "before:after"; gk alone may say "2:4" too (the bar's field)
+  gapFields(gi, gk, quiet, gk2 = null) {
     const val = inp => { const v = inp.value.trim(); return /^[\d.]+(e[-+]?\d+)?$/i.test(v) ? +v : v; };
-    const idle = val(gi), keep = val(gk), ok = [gapLen(idle, 1) > 0, gapLen(keep, 1) >= 0];
-    if (!quiet) { if (!ok[0]) this.bad(gi); if (!ok[1]) this.bad(gk); }
+    if (gk2 && !quiet && gk.value.includes(':')) { const [b, a] = gk.value.split(':'); gk.value = b; gk2.value = a; }   // a pair in the first (B-14)
+    const idle = val(gi), k1 = val(gk), k2 = gk2 && val(gk2), keep = gk2 ? (String(k1) === String(k2) ? k1 : `${k1}:${k2}`) : k1;
+    const ok = [gapLen(idle, 1) > 0, keepOk(keep)];
+    if (!quiet) { if (!ok[0]) this.bad(gi); if (!ok[1]) { this.bad(gk); if (gk2) this.bad(gk2); } }
     return { ...(ok[0] ? { gapIdle: idle } : {}), ...(ok[1] ? { gapKeep: keep } : {}) };
   },
   // one setGaps a little after the last key
@@ -8285,8 +8461,13 @@ const idOk = (x, what) => { if (x != null && x !== 'all' && !isNum(x)) fail(`id:
   `not ${JSON.stringify(x)}; a new one: no id`); };
 
 const cmdColor = a => { if (a.color && !colorOk(a.color)) fail(`"${a.color}" is no colour`); return a.color || null; };
-command('cursor', 't', 'the cursor to t; the window follows', (v, a) => { v.setCursor(cmdTime(v, a.t)); return { t: v.cursor }; });
-command('cursor2', 't', 'the second cursor at t (null: none)', (v, a) => { v.setCursor2(a.t == null ? null : cmdTime(v, a.t)); return { t: v.cursor2 }; });
+// the time a cursor went to, outside: true when the one asked is past the waves' ends (a marker there is refused: review 2026-11-22 B-63)
+const saidOutside = (asked, got) => ({ t: got, ...(asked != null && got != null && Math.abs(asked - got) > 1e-9 * Math.max(1, Math.abs(asked)) ?
+  { outside: true } : {}) });
+command('cursor', 't', 'the cursor to t; the window follows -> {t, outside: true when t is past the waves (it goes to their end)}', (v, a) => {
+  const t = cmdTime(v, a.t); v.setCursor(t); return saidOutside(t, v.cursor); });
+command('cursor2', 't', 'the second cursor at t (null: none)', (v, a) => { const t = a.t == null ? null : cmdTime(v, a.t); v.setCursor2(t);
+  return saidOutside(t, v.cursor2); });
 command('view', 'from? to? at? span?', 'the window: from … to, or span around at (default the cursor)', (v, a) => {
   const full = v.M.t1 - v.M.t0;
   if (a.from != null || a.to != null) {
@@ -8321,7 +8502,8 @@ command('bookmark', 'n? t? signal? text? label? color? lift? top? link? go? dele
   'of the waves (a signal\'s or module\'s path; null: none; the view\'s own bookmarks take the row at the top); go: the waves to it as 1–9 go; ' +
   'delete: bookmark n goes ' +
   '(n "all": every one, with the arrows)', (v, a) => {
-  if (a.n != null && !(a.n === 'all' && a.delete) && !isNum(a.n)) fail(`n: a bookmark number (1, 2 …), not ${JSON.stringify(a.n)}`);
+  if (a.n != null && !(a.n === 'all' && a.delete) && !(isNum(a.n) && Number.isInteger(+a.n) && +a.n >= 1 && +a.n <= 1e6))
+    fail(`n: a bookmark number (1, 2 …), not ${JSON.stringify(a.n)}`);
   if (a.delete) {
     if (a.n === 'all') { v.bms = []; v.arrows = []; v.changed(true); return { deleted: 'all' }; }
     const b = v.bms.find(x => x.n === +a.n); if (!b) fail(`no bookmark ${a.n} (there are: ${nums(v)})`);
@@ -8466,6 +8648,7 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
     if (s.bit != null && s.of && !w.bitsOpen.has(s.of.full)) { w.setBits(s.of, true, true); w.saveRows(); }   // a bit of a bus folded: shown
     if (s.anc.some(id => w.collapsed.has(id))) { s.anc.forEach(id => w.collapsed.delete(id)); w.foldTouched = true; }
     w.select(s); w.renderNamesNow(); w.draw();
+    if (w.sel !== s) w.toast(`${s.full} is hidden (or left out by Only): not selected`);   // (USAGE: said: review 2026-11-22 B-22)
     if (w.vis.includes(s) && !w.inSight(s)) w.centerRow(s);
   }
   w.draw();
@@ -8896,25 +9079,34 @@ command('find', 'query case? word? regex? highlight? open? mask?', 'the find fie
 const gapLenOk = (x, zero) => (typeof x === 'number' || typeof x === 'string') && (n => isFinite(n) && (zero ? n >= 0 : n > 0))(gapLen(x, 1));
 function gapsOk(a) {
   for (const k of ['on', 'only', 'view']) if (a[k] != null && typeof a[k] !== 'boolean') fail(`gaps: ${k}: true or false`);
-  for (const [k, lo] of [['idle', 'more than 0'], ['keep', null]]) if (a[k] !== undefined && !gapLenOk(a[k], !lo))
-    fail(`gaps: ${k}: clock cycles${lo ? ` (${lo})` : ''} or a time ("100ns"), not ${JSON.stringify(a[k])}`);
+  if (a.idle !== undefined && !gapLenOk(a.idle, false)) fail(`gaps: idle: clock cycles (more than 0) or a time ("100ns"), not ${JSON.stringify(a.idle)}`);
+  if (a.keep !== undefined && !((typeof a.keep === 'number' || typeof a.keep === 'string') && keepOk(a.keep)))
+    fail(`gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not ${JSON.stringify(a.keep)}`);
   if (a.count != null && !GAP_COUNTS.includes(a.count)) fail(`gaps: count: one of ${GAP_COUNTS.join(', ')}, not ${JSON.stringify(a.count)}`);
   for (const k of ['signals', 'aux']) if (a[k] != null && typeof a[k] !== 'string' && !(Array.isArray(a[k]) && a[k].every(s => typeof s === 'string')))
     fail(`gaps: ${k}: names or * patterns (a list, or a text with commas), not ${JSON.stringify(a[k])}`);
   if (a.clock != null && typeof a.clock !== 'string') fail(`gaps: clock: a signal's name, not ${JSON.stringify(a.clock)}`);
 }
 command('gaps', 'on? idle? keep? signals? clock? aux? only? count? view? reset?', 'the gaps of the picture and WaveDrom (the menu\'s Gaps): on, ' +
-  'idle and keep (cycles or a time), the signals they follow, the clock they count, aux (changes counted), only, count (clock edges off), view (on the ' +
-  'waves too); reset. Expressions with gap (expr) have them on, gapBy says which; on or view false, or reset, takes it off them', (v, a) => {
+  'idle and keep (cycles or a time; keep "2:4": two before a change, four after), the signals they follow, the clock they count, ' +
+  'aux (changes counted), only, count (clock edges off), view (on the waves too); reset. Expressions with gap (expr) have them on, ' +
+  'gapBy says which; on or view false, or reset, takes it off them', (v, a) => {
   gapsOk(a);
+  v.flushHeld();   // the rows as they are now (an expression's row ƒ the gaps follow, made in this run)
+  // a clock that is no 1-bit signal of the page: refused, nothing changed; the names that find no row: said (they were taken
+  // without a word, the gaps by every row, review 2026-11-21 B-27)
+  const all = [...v.M.rows, ...(v.rowsAll || v.allRows())];
+  if (a.clock != null) { const c = gapRefs(all, [a.clock], false)[0];   // (a row of a large dump not read yet too)
+    if (!c) fail(`gaps: clock: no signal ${JSON.stringify(a.clock)}`); if (c.width !== 1) fail(`gaps: clock: ${c.full} is not a 1-bit signal`); }
+  const missing = ['signals', 'aux'].flatMap(k => (a[k] != null ? prefixes(a[k]) : []).filter(n => !gapRefs(all, [n], false).length));
   if (a.reset) v.setGaps(null);
   const map = { on: 'gaps', idle: 'gapIdle', keep: 'gapKeep', signals: 'gapSignals', clock: 'gapClock', aux: 'gapAux', only: 'gapOnly', count: 'gapCount',
     view: 'gapView' };
   const o = Object.fromEntries(Object.entries(map).filter(([k]) => a[k] !== undefined).map(([k, g]) => [g, a[k]]));
   if (Object.keys(o).length) v.setGaps(o);
-  v.flushHeld();   // the rows as they are now (an expression's row ƒ the gaps follow, made in this run)
+  v.flushHeld();
   const cut = v.gapParts(50);   // on the waves: what they leave
-  return { gaps: v.gapOpt(), ...(cut ? { cut } : {}) };
+  return { gaps: v.gapOpt(), ...(cut ? { cut } : {}), ...(missing.length ? { missing } : {}) };
 });
 command('cycles', 'on? clock? zero? reset?', 'the clock cycles in a band under the time axis (the menu\'s Cycles): on, the clock counted (a ' +
   '1-bit signal), zero: the time of cycle 0 (the rising edge at or after it), null the first edge; reset: as the page sets them', (v, a) => {
@@ -9031,6 +9223,13 @@ Object.assign(WaveView.prototype, {
     if (p === this.undoCur) return;
     this.undoS.push(this.undoCur); if (this.undoS.length > UNDO_N) this.undoS.shift();
     this.redoS = []; this.undoCur = p; this.undoShow();
+  },
+  // the history of the viewer before (⟳, a new dump over the view, the sources read again): it goes on; the base is what the kept
+  // state gave (review 2026-11-22 B-14: ctrl+Z took back the Only and the highlight that ⟳ itself restored)
+  undoTake(old) {
+    if (old && Array.isArray(old.undoS)) { this.undoS = [...old.undoS]; this.redoS = [...(old.redoS || [])]; }
+    this.undoCur = this.undoPart(); this.undoShow();
+    return this;
   },
   async undo(dir = -1) {   // -1: undo, 1: redo -> what changed back ('' nothing done)
     if (this.undoCur == null || this.undoing) return '';
@@ -9219,7 +9418,7 @@ Object.assign(WaveView.prototype, {
     for (const g of this.ugroups) {
       let c = cache.get(g);
       if (!c) { c = { row: { type: 'group', id: ++XID, user: true }, kids: new Map() }; cache.set(g, c); }
-      const gr = c.row, kids = g.signals.map(f => by.get(f)).filter(Boolean);
+      const gr = c.row, kids = g.signals.map(f => by.get(f) || (/\[\d+\]$/.test(f) ? this.sigByPath(f) : null)).filter(Boolean);   // a bit of a bus too
       Object.assign(gr, { name: g.name, path: '@' + g.name, full: '@' + g.name, title: g.divider ? 'a divider of your groups' :
         `your group: ${kids.length} signal${kids.length === 1 ? '' : 's'}` });
       if (g.divider) gr.cls = 'ugdiv'; else delete gr.cls;
@@ -9287,6 +9486,37 @@ if (typeof document !== 'undefined') {
   window.addEventListener('blur', undoLater);
   document.addEventListener('keydown', undoKey);
 }
+// a state with a revision's delta applied (tools/wavepage.py state_delta): {key: {"=": value} | {"+": [...], "-": [...]} |
+// {"{}": {k: v}, "x": [k]}}; a list's items by their JSON (a bookmark by its number too: the delta's wins), the rest as given
+function stateDelta(st, delta) {
+  const J = x => (Array.isArray(x) ? `[${x.map(J).join(',')}]` : x && typeof x === 'object' ?
+    `{${Object.keys(x).sort().map(k => JSON.stringify(k) + ':' + J(x[k])).join(',')}}` : JSON.stringify(x ?? null));
+  const out = Object.assign({}, st);
+  for (const [k, d] of Object.entries(delta || {})) {
+    if (!d || typeof d !== 'object') continue;
+    if ('=' in d) { out[k] = d['=']; continue; }
+    if ('+' in d || '-' in d) {
+      // a bookmark the delta changed (its number among the gone ones) is replaced; one of yours with the number of a new one
+      // keeps it, the new one takes the next free number
+      const gone = new Set((d['-'] || []).map(J)), add = d['+'] || [], bm = k === 'bookmarks';
+      const goneN = new Set((d['-'] || []).map(x => x && x.n).filter(n => n != null));
+      const list = (Array.isArray(out[k]) ? out[k] : []).filter(x => !gone.has(J(x)) && !(bm && x && goneN.has(x.n) && add.some(y => y && y.n === x.n)));
+      for (let x of add) {
+        if (list.some(y => J(y) === J(x))) continue;
+        if (bm && x && list.some(y => y && y.n === x.n)) x = Object.assign({}, x, { n: Math.max(...list.map(y => +y.n || 0)) + 1 });
+        list.push(x);
+      }
+      out[k] = k === 'bookmarks' ? list.sort((a, b) => a.n - b.n) : list;
+      continue;
+    }
+    if ('{}' in d || 'x' in d) {
+      const o = Object.assign({}, out[k] && typeof out[k] === 'object' && !Array.isArray(out[k]) ? out[k] : {}, d['{}'] || {});
+      for (const x of d.x || []) delete o[x];
+      out[k] = o;
+    }
+  }
+  return out;
+}
 let EDITS;
 function pageEdits() {
   if (EDITS !== undefined) return EDITS;
@@ -9333,8 +9563,16 @@ Object.assign(WaveView.prototype, {
   async applyEdits() {
     const E = pageEdits(), e = E && E[this.editKey()], key = 'wavelens.edits:' + this.storeId;
     if (!e || !e.state) return null;
-    let st = e.state, seen = false;
-    try { seen = localStorage.getItem(key) === String(e.rev); } catch (err) { /* no storage: all of it every time */ }
+    let st = e.state, seen = false, had = null;
+    try { had = localStorage.getItem(key); seen = had === String(e.rev); } catch (err) { /* no storage: all of it every time */ }
+    // a revision after the one this browser applied, with what each changed (viewedit.py's "deltas"): only that, over what
+    // you did here since — a bookmark of an agent added to yours, not your view replaced (review 2026-11-22 B-42)
+    const ds = !seen && had && Array.isArray(e.deltas) ? e.deltas : null, at = ds ? ds.findIndex(d => d && d.from === had) : -1;
+    if (at >= 0) {
+      let cur = this.state(); const keys = new Set();
+      for (const d of ds.slice(at)) { cur = stateDelta(cur, d.delta || {}); Object.keys(d.delta || {}).forEach(k => keys.add(k)); }
+      st = Object.fromEntries([...keys].filter(k => k in cur).map(k => [k, cur[k]]));
+    }
     const w = this.M.src && this.M.src.meta && this.M.src.meta.waves, stamp = x => String(x.rev).split('@')[1] || '';
     if (this.S.sharedMarkers && w && st.markers !== undefined && typeof WAVES !== 'undefined') {   // shared: the newest edits of the dump's markers win
       const best = Object.entries(E).filter(([k, x]) => x && x.state && x.state.markers !== undefined && WAVES[k] && WAVES[k].meta && WAVES[k].meta.waves === w)
@@ -9354,7 +9592,8 @@ Object.assign(WaveView.prototype, {
         this.center(this.cursor); this.draw(); }
       try { localStorage.setItem(key, String(e.rev)); } catch (err) { /* private mode */ }
       const cfg = String(e.rev).startsWith('cfg-');   // its config's state: no toast unless a name of it is not here
-      if (!seen && (!cfg || miss.length)) this.toast((cfg ? 'the config\'s state' : `the page's edits applied (${String(e.rev).split('@')[0]})`) +
+      if (!seen && (!cfg || miss.length)) this.toast((cfg ? 'the config\'s state' : `the page's edits applied (${String(e.rev).split('@')[0]}` +
+        `${at >= 0 ? `: ${Object.keys(st).join(', ')}, over yours` : ''})`) +
         (miss.length ? ` · not in these waves: ${miss.slice(0, 3).join(', ')}` : ''));
       if (!seen && miss.length) this.log('warning', `${cfg ? 'the config\'s state' : 'the page\'s edits'}: not in these waves: ${miss.join(', ')}`);
       return miss;
@@ -9366,7 +9605,8 @@ Object.assign(WaveView.prototype, {
 // WaveLens.live('8742:<token>' or 'http://127.0.0.1:8742/?token=…'); a page that carries the link (view_live writes
 // <script type="application/json" id="wavelens-live">{"port", "token"}</script>) or is opened with #wavelens-live=8742:<token>
 // connects by itself. The page says which viewers it has (POST /hello), takes commands as server-sent events (GET
-// /events: {rid, view, ops}) and answers each with the results of view.run (POST /reply). Plain-text bodies (no CORS
+// /events: {rid, view, ops}), says it starts each (POST /ack: the server may have withdrawn it) and answers it with the results of
+// view.run (POST /reply). Plain-text bodies (no CORS
 // preflight), the token in every request; the server listens on 127.0.0.1 only. No agent there: five tries, then the
 // button in the bar (○ live) tries again. WaveLens.live(null): off. The page's path is its file's, or WAVELENS_PATH (the VS Code
 // extension's tab: the dump's path on the host).
@@ -9388,7 +9628,7 @@ let liveT = 0;
 function liveHello() {   // the viewers again (a lazy one built, a dump opened): once per frame
   if (!LIVE.es || liveT) return;
   liveT = setTimeout(() => { liveT = 0; if (LIVE.es) livePost('hello', { path: G.WAVELENS_PATH || decodeURIComponent(location.pathname),
-    url: location.href.split('#')[0], title: document.title, views: liveViews() }); }, 0);
+    url: location.href.split('#')[0], title: document.title, views: liveViews(), ack: true }); }, 0);
 }
 function liveShow() {
   for (const v of VIEWS) {
@@ -9418,6 +9658,9 @@ function live(url) {
       let m = {}, results;
       try {
         m = JSON.parse(e.data);
+        // it starts: the server is told; withdrawn meanwhile (it took too long to come: the page's file has it), it is not run (B-59)
+        const a = await livePost('ack', { rid: m.rid }), j = a && a.ok ? await a.json().catch(() => null) : null;
+        if (j && j.go === false) return;
         const vs = [...VIEWS].filter(v => v.root.isConnected);
         const v = m.view != null && m.view !== '' ? vs.find(x => x.editKey() === m.view) : vs.length === 1 ? vs[0] : null;
         if (!v) fail(m.view ? `no viewer "${m.view}" here (${vs.map(x => x.editKey()).join(', ')})` : `${vs.length} viewers here: give view (${vs.map(x =>
@@ -9706,6 +9949,8 @@ Object.assign(WaveView.prototype, {
       `${f(doc.time.t0 ?? 0)} … ${f(doc.time.t1)}): nothing compared${still()}`); }
     if (!left.size && !mine.some(a => cmpFind(bs, byLeaf, a, scope))) {   // as sva diff: nothing to compare is no compare (the one before stays)
       this.picHold = null; return fail(`${nm}: none of these ${mine.length} signals is in it: nothing compared${still()}`); }
+    if (!brows.some(r => r.tr.length)) {   // as sva diff: a dump with no value change has nothing to compare (B-31 of review 2026-11-22)
+      this.picHold = null; return fail(`${nm}: no value change in it: nothing compared${still()}`); }
     this.cmpBack();   // these rows' own values again: compared with B, or the one before
     let differ = 0, missing = 0, omitted = 0; const byName = [];
     for (const a of mine) {
@@ -10830,7 +11075,9 @@ class Fsms {
   values(force = false) {
     const v = this.v; if (!force && this.valsAt === v.cursor) return; this.valsAt = v.cursor;
     for (const el of this.rowsEl.querySelectorAll('.mn.fs')) { const r = this.rows[+el.dataset.i][1], s = el.querySelector('.st');
-      const x = String(v.valueAt(r, v.cursor)); if (s.textContent !== x) s.textContent = x; }
+      // (a 1-bit enum by its label, as the States table: review 2026-11-22 B-85)
+      const x1 = String(v.valueAt(r, v.cursor)), x = (r.width || 1) === 1 && hasKey(fsmTable(r) || {}, x1) ? String(fsmTable(r)[x1]) : x1;
+      if (s.textContent !== x) s.textContent = x; }
     if (this.det && this.nowKey() !== this.detNow) this.detail(this.det, this.tab);
   }
   rowAt(i) { return this.rowsEl.querySelector(`.mn[data-i="${i}"]`); }
@@ -11714,9 +11961,13 @@ class Runs {
   // what a run is, the muted part of its second line: a slice's times, when kept, its size, its cases, its dump when another
   // than this one's (now: the dump on the disk)
   metaOf(r, f) {
-    const hm = s => (s || '').slice(0, 16).replace('T', ' '), me = this.v.runsNow && this.v.runsNow.name;
+    // the times kept are UTC (sva runs): shown in this machine's time (B-29 of review 2026-11-22)
+    const p2 = n => String(n).padStart(2, '0'), hm = s => { const d = new Date(s || '');
+      return isNaN(d) ? (s || '').slice(0, 16).replace('T', ' ') :
+        `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+    const me = this.v.runsNow && this.v.runsNow.name;
     const mb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
-    const when = r.now ? `${r.mtime ? new Date(r.mtime).toISOString().slice(0, 16).replace('T', ' ') + ' on the disk' : 'the dump on the disk'}` :
+    const when = r.now ? `${r.mtime ? hm(new Date(r.mtime).toISOString()) + ' on the disk' : 'the dump on the disk'}` :
       `kept ${hm(r.kept)}${r.source_mtime && Math.abs(Date.parse(r.source_mtime) - Date.parse(r.kept)) > 60000 ?
         ` of a dump of ${hm(r.source_mtime).slice(11)}` : ''}`;
     const size = r.now || r.slice ? r.bytes : r.source_bytes, sl = this.sliceOf(r) ? `slice ${f(r.slice.from)} … ${f(r.slice.to)}, from 0` : '';
@@ -12375,7 +12626,7 @@ const tips = { add: map => Object.assign(TIPS, map), of: tipOf };
 const plugin = fn => { PLUGINS.push(fn); VIEWS.forEach(v => { if (v.root.isConnected) try { fn(v); } catch (e) { console.error('wavelens plugin:', e); } }); };
 // static SVGs: fn(model, settings, opts) -> extraRows functions; the SVGs already drawn are drawn again
 const svgPlugin = fn => { SVG_PLUGINS.push(fn); redrawSvgs(); };
-G.WaveLens = { version: '0.65',   // the project's version: VERSION (make check compares them)
+G.WaveLens = { version: '0.66',   // the project's version: VERSION (make check compares them)
   rowId: () => ++XID, parse, fromTV, vcdToWave, vcdToWaveFile, svTables, svApply, svTypes, WaveView, WaveSVG, upgrade, redrawAll, redrawSvgs, setTheme,
   setColors,
   configure, savePage, pageText,
@@ -12389,7 +12640,8 @@ G.WaveLens = { version: '0.65',   // the project's version: VERSION (make check 
   internal: { findRow, parseWant, valueIs, findEdge, edgeGlyph, bitsOf, hexOf, mixedBits, bitsVal, vcdHex, cycZero, cycAt, cycTime, cycUps, cycClock,
     diffSpans, cmpKey, cmpFind, svTypes, svApply, fsmStats, svFingerprint, svMissing, svMissingNotes, svRemap, svLookupKey, jsonParse, jsonWhere,
     cycMarks, enumColor, analogValue, niceStep, cycMap, parseWave, paintTimeMarks,
-    idleCuts, keepCuts, gapKeeps, gapLen, gapText, gapRefs, warpOf, warpV, warpT, warpFit, clipCuts, fmtFreq, gfmt, toFloat, fieldRow, bitRows, widthTag,
+    idleCuts, keepCuts, gapKeeps, gapLen, keepPair,
+    gapText, gapRefs, warpOf, warpV, warpT, warpFit, clipCuts, fmtFreq, gfmt, toFloat, fieldRow, bitRows, widthTag,
     stripPfx, trimNum, parseHash, hashOf, hashGo, cursorDiff, sliceRow, sliceOf, keymapOf, settings, PIECE_KEYS,
     peek: v => ({ get lay() { return v.lay; }, get oy() { return v.oy; }, get vis() { return v.vis; }, get collapsed() { return v.collapsed; },
       get bmGeo() { return v.bmGeo; }, get rowEls() { return v.rowEls; }, get namesEl() { return v.namesEl; } }) } };

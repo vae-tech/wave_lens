@@ -39,7 +39,9 @@ transactions are three plugin scripts more, inlined into a page): no build step,
   or an MCP server, live in an open page, into the page's file or into its config (a rebuild keeps them); a PNG of each
   view without a browser open (`tools/pageshot.py`); warnings at the build for what the page would not show; one call from
   a moment to what to look at (`wave_explain`: a match, an assertion's failure, a difference); what the other signals do round
-  an expression's matches (`wave_around`: the windows the viewer's gaps keep, the cycles from a match to each signal's change); an FSM's coverage in CI
+  an expression's matches (`wave_around`: a window of cycles before / after each, the cycles from a match to each signal's change, a page cut round them);
+  every occurrence of events — expressions, a signal's edges or values, assertion failures — in one call (`wave_events`: N cycles before and M after
+  each as a string per signal, the shapes the windows take over the whole dump, a cursor to go on, a page cut to them); an FSM's coverage in CI
   (`tools/fsmstats.py --strict`); a GTKWave save file as a view (`mkconfig.py --gtkw`); JUnit and PNGs from the build of a
   page (`mkhtml.py --junit --png`).
 
@@ -102,7 +104,7 @@ and an agent live in the tab: [the VS Code guide](docs/guides/vscode.html).
 |---|---|
 | open a page, or a VCD in `wavelens/viewer.html` | a browser from 2023 on (Chrome / Edge 111, Firefox 113, Safari 16.2) |
 | make pages from dumps (`tools/*.py`) | Python ≥ 3.9, standard library only |
-| read an FST with the tools | GTKWave's `fst2vcd`, or the `sva` CLI committed in `bin/linux-x86_64/` (static, any Linux x86-64; the tools find it) |
+| read an FST with the tools | the `sva` CLI committed in `bin/linux-x86_64/` (static, any Linux x86-64; the tools find it; it reads the FST's parts, the signals asked), or GTKWave's `fst2vcd` (the whole text) |
 | turn a VCD into an FST (FSM states kept) | the `sva` CLI: `sva fst tb.vcd` writes `tb.fst`; in VS Code *Convert to FST* on a `.vcd` |
 | compare two runs in the shell or in CI, cut a window out of a dump | the `sva` CLI: `sva diff a.vcd b.vcd [--map …] [--segment tb_test] [--junit diff.xml]` (streamed: dumps of hundreds of MB), `sva vcd x.vcd --from T --to T --signals …`; the runs kept: `sva runs keep tb.vcd --name golden`, `sva runs diff tb.vcd --from T --to T` |
 | check assertions from the tools or in CI (`mkhtml.py --sva`, `mkconfig.py --sva`, `sva eval`) | the `sva` CLI: `bin/linux-x86_64/sva`, on Windows `bin/windows-x86_64/sva.exe` (both in the VS Code package too). Without it a page still evaluates its assertions in the browser |

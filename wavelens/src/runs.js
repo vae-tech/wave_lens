@@ -594,9 +594,13 @@ class Runs {
   // what a run is, the muted part of its second line: a slice's times, when kept, its size, its cases, its dump when another
   // than this one's (now: the dump on the disk)
   metaOf(r, f) {
-    const hm = s => (s || '').slice(0, 16).replace('T', ' '), me = this.v.runsNow && this.v.runsNow.name;
+    // the times kept are UTC (sva runs): shown in this machine's time (B-29 of review 2026-11-22)
+    const p2 = n => String(n).padStart(2, '0'), hm = s => { const d = new Date(s || '');
+      return isNaN(d) ? (s || '').slice(0, 16).replace('T', ' ') :
+        `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`; };
+    const me = this.v.runsNow && this.v.runsNow.name;
     const mb = n => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} kB`);
-    const when = r.now ? `${r.mtime ? new Date(r.mtime).toISOString().slice(0, 16).replace('T', ' ') + ' on the disk' : 'the dump on the disk'}` :
+    const when = r.now ? `${r.mtime ? hm(new Date(r.mtime).toISOString()) + ' on the disk' : 'the dump on the disk'}` :
       `kept ${hm(r.kept)}${r.source_mtime && Math.abs(Date.parse(r.source_mtime) - Date.parse(r.kept)) > 60000 ?
         ` of a dump of ${hm(r.source_mtime).slice(11)}` : ''}`;
     const size = r.now || r.slice ? r.bytes : r.source_bytes, sl = this.sliceOf(r) ? `slice ${f(r.slice.from)} … ${f(r.slice.to)}, from 0` : '';

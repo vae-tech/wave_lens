@@ -1,9 +1,9 @@
 """tools/dumpscan.py: the VCD reader on what simulators write (tests/unit/vcd/*.vcd, each under 1 kB)."""
-import os, shutil, sys, unittest
+import os, shutil, subprocess, sys, unittest
 from unittest import mock
 
 from tests.unit import helpers as H
-import dumpscan
+import dumpscan, svabuild
 from common import WaveError
 
 
@@ -198,6 +198,31 @@ class Body(unittest.TestCase):
         self.assertEqual(set(d.vars), set(v.vars))
         self.assertEqual(d.changes, v.changes)
 
+    def test_fst_by_its_own_reads(self):
+        # an FST read through sva vcd --counts / --codes / --header (no text of the rest, review 2026-11-21 I-05): the same
+        # declarations, counts, span and changes as the text of it read whole
+        exe = svabuild.find_bin()
+        if not exe:
+            H.skip(self, 'the sva CLI (make sva-build)')
+        with H.tmp() as d:
+            vcd = os.path.join(d, 'x.vcd')
+            shutil.copy(H.fixture('enum'), vcd)
+            subprocess.run([exe, 'fst', vcd, '-q'], check=True, capture_output=True)
+            fst, text = os.path.join(d, 'x.fst'), os.path.join(d, 'text.vcd')
+            with open(text, 'wb') as f:
+                f.write(subprocess.run([exe, 'vcd', fst], check=True, capture_output=True).stdout)
+            seen = []
+            real = dumpscan._lines
+            with mock.patch.object(dumpscan, '_lines', lambda *a, **k: (seen.append(a[1:2]), real(*a, **k))[1]):
+                a, h = dumpscan.read(fst, 'count'), dumpscan.read(fst, None)
+                codes = [c for v in a.vars.values() for c, _ in v.members][:3]
+                ca = dumpscan.read(fst, 'collect', codes)
+            self.assertEqual(seen, [(['--counts'],), (['--header'],), (['--codes', '-'],)])
+            b, cb = dumpscan.read(text, 'count'), dumpscan.read(text, 'collect', codes)
+            self.assertEqual((list(a.vars), a.changes, a.t_start, a.t_end, list(h.vars)), (list(b.vars), b.changes, b.t_start, b.t_end, list(b.vars)))
+            self.assertEqual(ca.trans, cb.trans)
+            self.assertEqual(a.vars['tb.state'].enum, {0: 'IDLE', 1: 'RUN', 2: 'DONE'})
+
     def test_fst_converter_failing_midway_is_an_error(self):
         # review IV B19: a converter that writes a header and part of the body, then fails, was taken as a whole dump.
         # Read to the end: WaveError with what it said; the declarations only (a read that stops early): no error
@@ -209,7 +234,8 @@ class Body(unittest.TestCase):
                         '$enddefinitions $end\\n#0\\n0!\\n#5\\n1!\\n")\nsys.stdout.flush()\n'
                         'sys.stderr.write("fstReader: block 3 is cut off\\n")\nsys.exit(int(sys.argv[1]))\n')
             for code in (1, 0):
-                with mock.patch.object(dumpscan, 'fst_reader', lambda: [sys.executable, '-I', conv, str(code)]):
+                with mock.patch.object(dumpscan, 'fst_reader', lambda: [sys.executable, '-I', conv, str(code)]), \
+                        mock.patch.object(dumpscan, 'sva_vcd', lambda: None):
                     head = dumpscan.read(fst, None)
                     self.assertEqual(list(head.vars), ['tb.a'])
                     if code:

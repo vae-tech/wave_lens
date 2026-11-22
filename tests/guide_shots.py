@@ -171,6 +171,8 @@ def gaps(S, ex, build):
     S.save('gaps-keep0', picture(page, js(whole)))
     js("(v.setGaps({gapKeep: 8}), 0)")
     S.save('gaps-keep8', picture(page, js(whole)))
+    js("(v.setGaps({gapKeep: '2:8'}), 0)")   # before and after apart: two cycles before each change, eight after
+    S.save('gaps-keep-2-8', picture(page, js(whole)))
     js("(v.setGaps({gapKeep: '200ns', gapIdle: '1us'}), 0)")
     S.save('gaps-times', picture(page, js(whole)))
     js("(v.setGaps({gapKeep: 2, gapIdle: 16, gapSignals: ['valid', 'ready', 'data', 'last'], gapOnly: true}), 0)")
@@ -205,6 +207,11 @@ def gaps(S, ex, build):
     S.save('gaps-menu', clip=union(page.locator('.wv-menu').bounding_box(), page.locator('.wv-menu .subh + .sub').bounding_box()), page=page, pad=6)
     S.save('gaps-menu-viewer', v, upto=v.locator('.notes'))
     js("(v.closeMenu(), 0)")
+    # the submenu with keep before and after apart (gapKeep "2:8"): its two fields
+    js("(v.setGaps({gapKeep: '2:8'}), 0)")
+    menu(max(4, bb['y'] + 100 - dy)); page.locator('.wv-menu .subh').hover(); shots.settle(page)
+    S.save('gaps-menu-apart', page.locator('.wv-menu .subh + .sub'), pad=6)
+    js("(v.closeMenu(), v.setGaps({gapKeep: 2}), 0)")
     # roles in the names column: // the gaps follow, ↑ the clock counted, + counted in a gap
     js("(v.setGaps({gapClock: 'clk', gapAux: ['hb'], gapCount: 'edges'}), 0)")
     S.quiet(page)
@@ -902,6 +909,7 @@ def mcp(S, ex, build):
     d.mkdir(parents=True, exist_ok=True)
     arg = {'dump': str(ex / 'apb' / 'apb.vcd'), 'signals': ['PCLK', 'PSEL', 'PENABLE', 'PWRITE', 'PADDR', 'PWDATA', 'PRDATA', 'PREADY', 'PSLVERR'],
            'from': '30ns', 'to': '200ns', 'out': str(d / 'mcp_page.html'), 'title': 'APB transfers (wave_page)'}
+    (d / 'mcp_page.html').unlink(missing_ok=True)   # a page written again keeps its marks: none from a run before
     r = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'wavemcp.py'), '--call', 'wave_page', json.dumps(arg)], capture_output=True, text=True)
     print('   ', r.stdout.strip()[:200], r.stderr.strip()[:200])
     page = S.page(d / 'mcp_page.html')
@@ -927,6 +935,16 @@ def mcp(S, ex, build):
     v = shots.view(page)
     S.quiet(page)
     S.save('mcp-markup', v)
+    page.close()
+    # wave_events' page: every APB write a line of the expressions, the waves cut to before:after cycles round each
+    arg = {'dump': str(ex / 'apb' / 'apb.vcd'), 'expr': 'PSEL && PENABLE && PREADY && PWRITE', 'signals': ['PSEL', 'PENABLE', 'PREADY', 'PADDR', 'PWDATA'],
+           'before': 2, 'after': 2, 'format': 'none', 'out': str(d / 'mcp_events.html'), 'title': 'APB writes (wave_events)'}
+    r = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'wavemcp.py'), '--call', 'wave_events', json.dumps(arg)], capture_output=True, text=True)
+    print('   ', r.stdout.strip()[:200], r.stderr.strip()[:200])
+    page = S.page(d / 'mcp_events.html')   # (its expression list in sight: the line of the writes, ✂ on)
+    v = shots.view(page)
+    S.quiet(page)
+    S.save('mcp-events', v, upto=v.locator('.notes'))
     page.close()
 
 

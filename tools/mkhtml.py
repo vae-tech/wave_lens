@@ -12,7 +12,7 @@
 
 Lint (printed at every build, "mkhtml: lint: <code>: <JSON path>: <text>"; docs/USAGE.md "Lint"): bookmark-bad, arrow-bad, bookmark-outside-view,
 bookmark-signal-missing, bookmark-duplicate, bookmark-time, bookmark-key, bookmark-link-missing, arrow-end-missing, arrow-key, marker-no-match,
-marker-key, bind-unknown, svashow-no-match, bookmarks-close (a heuristic), enum-colors-hex, span-outside-view,
+marker-key, bind-unknown, svashow-no-match, bookmarks-close (a heuristic), enum-colors-hex, span-outside-view, view-past-dump, marks-other-run,
 span-signal-missing, span-key, span-every-no-match, compare-spans-cut, measure-no-clock, state-signal-missing, state-svg, expr-name-missing, exprs-no-engine, gap-view-off, setting-signal-missing, cycle-zero-window, measure-no-match, measure-empty, also-no-match, also-cut. A marker or a span "every" on a signal the dump has not got
 is no warning: the build stops there, as for any name of the config (marker-no-match: the signal is there, the event never happens).
 
@@ -278,12 +278,18 @@ def state_lint(st, doc, at):
     base = lambda n: re.sub(r'(#\d+)?(\[\d+(:\d+)?\])*$', '', str(n))
     names = [('hidden', n) for n in st.get('hidden') or []] + [(k, n) for k in ('radix', 'analog', 'paint') for n in (st.get(k) or {})]
     names += [(f'groups[{i}].signals', n) for i, g in enumerate(st.get('groups') or []) if isinstance(g, dict) for n in g.get('signals') or []]
-    names += [('dups', n) for n in st.get('dups') or []]
+    names += [('dups', n) for n in st.get('dups') or []] + [('bits', n) for n in st.get('bits') or []]
+    cf = st.get('config') if isinstance(st.get('config'), dict) else {}
+    gs = cf.get('gapSignals')
+    names += [('config.highlight', n) for n in cf.get('highlight') or []]
+    names += [('config.gapSignals', n) for n in (gs if isinstance(gs, list) else [x.strip() for x in gs.split(',')] if isinstance(gs, str) else [])]
     names += [(f'{k}[{i}].{f}', m[f]) for k in ('markers', 'bookmarks') for i, m in enumerate(st.get(k) or []) if isinstance(m, dict)
               for f in ('signal', 'dsignal') if m.get(f)]
     out = []
     for where, n in names:
         if not isinstance(n, str) or n.startswith(('ƒ ', '@')) or n in have or base(n) in have:
+            continue
+        if where.startswith('config.') and '*' in n:   # (a pattern: matched on the page)
             continue
         out.append(f'state-signal-missing: {at}.{where}: "{n}" is no row of the view: the page leaves it out')
     return out
@@ -412,8 +418,12 @@ def render_page(a, cfg, docs, renders, sva_views, with_sva, sva_files, sva_notes
         text = viewedit.put_block(text, 'edits', {'views': {k: {'rev': 'cfg-' + hashlib.sha1(json.dumps(st, sort_keys=True).encode()).hexdigest()[:10],
                                                                 'state': st} for k, st in states.items()}})
     try:
-        with open(a.out, 'w', encoding='utf-8') as f:
-            f.write(text)
+        if a.out == '-':   # (it wrote a file named "-": review 2026-11-22 B-55)
+            sys.stdout.buffer.write(text.encode()) if hasattr(sys.stdout, 'buffer') else sys.stdout.write(text)
+            sys.stdout.flush()
+        else:
+            with open(a.out, 'w', encoding='utf-8') as f:
+                f.write(text)
     except OSError as e:
         raise WaveError(f'cannot write {a.out}: {e.strerror}') from None
     print(f'mkhtml: {len(docs)} views -> {a.out} ({len(text.encode()) / 1e6:.2f} MB)', file=sys.stderr)
@@ -511,6 +521,10 @@ def build(a):
         waves = a.waves or (cfg.get('waves') and os.path.join(base, os.path.expanduser(cfg['waves'])))
         dump = dumpscan.read(waves, body=None) if waves and os.path.isfile(waves) else None
         gone = testmarks.drop_missing(doc, dump.vars) if dump else []
+        other = testmarks.other_run(doc, dump, waves) if dump else None
+        if other:   # (B-53 of review 2026-11-22)
+            print(f'mkhtml: lint: {other}', file=sys.stderr)
+            a.lint_count = getattr(a, 'lint_count', 0) + 1
         if gone:   # (B-54)
             print(f'mkhtml: marks: no signal {", ".join(gone)} in {os.path.basename(waves)}: the tests on the time axis', file=sys.stderr)
         a.nav = testmarks.merge(cfg, doc, split, phases, colors)

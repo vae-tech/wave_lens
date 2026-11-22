@@ -254,7 +254,10 @@ list of expressions (a clock prefix `@(edge clk)` cut off first) is this languag
 **Limits**: the operand of `not`, `nexttime`, `and`, `or` and the like cannot start with `always`, `eventually`,
 `s_eventually` or `if` without parentheses (`not (always a)`); a clock with an index (`@(posedge g[0].clk)`) is not
 read; a `clocking` block is a default only for what comes after it; at most 256 threads per attempt
-(`--max-threads`, then `capped`), about 65 534 booleans in one assertion, 500 levels of operators and parentheses.
+(`--max-threads`, then `capped`), about 65 534 booleans in one assertion, 500 levels of operators and parentheses. A `$dumpoff`
+stretch is x: the clock's edges at its ends (0→x, x→1) count as IEEE 1800 counts them, with the attempts round them (give
+`--from` / `--to` a side of it). An enum label of a dump is no name of the language (`state == RUN` is *not found*: the page's
+error says its number; `wave_find` and `wave_events` take the labels of the signals they read).
 
 ## Semantics the evaluator relies on
 
@@ -290,7 +293,13 @@ docs/sva/ENGINE.md has the evaluator, its results and every decision in full; in
 - **Covers** count every attempt that matches (`cover sequence`: every match, also several from one attempt; one start
   and end counted once).
 - **Widths.** Values are unsigned, at most 64 bits; operators size their operands as IEEE 1800-2017 11.6 does for
-  unsigned operands (the context width for arithmetic and bitwise operators, the larger side for comparisons).
+  unsigned operands (the context width for arithmetic and bitwise operators, the larger side for comparisons). A
+  concatenation, replication or part-select wider than 64 bits, a signal wider than 64 bits read whole or a bit of it
+  above 63 is an error at its place (a select of its low 64 bits reads it). Selects go by the declared range of the
+  dump's vector (`[0:7]`, `[8:1]`).
+- **Parameters.** A `parameter` takes the value of the simulated instance: `sva eval` reads the dump's parameter of that
+  name under `--scope` (and says it when it is not the file's default), `--param NAME=V` / `MODULE.NAME=V` gives it; the
+  page takes the constant rows of the bound scope. A `localparam` keeps its value.
 
 ## JSON
 

@@ -87,8 +87,9 @@ def _strip(n, pfx):
 class Names:
     """The variables of a dump, {full path: width}, with the shown names ("alias") of a config and the ignored
     prefixes (the page's sortIgnore)."""
-    def __init__(self, widths: dict, aliases: dict = None, prefixes=()):
+    def __init__(self, widths: dict, aliases: dict = None, prefixes=(), ranges: dict = None):
         self.widths, self.aliases = widths, aliases or {}
+        self.ranges = ranges or {}   # path -> (msb, lsb) when not [w-1:0]: a select names its bits by it (no "needs N bits")
         self.pfx = sorted(prefixes or [], key=len, reverse=True)
         self.by, self.at = {}, {}   # by: scope -> [(leaf, path)]; at: a path by its parts, either spelling of an element
         for path in widths:
@@ -129,7 +130,7 @@ class Names:
                 bad.append(s['name'])
             elif isinstance(hit, list):
                 bad.append(f'{s["name"]} (ambiguous: {" or ".join(hit)})')
-            elif s.get('width') and self.widths.get(hit) and s['width'] > self.widths[hit]:
+            elif s.get('width') and self.widths.get(hit) and s['width'] > self.widths[hit] and hit not in self.ranges:
                 bad.append(f'{s["name"]}: a select needs {s["width"]} bits, {hit} has {self.widths[hit]}')
             else:
                 got[s['name']] = hit

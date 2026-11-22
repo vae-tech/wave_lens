@@ -153,6 +153,7 @@ class Builtin:
         self.t_start, self.t_end = self.d.t_start, self.d.t_end
         self.specs = [(path + (f'[{sl[0]}:{sl[1]}]' if sl else ''), sl[0] - sl[1] + 1 if sl else self.decl.vars[path].width) for path, sl in self.res]
         self.kinds = [dumpscan.TEXT_KINDS.get(self.decl.vars[path].kind) for path, _ in self.res]   # realtime … -> real
+        self.ranges = [None if sl else self.decl.vars[path].rng for path, sl in self.res]   # [0:7], [8:1]: "range" in the JSON
         return self.specs
 
     def stream(self, path, sl=None):
@@ -209,9 +210,40 @@ class Builtin:
         times = self.edges(self.resolve(clock)[0], 'posedge', t0, t1)
         return times, [[self._at(self.stream(*r), t) for t in times] for r in self.res]
 
+    def preponed(self, times):   # the values just before each time (what an assertion samples at a clock edge)
+        out = []
+        for r in self.res:
+            st = self.stream(*r)
+            out.append([st[i][1] if i >= 0 else None for i in (bisect.bisect_left(st, (t, '')) - 1 for t in times)])
+        return out
+
     def events(self, expr, t0, t1):
         kind, sig = self.event_signal(expr)
+        path, sl = self.resolve(sig)
+        w = sl[0] - sl[1] + 1 if sl else self.decl.vars[path].width
+        if kind in ('posedge', 'negedge') and w > 1:   # (it matched nothing, as if the dump had none: review 2026-11-22 B-55)
+            raise WaveError(f'vcd2wavedrom: "{expr}": {kind} of {path} ({w} bits): an edge is of a 1-bit signal ("{sig}": any change)')
         return self.edges(self.resolve(sig)[0], kind, t0, t1)
+
+
+ESCAPED = re.compile(rb'\\(x[0-9a-fA-F]{1,2}|X[0-9a-fA-F]{1,2}|[0-7]{1,3}|.)', re.S)
+ESC_CHAR = {b'a': b'\a', b'b': b'\b', b'f': b'\f', b'n': b'\n', b'r': b'\r', b't': b'\t', b'v': b'\v'}
+
+
+def vcd_unescape(b):
+    """A VCD string value's bytes with its escapes read (\\040 a space, \\n, \\x41, \\303\\251 é's bytes: sva vcd writes a text
+    so, fst2vcd and simulators too): one rule with the page's (vcd.js vcdUnesc) and sva fst's (unescape), so a VCD and its FST
+    give the same text (review 2026-11-22 B-06)."""
+    if b'\\' not in b:
+        return b
+    def one(m):
+        e = m.group(1)
+        if e[:1] in b'xX' and len(e) > 1:
+            return bytes([int(e[1:], 16)])
+        if e.isdigit():
+            return bytes([int(e, 8) & 255])
+        return ESC_CHAR.get(e, e)
+    return ESCAPED.sub(one, b)
 
 
 VHDL = str.maketrans('uwhl-', 'xx10x')   # VHDL std_logic in a vector: U W - unknown, H L weak 1 / 0
@@ -227,7 +259,7 @@ def bits(raw, width, sl):
         except ValueError:
             return raw[1:].decode(errors='replace')
     if raw[:1] == b's':
-        return raw[1:].decode(errors='replace')
+        return vcd_unescape(raw[1:]).decode(errors='replace')
     b = raw.decode().lower().translate(VHDL)
     b = b.rjust(width, b[0] if b[0] in 'xz' else '0')[-width:]
     if sl:
@@ -302,7 +334,7 @@ def gfmt(f, p=7):
         return '-inf' if f < 0 else 'inf'
     if f == 0:
         return '-0' if math.copysign(1, f) < 0 else '0'
-    e = math.floor(math.log10(abs(float(jsfmt(f, f'.{p - 1}e')))))
+    e = int(jsfmt(f, f'.{p - 1}e').lower().split('e')[1])   # the exponent of the text: the largest double rounds up to inf (B-09)
     trim = lambda s: s.rstrip('0').rstrip('.') if '.' in s else s
     if -4 <= e < p:   # C's %g: exponential below 1e-4
         return trim(jsfmt(f, f'.{max(0, p - 1 - e)}f'))
@@ -389,14 +421,25 @@ def wave_of(items, width, enum, clock=False, radix=None, kind=None):
     return ''.join(out), data, raw
 
 
+def decade(x):   # 10 to the power of x's decade, x a time of any size (a femtosecond dump's 0.1 ps: the text of %e rounds up, B-01)
+    if not x > 0:
+        return 1
+    e = 10 ** math.floor(math.log10(x))
+    while e > x:
+        e /= 10
+    while e * 10 <= x:
+        e *= 10
+    return e
+
+
 def nice_ceil(x):
-    e = 10 ** int(f'{x:e}'.split('e')[1])
-    return next(m * e for m in (1, 2, 5, 10) if m * e >= x)
+    e = decade(x)
+    return next(m * e for m in (1, 2, 5, 10, 20) if m * e >= x * (1 - 1e-12))
 
 
 def nice_floor(x):
-    e = 10 ** int(f'{x:e}'.split('e')[1])
-    return max(m * e for m in (1, 2, 5, 10) if m * e <= x)
+    e = decade(x)
+    return max(m * e for m in (1, 2, 5, 10) if m * e <= x * (1 + 1e-12))
 
 
 # ---------------- options: command line + config file ----------------
@@ -451,7 +494,7 @@ def parser():
 def load_config(path):
     """A JSON config file -> dict; a missing file, bad JSON or "views" not {name: {…}} is a WaveError (one line)."""
     try:
-        with open(path, encoding='utf-8') as f:
+        with open(path, encoding='utf-8-sig') as f:   # (Windows Notepad's byte order mark: review 2026-11-22 B-55)
             cfg = json.load(f)
     except FileNotFoundError:
         raise WaveError(f'no such file: {path}') from None
@@ -627,6 +670,28 @@ def also_rows(a, rd, specs, leaf):
                 specs.append({'path': name, 'name': leaf(name), 'set': {}})
 
 
+MAX_CONSTANTS = 4096
+
+
+def constant_paths(a, rd):
+    """The signals the config leaves out for never changing ("show": false, "changes": 0): their values go into the page
+    (meta.constants) for what reads a thing's every signal — a bus port's PWRITE / we / ready tied off (review 2026-11-22
+    B-78) — at most MAX_CONSTANTS, 64 bits or fewer."""
+    out = []
+    for chunk in (a.signals if isinstance(a.signals, list) else [a.signals]):
+        for path, st in (chunk.items() if isinstance(chunk, dict) else ()):
+            st = st or {}
+            if st.get('show', True) is False and st.get('changes') == 0 and len(out) < MAX_CONSTANTS:
+                try:
+                    p = rd.resolve(path)[0]
+                except WaveError:
+                    continue
+                v = rd.decl.vars.get(p)
+                if v and v.kind not in dumpscan.TEXT_KINDS and v.kind != 'event' and v.width <= 64:
+                    out.append(p)
+    return out
+
+
 def collect_specs(a, rd):
     """The signals of the options (a list, or a catalog {path: settings}) -> (specs, markers, t_from, t_to): each spec
     {path, name, set, abs, width, kind, base, enum, radix}, read through the reader rd."""
@@ -649,6 +714,16 @@ def collect_specs(a, rd):
             specs.append({'path': path, 'name': alias or leaf(path), 'set': {}})
     if not specs:
         raise WaveError('vcd2wavedrom: no signals to show (all "show": false?)')
+    # a signal named twice (clk and tb.clk): one row, the first (the rows are keyed by the path: the second took the
+    # first's changes and both were left empty, review 2026-11-21 B-03)
+    seen, a.dup_rows = set(), []
+    for sp in list(specs):
+        k = repr(rd.resolve(sp['path']))
+        if k in seen:
+            specs.remove(sp)
+            a.dup_rows.append(sp['path'])
+            print(f'vcd2wavedrom: {sp["path"]} is a signal named before: one row', file=sys.stderr)
+        seen.add(k)
     also_rows(a, rd, specs, leaf)
     paths = [s['path'] for s in specs]
     marks = parse_markers(a.marker)
@@ -658,10 +733,17 @@ def collect_specs(a, rd):
                for n in wavefind.signals_of(sp[k])]
     events += [n for m in measure_list(a) for k in ('from', 'to') if isinstance(m.get(k), (str, dict)) and not is_time(m[k])
                for n in wavefind.signals_of(m[k])]   # a measure's events on signals that are no row (review 2026-11-05 B-01)
+    a.const_paths = constant_paths(a, rd)
+    events += a.const_paths
     for s, (absp, w), k in zip(specs, rd.prepare(paths, a.clock, events), getattr(rd, 'kinds', None) or [None] * len(specs)):
         s['abs'], s['width'], s['kind'] = absp, w, k
+    for s, r in zip(specs, getattr(rd, 'ranges', None) or [None] * len(specs)):
+        s['range'] = r
     t_from = to_ps(a.t_from) if a.t_from else rd.t_start
     t_to = to_ps(a.t_to) if a.t_to else rd.t_end
+    if t_from > t_to:
+        raise WaveError(f'vcd2wavedrom: the window is reversed: from {fmt_t(t_from)} is after to {fmt_t(t_to)}')
+    a.dump_end = rd.t_end
     for s, b in zip(specs, rd.base(t_from)):
         s['base'] = b
     enums = parse_enums(a.enum)
@@ -697,6 +779,26 @@ def auto_gaps(spec, times, cols):
     return [(times[p + 1 + keep], times[q - keep - 1]) for p, q in zip(pts, pts[1:]) if q - p >= idle and q - p - 1 - 2 * keep >= 2]
 
 
+def engine_value(v, width):
+    """A normalised value (bits(): a bit, hex digits, "N'b…" / "'b…" with x / z) as the SVA engine's trace takes it."""
+    if width == 1:
+        return v
+    if "'b" in v:
+        return v.split("'b", 1)[1]
+    return 'h' + v
+
+
+def gap_of(g):
+    """A --gap / "gap": FROM:TO, or a list of the two times -> (from, to) in ps."""
+    p = g.split(':') if isinstance(g, str) else g
+    if not isinstance(p, (list, tuple)) or len(p) != 2:
+        raise WaveError(f'vcd2wavedrom: a gap is FROM:TO (two times, "100ns:300ns"), not {g!r}')
+    lo, hi = to_ps(p[0]), to_ps(p[1])
+    if lo > hi:
+        raise WaveError(f'vcd2wavedrom: the gap {g!r} is reversed: from {fmt_t(lo)} is after to {fmt_t(hi)}')
+    return lo, hi
+
+
 def clock_mode(a, rd, specs, t_from, t_to):
     """--clock: one WaveDrom cell per period of the clock -> ({abs path: signal JSON}, {head, time})."""
     doc, sig_json = {}, {}
@@ -704,7 +806,7 @@ def clock_mode(a, rd, specs, t_from, t_to):
     if len(times) < 2:
         raise WaveError('vcd2wavedrom: fewer than two clock edges in the window')
     cycle = statistics.median(b - a_ for a_, b in zip(times, times[1:]))
-    gaps = [tuple(map(to_ps, g.split(':') if isinstance(g, str) else g)) for g in a.gap]
+    gaps = [gap_of(g) for g in a.gap]
     clk_abs = next((s['abs'] for s in specs if s['path'] == a.clock or s['name'] == a.clock), None)
     if a.auto_gap:
         gaps += auto_gaps(a.auto_gap, times, [cols[j] for j, s in enumerate(specs) if s['abs'] != clk_abs and not is_clock(s)])
@@ -718,6 +820,7 @@ def clock_mode(a, rd, specs, t_from, t_to):
         else:
             cells.append(None); skip.append([len(cells) - 1, 1, g])
     vals = {s['abs']: cols[j] for j, s in enumerate(specs)}
+    pre_cols = {}
     for s in specs:
         col = vals[s['abs']] if not s['kind'] else [X_TEXT if v is None else v for v in vals[s['abs']]]
         items = [None if c is None else col[c] for c in cells]
@@ -727,10 +830,29 @@ def clock_mode(a, rd, specs, t_from, t_to):
             j['data'] = data
         if s['width'] > 1:
             j['width'] = s['width']
+        if s.get('range'):
+            j['range'] = list(s['range'])
         # the values next to labels that do not read back (the page's assertions sample them): binary, signed,
         # octal and ascii labels, values with x / z digits
-        if data and not s['kind'] and (s['radix'] in ('bin', 'signed', 'sdec', 'oct', 'ascii', 'float') or re.fullmatch(r's?q\d+', s['radix'] or '') or any(re.search('[xz]', v) for v in raw)):
+        # an enum's labels too: two codes of one label read back as the first (review 2026-11-22 B-37)
+        if data and not s['kind'] and (s['enum'] or s['radix'] in ('bin', 'signed', 'sdec', 'oct', 'ascii', 'float') or re.fullmatch(r's?q\d+', s['radix'] or '')
+                                       or any(re.search('[xz]', v) for v in raw)):
             j['raw'] = raw
+        # the value an assertion samples at each edge (just before it) where it is not the cell before (a signal that
+        # changes between the edges, a testbench's #1): "pre" [[cell, value], …] in the engine's form, which the page's
+        # evaluation reads there (review 2026-11-22 B-33; the cell holds the value after the edge)
+        if not s['kind'] and s['abs'] != clk_abs and hasattr(rd, 'preponed'):
+            pc = pre_cols.setdefault(None, rd.preponed(times))[specs.index(s)]
+            seen, prev = [], None
+            for p, c in enumerate(cells):
+                if c is None:
+                    continue
+                v = pc[c]
+                if v is not None and v != prev:
+                    seen.append([p, engine_value(v, s['width'])])
+                prev = col[c]
+            if seen:
+                j['pre'] = seen
         sig_json[s['abs']] = j
     doc['head'] = {'text': a.title or f'{os.path.basename(a.waves)} @ posedge {a.clock}', 'tick': 0}
     doc['time'] = {'t0': times[0], 't1': times[0] + len(times) * cycle, 'cycle': cycle, 'unit': 'ps'}
@@ -769,6 +891,8 @@ def exact_mode(a, rd, specs, t_from, t_to):
             items.append(X_TEXT if s['kind'] and seq[k][1] is None else seq[k][1])
         wave, data, _ = wave_of(items, s['width'], s['enum'], radix=s['radix'], kind=s['kind'])
         j = {'name': s['name'], 'width': s['width'], 'wave': wave}
+        if s.get('range'):
+            j['range'] = list(s['range'])
         if data:
             j['data'] = data
         j['tv'] = seq
@@ -901,6 +1025,14 @@ def finish(a, rd, doc, specs, marks, t_from, t_to):
                 omitted.setdefault(path[:max(0, len(path) - len(lf) - 1)], []).append(lf)
     if omitted:
         doc['meta']['omitted'] = {'why': 'config', 'paths': omitted}
+    consts = {}
+    for p in getattr(a, 'const_paths', None) or []:
+        st = rd.stream(p)
+        v = st[0][1] if st else None
+        if v is not None:
+            consts[p] = v
+    if consts:   # the value each of them holds (as "tv": a bit, hex digits, "'b…"): a bus port reads its role there (B-78)
+        doc['meta']['constants'] = consts
 
 
 COMPARE_KEYS = ('dump', 'map', 'offset', 'segment', 'align', 'show')
@@ -1106,9 +1238,11 @@ def event_times(a, rd, sp, t_from, t_to, specs):
         t0, t1 = t_from if t0 is None else t0, t_to if t1 is None else t1
         path, sl = rd.resolve(sp['signal'])
         st = rd.stream(path, sl)
-        if 'value' not in sp:
-            return wavefind.edge_times(st, sp['edge'], t0, t1)
         width = sl[0] - sl[1] + 1 if sl else rd.decl.vars[path].width
+        if 'value' not in sp:
+            if sp['edge'] in ('posedge', 'negedge') and width > 1:   # it matched nothing (review 2026-11-22 B-55)
+                raise WaveError(f'{sp["edge"]} of {sp["signal"]} ({width} bits): an edge is of a 1-bit signal')
+            return wavefind.edge_times(st, sp['edge'], t0, t1)
         own = next((s for s in specs if s['abs'] == path + (f'[{sl[0]}:{sl[1]}]' if sl else '')), None)
         if own:
             enum, radix = own['enum'], own['radix']
@@ -1394,6 +1528,12 @@ def lint(doc, a, where=None):
     out = []
     m = doc.get('meta') or {}
     t0, t1 = m.get('from_ps'), m.get('to_ps')
+    end = getattr(a, 'dump_end', None)
+    # a view past the dump's end is built of the last values, as if simulated (a run that ended earlier: review 2026-11-22 B-43)
+    # (a tail past the end, a quarter of the view at most, is left as it is: the last bookmark's text of a cocotb test goes there)
+    if end is not None and t0 is not None and t1 is not None and (a.t_from or a.t_to) and t1 > end and (t0 >= end or t1 - end > 0.25 * (t1 - t0)):
+        out.append(f'view-past-dump: {at}"{"from" if t0 >= end else "to"}": the view {fmt_t(t0)}…{fmt_t(t1)} goes past the dump\'s end '
+                   f'({fmt_t(end)}): drawn as its last values, no simulation there')
     rows = row_paths(doc.get('signal') or [])
     have = set(rows)
     leaf = {}

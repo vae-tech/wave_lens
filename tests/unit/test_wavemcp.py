@@ -1130,7 +1130,7 @@ class Protocol(unittest.TestCase):
         self.assertTrue(all('fn' not in t and t['inputSchema']['type'] == 'object' for t in r[1]['result']['tools']))
         # codex exec calls a tool without approval only when it says it reads: every tool but the ones that write a file
         self.assertEqual([t['name'] for t in r[1]['result']['tools'] if not t['annotations']['readOnlyHint']],
-                         ['wave_explain', 'wave_around', 'wave_page', 'wave_to_fst', 'wave_runs', 'wave_cut', 'view_edit', 'view_live'])
+                         ['wave_explain', 'wave_around', 'wave_events', 'wave_page', 'wave_to_fst', 'wave_runs', 'wave_cut', 'view_edit', 'view_live'])
         arrays = [(t['name'], k) for t in r[1]['result']['tools'] for k, v in t['inputSchema']['properties'].items()
                   if 'array' in str(v.get('type')) and 'items' not in v]
         self.assertEqual(arrays, [])   # an array without items is refused by OpenAI's function schemas
@@ -1450,7 +1450,7 @@ class Around(unittest.TestCase):
     @H.needs(svabuild.find_bin(), 'no sva CLI')
     def test_windows_round_the_starts(self):
         r = self.call(expr='req', signals=['ack', 'req'], before=1, after=3)
-        self.assertEqual((r['matches'], r['cycles_matched'], r['parts'], r['gaps'], r['kept'], r['total']), (2, 3, 2, 1, 80, 200))
+        self.assertEqual((r['matches'], r['stretches'], r['cycles_matched'], r['parts'], r['gaps'], r['kept'], r['total']), (3, 2, 3, 2, 1, 80, 200))
         self.assertEqual([(w['from'], w['to'], w['matches']) for w in r['windows']], [(15, 55, [[25, 35]]), (115, 155, [[125, 125]])])
         self.assertEqual(r['windows'][0]['signals']['ack'], {'initial': '0', 'changes': [[43, '1']]})
         # ack: ##2 after each match (seen at the second edge after it), 0 there; req: falls one or two cycles after, rose one before
@@ -1467,8 +1467,22 @@ class Around(unittest.TestCase):
         r = self.call(expr='req', signals='ack', at='both', out=out)
         pg = E.Page(out)
         st = pg.state(pg.view())
+        # the expression sampled on its clock as the tool samples it (review 2026-11-21 B-04), its own signal and the clock
+        # on the page though "signals" names ack only (B-02: "not found: req"), each once
+        e = '@(posedge tb.clk) req'
         self.assertEqual((r['page'], st['exprs'], st['config']['gapSignals'], st['config']['gaps'], st['config']['gapView']),
-                         (out, [{'expr': 'req', 'scope': 'tb'}], ['ƒ req'], True, True))
+                         (out, [{'expr': e, 'scope': 'tb'}], ['ƒ ' + e], True, True))
+        self.assertEqual((st['config']['gapIdle'], st['config']['gapKeep'], st['config']['gapClock']), ('1', '4', 'tb.clk'))   # before 2, after 4: keep 4
+        self.assertEqual(r['page_gaps'], {'keep': 4, 'idle': 1, 'clock': 'tb.clk'})
+        self.assertEqual(sorted(x['name'] for x in pg.waves[pg.view()]['signal'] if isinstance(x, dict)), ['ack', 'clk', 'req'])
+        r = self.call(expr='req', signals='clk req tb.clk', before=1, after=3, out=out)   # the clock among them: once (B-03)
+        pg = E.Page(out)
+        rows = [x for x in pg.waves[pg.view()]['signal'] if isinstance(x, dict)]
+        self.assertEqual([(x['name'], 'tv' in x) for x in rows], [('clk', True), ('req', True)])
+        self.assertIn('page_note', r)   # keep 3 on both sides: said
+        r = self.call(expr='req ##2 ack', out=out)   # a sequence: spans, no expression line (B-05)
+        st = E.Page(out).state(E.Page(out).view())
+        self.assertEqual((st.get('exprs'), len(st['spans']), r['page_note'][:22]), (None, 2, 'a sequence is no line '))
 
     def test_its_arguments(self):
         for a, said in (({'expr': 'req', 'at': 'middle'}, '"at"'), ({'expr': 'req', 'before': -1}, '"before"'), ({}, '"expr"'),

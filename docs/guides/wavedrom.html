@@ -353,7 +353,9 @@ else the highlighted rows, else the rows on the screen — over the measured ran
   changes);</li>
 <li>each cell the value after the cycle's edge — what holds during the cycle, as <code>vcd2wavedrom.py --clock</code> writes it;</li>
 <li>buses as <code>=</code> with their values in <code>data</code>, in the radix shown; a group per module;</li>
-<li>with <span class="ui">Gaps</span> on, one <code>|</code> cell per idle stretch in every wave.</li>
+<li>with <span class="ui">Gaps</span> on, one <code>|</code> cell per idle stretch in every wave;</li>
+<li>a change shorter than a cell (a glitch inside a cycle; a 1 ns pulse in a window of a millisecond) has no cell of its own: the foot
+  says how many were left out, and with a clock where the first cell starts.</li>
 </ul>
 <p>The output is plain WaveDrom, so it opens in the WaveDrom editor or any tool that draws WaveDrom. An excerpt of the export of the
 APB transfers (30–200 ns, seven signals; the whole file:
@@ -367,7 +369,7 @@ APB transfers (30–200 ns, seven signals; the whole file:
   …
  ],
  "head": { "text": "APB3 · three transfers · clock-sampled: 30.0 ns … 200.0 ns" },
- "foot": { "text": "one cell per PCLK cycle" },
+ "foot": { "text": "one cell per PCLK cycle; from the first rising edge, 35.0 ns" },
  "config": { "hscale": 1 }
 }</code></pre>
 <figure><img src="img/wavedrom-stock.png"
@@ -426,7 +428,7 @@ are written by hand).</p>
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live
 reference: <a href="../index.html">docs/index.html</a></footer>
 <script src="../../wavelens/wavelens.js"></script>
 <script>

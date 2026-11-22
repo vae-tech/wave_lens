@@ -17,6 +17,7 @@ from common import WaveError  # noqa: E402
 LIVE_PORT = 8742   # the first port tried (WAVELENS_LIVE_PORT), then the next nine
 BRIDGE = []   # the one Bridge of this process, once a view tool started it
 LIVE_TIMEOUT = [10]   # s a live page has to answer a command (a list: the tests shorten it)
+ACK_WAIT = 4   # s: a live page acknowledges a command when it starts it
 
 
 def cache_dir():
@@ -138,7 +139,7 @@ class LiveHandler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
         cid = (self.query().get('cid') or [''])[0]
-        if path not in ('/hello', '/bye', '/reply'):
+        if path not in ('/hello', '/bye', '/reply', '/ack'):
             return self.answer(404, {'error': 'no such place'})
         if not self.allowed() or not CID_RE.fullmatch(cid):
             return self.answer(403, {'error': 'not allowed'})
@@ -153,6 +154,8 @@ class LiveHandler(http.server.BaseHTTPRequestHandler):
             return self.answer(400, {'error': 'not a JSON object'})
         if path == '/hello':
             self.bridge.hello(cid, data)
+        elif path == '/ack':   # the page starts a command: go false when it was withdrawn (timed out: the file has it then)
+            return self.answer(200, {'go': self.bridge.ack(cid, data.get('rid'))})
         elif path == '/bye':   # the page leaves (closed, reloaded)
             self.bridge.drop(cid)
         elif not self.bridge.resolve(cid, data.get('rid'), data.get('results')):   # /reply: to a command sent to this page
@@ -238,7 +241,7 @@ class Bridge:
         with self.lock:
             c = self.clients.get(cid)
             if c:
-                c.update(path=str(data.get('path') or ''), url=str(data.get('url') or ''), title=str(data.get('title') or ''),
+                c.update(ack=bool(data.get('ack')), path=str(data.get('path') or ''), url=str(data.get('url') or ''), title=str(data.get('title') or ''),
                          views=[v for v in data['views'] if isinstance(v, dict)] if isinstance(data.get('views'), list) else [], at=time.monotonic())
         with self.changed:
             self.changed.notify_all()
@@ -269,15 +272,24 @@ class Bridge:
                 raise WaveError('the page went (closed or reloaded): view_get lists the pages connected')
             self.rid += 1
             rid, ev = self.rid, threading.Event()
-            self.pending[rid] = [ev, None, cid, False]   # answered by this page only; delivered (written to its stream)
+            # answered by this page only; delivered (written to its stream); taken (the page said it starts: ack)
+            self.pending[rid] = [ev, None, cid, False, False]
             c['q'].put({'rid': rid, 'view': view, 'ops': ops})
-        if not ev.wait(timeout):
+        # a page that acknowledges says so at once; none in ACK_WAIT s: its tab is dead or frozen, the command withdrawn (it will not run)
+        done = ev.wait(min(timeout, ACK_WAIT)) if c.get('ack') else ev.wait(timeout)
+        if not done and c.get('ack') and self.taken(rid):
+            done = ev.wait(max(0, timeout - ACK_WAIT))
+        if not done:
             with self.lock:
                 p = self.pending.pop(rid, None)
-            if p and p[3]:   # a slow page, not a gone one: kept (B-52)
+                # a page that acknowledges a command has it only when it said so: one written to a tab that died (no /bye: a crash, a
+                # sleep) is no more than a successful write (review 2026-11-22 B-59)
+                took = bool(p and (p[4] if c.get('ack') else p[3]))
+            if took:   # a slow page, not a gone one: kept (B-52)
                 raise LiveLate(f'the live page took the commands and did not answer in {timeout} s')
             self.drop(cid)
-            raise LiveGone(f'the live page did not answer in {timeout} s (its tab closed?)')
+            raise LiveGone('the live page did not take the commands (its tab closed, frozen or asleep?)' if c.get('ack') else
+                           f'the live page did not answer in {timeout} s (its tab closed?)')
         got = self.pending.pop(rid)[1]
         if isinstance(got, dict) and got.get('error'):
             raise WaveError(str(got['error']))
@@ -291,6 +303,20 @@ class Bridge:
             p = self.pending.get(rid) if isinstance(rid, int) else None
             if p:
                 p[3] = True
+
+    def taken(self, rid):
+        with self.lock:
+            p = self.pending.get(rid)
+            return bool(p and p[4])
+
+    def ack(self, cid, rid):
+        """The page starts command rid -> whether it may (False: withdrawn, nobody waits for it any more: the file has it)."""
+        with self.lock:
+            p = self.pending.get(rid) if isinstance(rid, int) and not isinstance(rid, bool) else None
+            if not p or p[2] != cid or p[0].is_set():
+                return False
+            p[4] = True
+            return True
 
     def resolve(self, cid, rid, results):
         """A page's answer to command rid -> whether it was one sent to that page and not answered yet."""
@@ -337,6 +363,9 @@ def page_arg(a):
     return os.path.abspath(os.path.expanduser(str(p))) if p else None
 
 
+note = print   # where a line about the live pages is said (wavemcp: the answer's notes)
+
+
 def live_page(a, wait=0.0):
     """The connected page the arguments name (page: its file; none: the only one) -> its client, or None."""
     if not BRIDGE:
@@ -346,6 +375,8 @@ def live_page(a, wait=0.0):
     got = BRIDGE[0].wait(pick, wait) if wait else pick()
     if not got:
         return None
+    if len(got) > 1 and len({c['path'] for c in got}) == 1:   # one page in several tabs: the last one connected takes the commands (review 2026-11-22 B-68)
+        note(f'{os.path.basename(got[0]["path"])} is open in {len(got)} tabs: the commands go to the one connected last')
     if not path and len({c['path'] for c in got}) > 1:
         raise WaveError('several pages are live: give "page" (' + ', '.join(sorted({os.path.basename(c['path']) for c in got})) + ')')
     return got[0]

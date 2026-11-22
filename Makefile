@@ -35,6 +35,7 @@ V2W := $(PY) tools/vcd2wavedrom.py --config $(DEMO_CONFIG) --waves $(VCD)
 #   make html CONFIG=work/dump.config.json   a hand-written config -> work/dump.html (or HTML=…)
 BASE ?= tools/base.config.json
 ifdef WAVES
+$(if $(filter-out 0 1,$(words $(WAVES))),$(error WAVES=$(WAVES): make cannot take a path with spaces: a link without one, or python3 -I tools/mkhtml.py --config X.config.json --waves "$(WAVES)" --out X.html))
 $(if $(wildcard $(WAVES)),,$(error no dump WAVES=$(WAVES)))
 CONFIG ?= $(basename $(WAVES)).config.json
 HTML   ?= $(basename $(WAVES)).html

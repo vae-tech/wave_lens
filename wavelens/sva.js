@@ -55,7 +55,7 @@ function workerMain() {
 
 // An evaluation is one request per clock: the assertions on that clock and the trace sampled at its edges (`plan`);
 // `assemble` makes the results document of their answers. The page's panel runs the same requests, some in a worker.
-function plan(files, asserts, sampler, unit, opt = {}) {
+function plan(files, asserts, sampler, unit, opt = {}, params = null) {
   const groups = new Map();
   for (const a of asserts) {
     const k = a.clock.edge + ' ' + a.clock.signal;
@@ -65,7 +65,8 @@ function plan(files, asserts, sampler, unit, opt = {}) {
   return [...groups.values()].map(as => {
     const clk = as[0].clock, edges = sampler.edges(clk.signal, clk.edge);
     const tr = trace(sampler, edges || [], as.flatMap(a => a.signals.slice(1).map(s => s.name)), unit);
-    return { clock: clk.signal, edges, n: as.length, req: { files, trace: tr, options: opt, assert: as.map(a => a.label) } };
+    const req = { files, trace: tr, options: opt, assert: as.map(a => a.label) }; if (params && Object.keys(params).length) req.params = params;
+    return { clock: clk.signal, edges, n: as.length, req };
   });
 }
 function assemble(steps, outs, unit) {
@@ -129,16 +130,17 @@ function worker() {
 
 // the trace JSON of ENGINE.md: the value of every signal just before each clock edge
 function trace(sampler, times, names, unit) {
-  const signals = {}, widths = {};
+  const signals = {}, widths = {}, ranges = {};
   for (const n of names) {
     if (n in signals) continue;
     const col = sampler.column ? sampler.column(n, times) : times.map(t => sampler.before(n, t));
     if (!col || (times.length && col[0] == null && sampler.before(n, times[0]) == null)) continue;   // not there: the engine says "missing"
     signals[n] = col;
-    const w = sampler.width && sampler.width(n);
+    const w = sampler.width && sampler.width(n), g = sampler.range && sampler.range(n);
     if (w) widths[n] = w;
+    if (g) ranges[n] = g;
   }
-  return { cycles: times.length, times, unit, signals, widths };
+  return { cycles: times.length, times, unit, signals, widths, ranges };
 }
 
 // today as yyyy-mm-dd in the viewer's time zone (toISOString is UTC: after 21:00 in UTC+3 it says yesterday)
@@ -179,6 +181,7 @@ function tvSampler(sigs) {
       return (s.width || 1) === 1 ? v : v.startsWith("'b") ? v.slice(2) : 'h' + v;   // "'b10x1": its bits (known ones among x / z)
     },
     width: name => sigs[name] && sigs[name].width,
+    range: name => sigs[name] && sigs[name].range,
   };
 }
 
@@ -210,6 +213,8 @@ function fromLabel(v, radix, w) {
 }
 // the width of a row: "tv" rows know it, a wave-string row only from "width" (vcd2wavedrom.py writes it for buses)
 const rowWidth = r => (r.src && r.src.tv ? r.width : r.src && r.src.width ? +r.src.width : null);
+// its declared range [msb, lsb] when not [w-1:0] (the readers' "range": [0:7], [8:1]): the engine's selects go by it
+const rowRange = r => (r && !r.of && !r.field && r.src && Array.isArray(r.src.range) && r.src.range.length === 2 ? r.src.range.map(Number) : null);
 // sampler over the parsed rows of a viewer (WaveLens model rows: tr = [{t, k, raw | hex | v}]): {name: row}; a label is read
 // back with the row's own radix (vcd2wavedrom.py makes the labels with it)
 function rowSampler(rows) {
@@ -225,17 +230,20 @@ function rowSampler(rows) {
     before(name, t) {
       const r = rows[name];
       if (!r) return null;
+      if (r.pre && r.pre.has(t)) return r.pre.get(t);   // a clock-sampled row: what the edge samples, where it is not the cell before
       return rowValue(r, r.tr[lastBefore(r.tr.length, i => r.tr[i].t, t)]);
     },
     column(name, times) { // before() at every time, in one pass
       const r = rows[name];
       if (!r) return null;
-      const out = new Array(times.length), a = r.tr;
+      const out = new Array(times.length), a = r.tr, pre = r.pre;
       let k = -1;
-      for (let i = 0; i < times.length; i++) { while (k + 1 < a.length && a[k + 1].t < times[i]) k++; out[i] = rowValue(r, a[k]); }
+      for (let i = 0; i < times.length; i++) { while (k + 1 < a.length && a[k + 1].t < times[i]) k++;
+        out[i] = pre && pre.has(times[i]) ? pre.get(times[i]) : rowValue(r, a[k]); }
       return out;
     },
     width: name => rows[name] ? rowWidth(rows[name]) : null,
+    range: name => rowRange(rows[name]),
   };
 }
 Object.assign(SVA, { load, plan, assemble, tvSampler, rowSampler, fromLabel, backCalls: l => backCalls(l) });
@@ -382,17 +390,47 @@ function charAt(src, byte) {
   return i;
 }
 function stmtRange(src, a) {
-  let s = charAt(src, a.at.start), depth = 0;
-  const e = charAt(src, a.at.end);
+  const at = charAt(src, a.at.start), e = charAt(src, a.at.end);
+  let s = at;
   while (s > 0 && src[s - 1] !== '\n') s--;
-  for (let i = e; i < src.length; i++) {   // past strings and comments
+  // a macro's use (`CHK(a_name, …), no ; after it): its own extent, whichever of the line's uses the assertion is of (review 2026-11-22 B-38)
+  const L = s, uses = [...src.slice(L, at + 256).matchAll(/`[A-Za-z_]\w*\s*\(/g)].map(m => L + m.index).filter(u => u <= at);
+  if (src[at] === '`' && uses.length) {
+    const k = uses[uses.length - 1];
+    let d = 0, q = k;
+    for (; q < src.length; q++) {
+      const c = src[q];
+      if (c === '"') { for (q++; q < src.length && src[q] !== '"'; q++) if (src[q] === '\\') q++; }
+      else if (c === '(') d++;
+      else if (c === ')' && --d === 0) { q++; break; }
+    }
+    const m = /^[ \t]*;/.exec(src.slice(q)); return { s: uses[0] === k ? L : k, e: q + (m ? m[0].length : 0) };
+  }
+  // another statement before it on the line: from after its ;
+  const semi = src.slice(L, at).lastIndexOf(';'); if (semi >= 0) { s = L + semi + 1; while (/\s/.test(src[s]) && src[s] !== '\n') s++; }
+  let depth = 0, blk = 0;
+  const skip = i => {   // past white space and comments -> the next place of code
+    for (;;) {
+      while (i < src.length && /\s/.test(src[i])) i++;
+      if (src[i] === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; }
+      else if (src[i] === '/' && src[i + 1] === '*') { const k = src.indexOf('*/', i + 2); if (k < 0) return src.length; i = k + 2; }
+      else return i; }
+  };
+  const word = i => (/[A-Za-z_]/.test(src[i] || '') ? /^\w+/.exec(src.slice(i, i + 64))[0] : '');
+  for (let i = e; i < src.length; i++) {   // the action block too: begin … end, else …, up to its ;
     const c = src[i];
     if (c === '"') { for (i++; i < src.length && src[i] !== '"'; i++) if (src[i] === '\\') i++; }
-    else if (c === '/' && src[i + 1] === '/') { while (i < src.length && src[i] !== '\n') i++; }
-    else if (c === '/' && src[i + 1] === '*') { const k = src.indexOf('*/', i + 2); if (k < 0) break; i = k + 1; }
+    else if (c === '/' && (src[i + 1] === '/' || src[i + 1] === '*')) i = skip(i) - 1;
     else if ('([{'.includes(c)) depth++;
     else if (')]}'.includes(c)) depth--;
-    else if (c === ';' && depth <= 0) return { s, e: i + 1 };
+    else if (/[A-Za-z_]/.test(c) && !/\w/.test(src[i - 1] || '')) {
+      const w = word(i);
+      if (w === 'begin') blk++; else if (w === 'end' && blk > 0 && --blk === 0) {
+        let q = i + w.length; const c1 = skip(q); if (src[c1] === ':') { q = skip(c1 + 1); q += word(q).length; }   // end : name
+        const nx = skip(q); if (word(nx) === 'else') { i = nx - 1; continue; } return { s, e: q };
+      }
+      i += w.length - 1;
+    } else if (c === ';' && depth <= 0 && blk === 0) { const nx = skip(i + 1); if (word(nx) === 'else') { i = nx - 1; continue; } return { s, e: i + 1 }; }
   }
   return { s, e };
 }
@@ -569,6 +607,22 @@ function scopeInfo(M) {
     sigs.get(s).push(r);
   }
   const scopes = [...(sigs.has(root) ? [root] : []), ...M.rows.filter(r => abs.has(r)).map(g => abs.get(g))];
+  // a packed struct (review 2026-11-22 B-81): its whole value (pkt) under the scope it stands in, its fields by their paths
+  // (pkt.crc, pkt.hdr.len), as in the source; the fields of a vector that is an array (two[1]) only by those: two[1] is an element
+  for (const g of Object.values(M.groups)) {
+    if (g.kind !== 'struct' && g.kind !== 'union' || !g.sig) continue;
+    let s = root;
+    for (let i = g.anc.length - 1; i >= 0; i--) { const u = M.groups[g.anc[i]]; if (abs.has(u)) { s = abs.get(u); break; } }
+    if (g.sig.struct && abs.has(g)) s = parent(abs.get(g));
+    const x = g.sig, name = leaf(x), at = [...new Set([join(s, name), x.src && x.src.path, x.src && x.src.abs])].filter(Boolean);
+    const fs = M.rows.filter(r => r.field && r.of === x && r.bit == null && !r.dupOf);
+    for (const r of fs) for (const p of at) if (!dump.has(p + '.' + r.name)) dump.set(p + '.' + r.name, r);
+    if (fs.some(r => r.name.startsWith(name + '['))) continue;
+    for (const p of at) if (!dump.has(p)) dump.set(p, x);
+    of.set(x, s);
+    if (!sigs.has(s)) sigs.set(s, []);
+    sigs.get(s).push(x);
+  }
   const byPath = new Map();
   for (const [g, p] of abs) if (!byPath.has(p)) byPath.set(p, g);
   return (M.svaScopes = { root, abs, of, sigs, dump, scopes: [...new Set(scopes)], group: p => (p === root ? null : byPath.get(p) || null) });
@@ -605,7 +659,8 @@ function resolve(v, a, S) {
     map[s.name] = hit.row;
     if (hit.how) notes.push(hit.how);
     const w = rowWidth(hit.row);
-    if (s.width && w && s.width > w) errors.push(`${s.name}: a select needs ${s.width} bits, ${hit.row.full} has ${w}`);
+    if (hit.row.kind === 'real' || hit.row.kind === 'string') errors.push(`${s.name}: ${hit.row.full} is a ${hit.row.kind}: an assertion reads bits`);
+    if (s.width && w && s.width > w && !rowRange(hit.row)) errors.push(`${s.name}: a select needs ${s.width} bits, ${hit.row.full} has ${w}`);
   });
   return { ok: !missing.length && !errors.length, map, notes, missing, errors };
 }
@@ -635,6 +690,20 @@ function pageBinds(M) {
   return out;
 }
 SVA.pageBinds = pageBinds;
+// the values a checker's parameters take in the instance at scope (review 2026-11-22 B-34, as sva eval reads the dump's):
+// the rows right under it that hold one known value of 32 bits or fewer, by their names; the engine gives them to a
+// `parameter` of that name only (a localparam, a signal: no)
+function scopeParams(v, scope) {
+  const out = {}; if (!scope || !v.M) return out;
+  for (const r of v.M.rows) {
+    const p = r.type === 'sig' && !r.of && !r.field && r.path;
+    if (!p || p.slice(0, p.lastIndexOf('.')) !== scope || !r.tr || r.tr.length !== 1 || r.kind || (rowWidth(r) || 1) > 32) continue;
+    const x = rowValue(r, r.tr[0]);
+    const n = typeof x === 'number' ? x : /^h[0-9a-f]+$/i.test(x) ? parseInt(x.slice(1), 16) : /^[01]+$/.test(x) ? parseInt(x, 2) : NaN;
+    if (Number.isFinite(n)) out[p.slice(p.lastIndexOf('.') + 1)] = n;
+  }
+  return out;
+}
 // The bindings of one scope in one evaluation: one request per clock with all their assertions (the files are parsed
 // once: the engine keeps the last unit). Each binding gets the results document of its assertion; progress(i, n) after
 // each request. -> 'page' | 'worker'
@@ -645,7 +714,12 @@ async function evaluateScope(v, bs, progress) {
   const why = 'an assertion (sva eval --waves DUMP gives the same verdicts)';
   if (v.lazy && v.opts.evalSva && v.need) { await v.need(Object.values(rows)); if (tooBusy(v, Object.values(rows))) return evaluateCli(v, bs, progress); }
   if (v.lazy) await (v.needWhole ? v.needWhole(Object.values(rows), why) : v.need(Object.values(rows)));
-  const unit = v.M.timed ? 'ps' : 'cycles', steps = plan(SOURCES(), asserts, rowSampler(rows), unit);
+  const unit = v.M.timed ? 'ps' : 'cycles';
+  // a view of a window: nothing before it is here, so an attempt whose $past / $rose / $stable look back over its first cycles would
+  // compare with x (the build, sva eval over the dump, read the values before: review 2026-11-22 B-36): it starts after that
+  const meta = v.M.src && v.M.src.meta, back = meta && meta.from_ps > 0 ?
+    Math.max(0, ...asserts.flatMap(a => (a.elements || []).flatMap(e => backCalls(e.label || '').map(c => c.back)))) : 0;
+  const steps = plan(SOURCES(), asserts, rowSampler(rows), unit, back ? { from: back } : {}, scopeParams(v, bs[0] && bs[0].scope));
   const eng = await SVA.engine(), outs = [];
   let via = 'page';
   for (const [i, p] of steps.entries()) {
@@ -670,6 +744,8 @@ async function evaluateScope(v, bs, progress) {
     const cycles = o.cycles || doc.cycles, clock = o.clock || doc.clock;
     delete o.cycles; delete o.clock;
     o.scope = b.scope; o.signals = Object.fromEntries(Object.entries(b.res.map).map(([n, r]) => [n, r.full]));
+    if (back) (o.notes = o.notes || []).push(`the attempts start at cycle ${back} of this view's window: it has no values before it, ` +
+      'which $past, $rose, $fell, $stable look back at');
     b.results = { clock: b.res.map[clock] ? b.res.map[clock].full : clock, unit: doc.unit, cycles, assertions: [o] };
     b.error = null; b.via = via; b.cli = null;
   }
@@ -2474,7 +2550,19 @@ async function exprNames(M, pfx, x) {
   const e = info.exprs ? info.exprs[0] : { errors: (info.errors || []).map(r => r.msg) };
   if (e.errors) return { err: e.errors[0] };
   const res = resolveUp(M, pfx, e.signals.map(s => s.name).concat(clock ? [clock.signal] : []), x.scope || '');
-  if (res.missing.length || res.errors.length) return { err: res.errors.concat(res.missing.length ? [`not found: ${res.missing.join(', ')}`] : []).join('; ') };
+  if (res.missing.length || res.errors.length) {
+    // a label of an enum is no name of the language here (the dump has it, no source does): said how to write it (B-85)
+    const hint = res.missing.map(n => {
+      for (const r of [...Object.values(res.map), ...M.rows]) {
+        const t = r.type === 'sig' && r.enum, k = t && Object.keys(t).find(k => String(t[k]) === n);
+        if (k != null && k !== false) return `${n} is a label of ${r.name} (${k}): write ${r.name} == ${k}`;
+      }
+      return '';
+    }).filter(Boolean);
+    return { err: res.errors.concat(res.missing.length ? [`not found: ${res.missing.join(', ')}`] : [], hint).join('; ') };
+  }
+  const txt = Object.entries(res.map).filter(([, r]) => r.kind === 'real' || r.kind === 'string');   // B-80 of review 2026-11-22
+  if (txt.length) return { err: txt.map(([n, r]) => `${n} is a ${r.kind}: an expression reads bits, not a ${r.kind}'s text`).join('; ') };
   return { clock, body, files, eng, signals: e.signals, rows: res.map };
 }
 // expression {text, scope} of model M -> {text, times, values, width, map, spans, stat} | {err}; need(rows): a large dump
@@ -2492,8 +2580,9 @@ async function valueOf(M, pfx, x, need) {
     times = [...all].sort((a, b) => a - b); col = n => atColumn(rows[n], times);
   }
   if (times.length > MAX_TIMES) return { err: `${times.length} changes: give it a clock, @(posedge clk) …` };
-  const trace = { cycles: times.length, times: [], signals: {}, widths: {} };
-  for (const s of signals) { trace.signals[s.name] = col(s.name); const w = rowWidth(rows[s.name]); if (w) trace.widths[s.name] = w; }
+  const trace = { cycles: times.length, times: [], signals: {}, widths: {}, ranges: {} };
+  for (const s of signals) { trace.signals[s.name] = col(s.name); const w = rowWidth(rows[s.name]), g = rowRange(rows[s.name]);
+    if (w) trace.widths[s.name] = w; if (g) trace.ranges[s.name] = g; }
   const out = eng.call({ files, exprs: [body], trace }).exprs[0];
   if (out.errors) return { err: out.errors[0] };
   const res = { text: (clock ? `@(${clock.edge} ${clock.signal}) ` : '') + out.text, times, values: out.values, width: out.width || 1, map: rows };
@@ -2618,7 +2707,8 @@ class Exprs {
     v.root.addEventListener('wavelens:reset', () => this.unpick(), { signal: v.ac.signal });
     // the markers changed (a command, the Markers list, undo): the |Δ| buttons say whose are there
     v.root.addEventListener('wavelens:edit', () => { for (const b of this.el.querySelectorAll('ol.xl > li > .ab [data-x=mk]')) {
-      const x = this.list[+b.closest('li').dataset.i]; if (x) b.setAttribute('aria-pressed', this.marked(x)); } }, { signal: v.ac.signal });
+      const x = this.list[+b.closest('li').dataset.i]; if (x) b.setAttribute('aria-pressed', this.marked(x)); }
+      if (this.cut) this.cutText(); }, { signal: v.ac.signal });   // what ✂ keeps: a bookmark in a gap keeps more (B-26)
     v.root.addEventListener('wavelens:destroy', () => { this.el.remove(); v.svaExprs = null; }, { once: true });
     const page = (v.M.src.sva && v.M.src.sva.exprs) || [], kept = store.get(this.key);
     this.list = (kept || page).map(exprNorm).filter(x => x.text);
@@ -2680,7 +2770,14 @@ class Exprs {
     this.list = (Array.isArray(l) ? l : []).map(exprNorm).filter(x => x.text);
     if (this.v.sel && this.v.sel.x && !this.list.includes(this.v.sel.x)) this.v.select(null);
     if (this.cur && !this.list.includes(this.cur)) this.unpick();
-    this.ed = null; this.save(); await this.again();
+    this.ed = null; this.unfollowGone(); this.save(); await this.again();
+  }
+  // the gaps follow no row ƒ that is gone: a path ƒ … of gapSignals that no expression with a row has (a list loaded, delete
+  // all: it stayed, the gaps by every row, a new one of that text "followed" nothing, review 2026-11-21 B-10)
+  unfollowGone() {
+    const g = this.v.gapOpt(true), have = new Set(this.list.filter(y => y.row).map(y => this.fkey(y)));
+    const gs = g.gapSignals.filter(p => !p.startsWith('ƒ ') || have.has(p));
+    if (gs.length !== g.gapSignals.length) this.v.setGaps({ gapSignals: gs });
   }
   color(x) { return exprColor(x, this.list.indexOf(x)); }
   dur(d) { return this.v.M.timed ? G.WaveLens.fmtExact(d) : `${d} cycle${d === 1 ? '' : 's'}`; }
@@ -2719,7 +2816,7 @@ g: the gaps follow it">
     `<option${k === x.mark ? ' selected' : ''}>${k}</option>`).join('')}</select>${btn('gap', '✂', 'Cut the waves to its matches, with the others that ' +
     'have ✂: idle and keep on the bar, a gap between them', x.gap)}${btn('follow', 'gaps', 'The gaps follow its changes, as a signal\'s (Gaps by ' +
     'this signal): where it stays the same longer than idle is cut out, keep round each change (the bar\'s idle and keep), its row drawn; ✂ or this',
-    this.follows(x))}${btn('row', 'ƒ row', 'Draw it as a signal (ƒ expressions)', x.row)}${
+    this.following(x))}${btn('row', 'ƒ row', 'Draw it as a signal (ƒ expressions)', x.row)}${
   btn('mk', '|Δ|', 'Each match in the window as a marker, the Δ between them on (again: they go)', this.marked(x))}${
   btn('list', '≡', 'List its matches', !!x.open)}${btn('edit', '✎', 'Edit it (ctrl+Enter applies)')}${btn('del', '✕', 'Remove it')}</span>
       ${list}${this.ed && this.ed.x === x ? this.editHTML() : ''}</li>`;
@@ -2823,7 +2920,7 @@ g: the gaps follow it">
         if (a === 'forth' || a === 'back') this.go(x, a === 'forth' ? 1 : -1);
         else if (a === 'row') { x.row = !x.row; if (!x.row && this.follows(x)) this.setFollow(x, false); this.save(); this.render(); this.redraw(); }
         else if (a === 'gap') this.setGap(x, !x.gap);
-        else if (a === 'follow') this.setFollow(x, !this.follows(x));
+        else if (a === 'follow') this.setFollow(x, !this.following(x));
         else if (a === 'mk') this.v.run({ op: 'expr_markers', id: this.list.indexOf(x) + 1, delete: this.marked(x) || undefined });
         else if (a === 'list') { x.open = !x.open; this.render(); }
         else if (a === 'edit') this.edit(x);
@@ -2850,13 +2947,17 @@ g: the gaps follow it">
   // the gaps that follow an expression as a signal's (the menu's Gaps by this signal on its row ƒ): the row's path in gapSignals
   fkey(x) { return 'ƒ ' + x.text; }
   follows(x) { return this.v.gapOpt(true).gapSignals.includes(this.fkey(x)); }
+  // and the gaps on, on the waves: what its button and the commands say (the gaps off, its path still there: not following,
+  // a press turns them on, B-28)
+  following(x) { const g = this.v.gapOpt(true); return g.gaps && g.gapView && this.follows(x); }
   // on: the gaps follow its changes (its row drawn, the gaps on, on the waves), the others' ✂ off (✂ keeps the matches, these
   // the changes: either); off: no more (the gaps stay on, by the signals left or the rows drawn)
   setFollow(x, on, quiet = false) {
     const v = this.v, k = this.fkey(x), gs = v.gapOpt(true).gapSignals.filter(p => p !== k);
     if (on) { x.row = true; gs.push(k); if (this.list.some(y => y.gap)) { this.list.forEach(y => { y.gap = false; }); this.cut = false; } }
-    this.save(); this.render();
+    // the gaps first, the list saved after: one step of undo with both (it was two: its row on, then the gaps, B-11)
     v.setGaps(on ? { gapSignals: gs, gaps: true, gapView: true } : { gapSignals: gs });
+    this.save(); this.render();
     if (!quiet) this.told({ changed: x.text });
   }
   // the gaps follow none of the expressions (one gone; ✂ on); keep: the text of one that stays
@@ -2913,7 +3014,8 @@ g: the gaps follow it">
       for (let s = scope; ; s = parent(s)) { for (const r of I.sigs.get(s) || []) out.add(leaf(r)); if (!s || s === I.root) break; }
       for (const r of [...(I.sigs.get(I.root) || []), ...(I.sigs.get(soleTop(I)) || [])]) out.add(leaf(r));
       const pre = I.root ? I.root + '.' : '';
-      for (const rs of I.sigs.values()) for (const r of rs) { const p = r.src && r.src.path; if (p && p.startsWith(pre)) out.add(p.slice(pre.length)); }
+      for (const rs of I.sigs.values()) for (const r of rs) { const p = r.src && r.src.path;
+        if (p && p.startsWith(pre)) out.add(p.slice(pre.length)); else if (r.field && r.of && r.bit == null) out.add(leaf(r.of) + '.' + r.name); }
       this.wordsOf.set(scope, [...out]);
     }
     return this.wordsOf.get(scope);
@@ -2978,13 +3080,14 @@ g: the gaps follow it">
     const text = exprText(e.text), scope = exprText(e.scope);
     const say = m => { e.err = m; const el = this.el.querySelector('.xed .em'); if (el) el.textContent = m; };
     if (!text) { say('write an expression of the signals, e.g. PSEL && !PREADY'); return; }
-    const same = this.list.findIndex(y => y !== e.x && y.text === text && y.scope === scope);
-    if (same >= 0) { say(`it is there already (${same + 1})`); return; }
+    const same = this.list.findIndex(y => y !== e.x && y.text === text);   // in any scope: its row ƒ is named by the text (B-22)
+    const where = same >= 0 && this.list[same].scope !== scope ? `, names from ${this.list[same].scope || 'the top'}` : '';
+    if (same >= 0) { say(`it is there already (${same + 1}${where})`); return; }
     const res = await this.value({ text, scope });
     if (res.err) { say(res.err); return; }
     const was = e.x, x = was || exprNorm({ expr: text, row: false, on: true }), from = was && this.fkey(was);
     Object.assign(x, { text, scope, label: e.label.trim(), res });
-    if (was) this.moveFollow(from, this.fkey(x));
+    if (was) { this.moveLook(from, this.fkey(x)); this.moveFollow(from, this.fkey(x)); }   // its row's radix, analog, gaps (B-12)
     x.k = null;
     if (!was) this.list.push(x);
     this.ed = null; this.save(); this.render(); this.redraw();
@@ -3016,7 +3119,7 @@ g: the gaps follow it">
     else if (e.key === 'ArrowLeft') this.go(x, -1);
     else if (e.key === ' ') { x.on = !x.on; this.save(); this.render(); const l = this.lineEl(x); if (l) l.focus(); }
     else if (e.key === 'c') { this.setGap(x, !x.gap); const l = this.lineEl(x); if (l) l.focus(); }
-    else if (e.key === 'g') { this.setFollow(x, !this.follows(x)); const l = this.lineEl(x); if (l) l.focus(); }
+    else if (e.key === 'g') { this.setFollow(x, !this.following(x)); const l = this.lineEl(x); if (l) l.focus(); }
     else return;
     e.preventDefault();
   }
@@ -3028,7 +3131,7 @@ g: the gaps follow it">
   }
   summary(x) {
     const r = x.res || {}, j = exprJSON(x), o = Object.assign({ id: this.list.indexOf(x) + 1 }, typeof j === 'string' ? { expr: j } : j,
-      { on: x.on, row: x.row, mark: x.mark, gap: x.gap, follow: this.follows(x) });
+      { on: x.on, row: x.row, mark: x.mark, gap: x.gap, follow: this.following(x) });
     return Object.assign(o, r.err ? { error: r.err } : r.stat ? { ...r.stat } : {});
   }
   async set(a) {
@@ -3040,12 +3143,15 @@ g: the gaps follow it">
     }
     const was = a.id != null ? this.byId(a.id, 'expr') : null, text = a.text !== undefined ? exprText(a.text) : was ? was.text : '';
     if (a.mark != null && !MARK_KINDS.includes(a.mark)) throw new Error(`expr: mark is ${MARK_KINDS.join(', ')}, not ${JSON.stringify(a.mark)}`);
+    for (const k of ['on', 'row', 'gap', 'follow']) {   // "false" was true (B-24)
+      if (a[k] != null && typeof a[k] !== 'boolean') throw new Error(`expr: ${k} is true or false, not ${JSON.stringify(a[k])}`); }
     if (!text) throw new Error('expr: text (an expression of the signals: PSEL && !PREADY)');
     if (a.follow && a.gap) throw new Error('expr: gap (the waves cut to its matches) or follow (the gaps by its changes), not both');
     if (a.follow && a.row === false) throw new Error('expr: follow draws its row: not with row false');
     const scope = a.scope !== undefined ? exprText(a.scope) : was ? was.scope : '';
-    const same = this.list.findIndex(y => y !== was && y.text === text && y.scope === scope);
-    if (same >= 0) throw new Error(`expr: it is there already (id ${same + 1})`);
+    const same = this.list.findIndex(y => y !== was && y.text === text);   // in any scope: its row ƒ and the gaps' path are by the text (B-22)
+    const where = same >= 0 && this.list[same].scope !== scope ? `, scope ${this.list[same].scope || 'the top'}` : '';
+    if (same >= 0) throw new Error(`expr: it is there already (id ${same + 1}${where})`);
     const res = await this.value({ text, scope }); if (res.err) throw new Error(`expr: ${res.err}`);
     if (a.radix !== undefined || a.analog !== undefined) {   // checked before anything changes: a refused command leaves the list as it was
       if (!(a.row !== undefined ? a.row : was && was.row)) throw new Error('expr: radix and analog are of its row: give row: true');
@@ -3067,7 +3173,7 @@ g: the gaps follow it">
       throw e;
     }
     if (x.gap) this.unfollow();
-    if (a.follow !== undefined && !!a.follow !== this.follows(x)) this.setFollow(x, !!a.follow, true);
+    if (a.follow !== undefined && !!a.follow !== this.following(x)) this.setFollow(x, !!a.follow, true);
     if (a.row === false && this.follows(x)) this.setFollow(x, false, true);
     this.save(); this.render(); this.redraw();
     this.told(was ? { changed: x.text } : { added: x.text });
@@ -3093,7 +3199,7 @@ g: the gaps follow it">
   }
   // a row ƒ renamed (its expression's text changed): its radix and analog kept under the new name
   moveLook(from, to) {
-    const v = this.v; let n = 0;
+    const v = this.v; let n = 0; if (from === to) return;   // (the same text: nothing to move, else it went)
     for (const M of [v.radixes, v.analogs]) if (M.has(from)) { M.set(to, M.get(from)); M.delete(from); n++; }
     if (n) v.saveRows();
   }
@@ -3120,7 +3226,11 @@ g: the gaps follow it">
     await Promise.all(this.list.map(async x => { x.res = x.res || await this.value(x); }));
     if (a.id == null) return { exprs: this.list.map(x => this.summary(x)) };
     const x = this.byId(a.id, 'expr_matches'); if (x.res.err) throw new Error(`expr_matches: ${x.res.err}`);
-    const S = x.res.spans.filter(([p, q]) => q >= from && p <= to), lim = a.limit == null ? 100 : +a.limit, off = +a.offset || 0;
+    const int = (k, min) => { if (a[k] != null && !(Number.isInteger(a[k]) && a[k] >= min)) {   // (0 looped a pager, -1 lost one: B-25)
+      throw new Error(`expr_matches: ${k} is a whole number, ${min} or more, not ${JSON.stringify(a[k])}`); } };
+    int('limit', 1); int('offset', 0);
+    if (to < from) throw new Error('expr_matches: "to" is before "from"');
+    const S = x.res.spans.filter(([p, q]) => q >= from && p <= to), lim = a.limit == null ? 100 : a.limit, off = a.offset || 0;
     return Object.assign(this.summary(x), { total: S.length, matches: S.slice(off, off + lim) }, off + lim < S.length ? { next_offset: off + lim } : {});
   }
 }

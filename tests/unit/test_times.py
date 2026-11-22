@@ -19,7 +19,8 @@ SVA = os.environ.get('WAVELENS_SVA')
 NODE_SCRIPT = r'''
 const fs = require('fs'), [model, links, cases] = process.argv.slice(1), src = fs.readFileSync(model, 'utf8');
 const unit = /^const UNIT_PS = .*;$/m.exec(src)[0], fn = /^function parseT\(v\) \{[\s\S]*?\n\}$/m.exec(src)[0];
-const parseT = new Function(`${unit}\n${fn}\nreturn parseT;`)(), L = require(links);
+const fsr = /^function fsRound\(t\) .*$/m.exec(src)[0];
+const parseT = new Function(`${unit}\n${fsr}\n${fn}\nreturn parseT;`)(), L = require(links);
 const link = t => { const s = '@ ' + t, l = L.linksOf(s).find(x => x.start === 0 && x.end === s.trimEnd().length && x.ps != null);
   return l ? l.ps : null; };
 const out = JSON.parse(cases).map(t => ({ parseT: parseT(t) ?? null, links: link(t) }));
@@ -48,8 +49,8 @@ class Times(unittest.TestCase):
     def want(self, case, reader):
         return case.get('except', {}).get(reader, case['ps'])
 
-    def same(self, got, want, msg):
-        if want is None or got is None:
+    def same(self, got, want, msg, exact=False):
+        if want is None or got is None or exact:   # exact: a decimal time is that many ps, not a float product (B-11)
             self.assertEqual(got, want, msg)
         else:
             self.assertTrue(math.isclose(got, want, rel_tol=1e-9, abs_tol=1e-12), f'{msg}: {got!r}, want {want!r}')
@@ -65,10 +66,10 @@ class Times(unittest.TestCase):
         for c in TABLE['cases']:
             for name, f in PY_READERS.items():
                 with self.subTest(t=c['t'], reader=name):
-                    self.same(f(c['t']), self.want(c, name), f'{name}({c["t"]!r})')
+                    self.same(f(c['t']), self.want(c, name), f'{name}({c["t"]!r})', c.get('exact'))
             with self.subTest(t=c['t'], reader='viewedit / testmarks'):
-                self.same(viewedit.parse_t(c['t']), self.want(c, 'common'), f'viewedit.parse_t({c["t"]!r})')
-                self.same(testmarks.window({'from': c['t']})[0], self.want(c, 'common'), f'testmarks.window({c["t"]!r})')
+                self.same(viewedit.parse_t(c['t']), self.want(c, 'common'), f'viewedit.parse_t({c["t"]!r})', c.get('exact'))
+                self.same(testmarks.window({'from': c['t']})[0], self.want(c, 'common'), f'testmarks.window({c["t"]!r})', c.get('exact'))
 
     @H.needs(NODE, 'node (or VS Code\'s, ~/.vscode-server/bin/*/node)')
     def test_page_and_links(self):
@@ -80,7 +81,7 @@ class Times(unittest.TestCase):
         for c, g in zip(TABLE['cases'], got):
             for name in ('parseT', 'links'):
                 with self.subTest(t=c['t'], reader=name):
-                    self.same(g[name], self.want(c, name), f'{name}({c["t"]!r})')
+                    self.same(g[name], self.want(c, name), f'{name}({c["t"]!r})', c.get('exact'))
 
     @H.needs(SVA, 'the sva CLI ($WAVELENS_SVA, make unit sets it)')
     def test_cli(self):

@@ -80,7 +80,8 @@
   <li>Choose the window in <span class="ui">over</span>: <i>the waves in sight</i>, or one of your spans (a test case's spans among them).</li>
   <li><span class="ui">Compare</span> — the panel's, the bar's, <kbd>c</kbd> in the list or <kbd>g</kbd> <kbd>=</kbd> — compares A with B over
     that window. Only that window of the two is read: <code>sva runs diff</code> on the host, then B's values of the signals that differ
-    there (at most 32 MB). A run of gigabytes costs its window, not its size.</li>
+    there (at most 32 MB). A run of gigabytes costs its window, not its size. The window is <code>[from, to)</code>: a change exactly at its
+    end is not in it.</li>
 </ol>
 <figure><img src="img/runs-picked.png" alt="#1 golden picked as B: its B in a dashed box, Compare lit in the panel and in the bar, B: #1 golden in the bar" loading="lazy">
   <figcaption><b>Picked, not compared.</b> <b>#1 golden</b> is B (the dashed box), the status line says what Compare will do.</figcaption></figure>
@@ -233,7 +234,7 @@ apb.vcd against 3 runs over 40 ns … 200 ns:
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

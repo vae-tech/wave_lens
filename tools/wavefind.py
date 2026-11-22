@@ -100,6 +100,8 @@ def bits_value(want, width):
         return None
     base = (m.group(2) or {'x': 'h', 'b': 'b', 'o': 'o'}.get(m.group(3) or '', 'd'))
     digits = m.group(4)
+    if base == 'd' and not m.group(1) and not m.group(2) and not m.group(3) and re.search('[a-f]', digits):   # "A5": hex, no decimal (review 2026-11-22 B-61)
+        base = 'h'
     if digits in ('x', 'z'):
         return digits
     if re.search('[xz]', digits) and base in ('b', 'h'):   # four-state: the stream's form of those bits ("'b10x1", or hex)
@@ -143,17 +145,21 @@ def value_times(st, want, width, t0, t1, text):
     return hits
 
 
-def cover(exe, waves, expr, clock, scope, t0=None, t1=None, edge='posedge', args=(), t_start=None, t_end=None):
+def cover(exe, waves, expr, clock, scope, t0=None, t1=None, edge='posedge', args=(), t_start=None, t_end=None, max_matches=100000, consts=None):
     """An SV expression or sequence as `cover property (@(edge clock) expr)` over the dump (sva eval in a temporary
-    directory) -> (results document or None, stderr lines). clock: its name under scope."""
+    directory) -> (results document or None, stderr lines). clock: its name under scope. The first max_matches matches
+    listed, all counted ("stats"."matches"; sva eval's own default lists 100: review 2026-11-21 B-01). consts: {name: code}
+    written as localparams before it (the enum labels of the dump's signals, B-13)."""
     if not exe:
         raise WaveError('an expression needs the sva CLI (make sva-build, or bin/<os>-x86_64/sva)')
     expr = str(expr).strip().rstrip(';')
     with tempfile.TemporaryDirectory(prefix='wavefind-') as d:
         src, out = os.path.join(d, 'find.sv'), os.path.join(d, 'r.json')
         with open(src, 'w', encoding='utf-8') as f:
-            f.write(f'wavelens_find: cover property (@({edge} {clock}) {expr});\n')
-        cmd = [exe, 'eval', '--waves', waves, '--out', out, '--sva', src] + (['--scope', scope] if scope else [])
+            f.write(''.join(f'localparam {k} = {v};\n' for k, v in (consts or {}).items()) +
+                    f'wavelens_find: cover property (@({edge} {clock}) {expr});\n')
+        cmd = [exe, 'eval', '--waves', waves, '--out', out, '--sva', src, '--no-lane', '--max-matches', str(max_matches)] + \
+            (['--scope', scope] if scope else [])
         if t0 is not None and (t_start is None or t0 > t_start):
             cmd += ['--from', f'{t0:.0f}ps']
         if t1 is not None and (t_end is None or t1 < t_end):

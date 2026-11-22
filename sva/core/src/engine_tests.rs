@@ -321,8 +321,29 @@ fn covers_count_matches() {
     let few = Options { cover_traces: 1, ..Default::default() };
     let o = outcome("c: cover sequence (@(posedge clk) a ##[1:2] b);", "a=1000 b=0110", &few);
     assert_eq!((summary(&o), o.stats.matches), ("0-1P".into(), Some(2)));
+    // a cut list says so (review 2026-11-21 B-01: 100 matches of 752 were taken for all)
+    assert_eq!(o.listed.as_ref().and_then(|l| l.of), Some(2));
+    assert!(o.notes.iter().any(|n| n == "the first 1 of 2 matches listed (--max-matches)"), "{:?}", o.notes);
+    let o = outcome("c: cover property (@(posedge clk) a ##1 b);", "a=1010 b=0101", &few);
+    assert_eq!((summary(&o), o.stats.matches, o.listed.as_ref().and_then(|l| l.of)), ("0-1P".into(), Some(2), Some(2)));
+    let all = outcome("c: cover property (@(posedge clk) a ##1 b);", "a=1010 b=0101", &Options::default());
+    assert!(all.listed.is_none(), "a whole list: no listed");
+    let none = Options { cover_traces: 0, ..Default::default() };
+    let o = outcome("c: cover property (@(posedge clk) a ##1 b);", "a=1010 b=0101", &none);
+    assert_eq!((o.attempts.len(), o.stats.matches, o.listed.as_ref().and_then(|l| l.of)), (0, Some(2), Some(2)));
     let o = outcome("c: cover property (@(posedge clk) a |-> b);", "a=0110 b=0100", &Options::default());
     assert_eq!((summary(&o), o.stats.pass, o.stats.vacuous), ("1-1P".into(), 1, 2), "a vacuous pass does not cover");
+}
+
+#[test]
+fn the_clock_read_as_a_signal() {
+    // the clock in the expression too: its sampled value (review 2026-11-21 B-20: "no signal 'clk'"), when the trace has it
+    let p = parse(&source("c: cover property (@(posedge clk) clk || a);"));
+    let mut tr = trace("a=0100");
+    assert!(evaluate(&p.assertions[0], &tr, &Options::default()).is_err(), "without a column of the clock it is no signal");
+    tr.signals.insert("clk".into(), trace("clk=1111").signals["clk"].clone());
+    let o = evaluate(&p.assertions[0], &tr, &Options::default()).unwrap();
+    assert_eq!(summary(&o), "0-0P 1-1P 2-2P 3-3P");
 }
 
 #[test]
@@ -592,8 +613,24 @@ fn inside_reads_x_in_the_value_not_in_the_set() {
 fn short_columns_and_wide_values_are_noted() {
     let req = r#"{"source": "a: assert property (@(posedge c) d != 0);", "trace": {"cycles": 3, "signals": {"d": ["h1ffffffffffffffff", "h2"]}}}"#;
     let out: serde_json::Value = serde_json::from_str(&crate::run_json(req)).unwrap();
-    let notes = &out["assertions"][0]["notes"];
-    assert_eq!(notes[0], "d: values wider than 64 bits keep their low 64 bits (cycle 0)");
+    // a value wider than 64 bits makes the signal wide: read whole it is refused, not compared on its low bits (review
+    // 2026-11-22 B-32); a select of its low 64 bits reads it
+    assert!(out.to_string().contains("'d' is 68 bits wide: at most 64 bits are evaluated"), "{out}");
+    let req = r#"{"source": "a: assert property (@(posedge c) d[3:0] == 2);", "trace": {"cycles": 2, "signals": {"d": ["h1ffffffffffffffff", "h2"]}}}"#;
+    let out: serde_json::Value = serde_json::from_str(&crate::run_json(req)).unwrap();
+    assert_eq!(out["assertions"][0]["stats"]["fail"], 1, "{out}");
+    let req = r#"{"source": "a: assert property (@(posedge c) d[2] == 1);", "trace": {"cycles": 1, "widths": {"d": 8}, "ranges": {"d": [0, 7]}, "signals": {"d": ["h20"]}}}"#;
+    let out: serde_json::Value = serde_json::from_str(&crate::run_json(req)).unwrap();
+    assert_eq!(out["assertions"][0]["stats"]["pass"], 1, "a range [0:7] of the trace: d[2] is the third bit from the left: {out}");
+    // a checker's parameter given in the request (the instance's value: the page reads it from the dump, review 2026-11-22
+    // B-34); a localparam keeps its own
+    let src = "module m #(parameter LAT = 2) (input c, a, b); localparam K = 1; p: assert property (@(posedge c) a |-> ##LAT b ##K 1); endmodule";
+    let req = |params: &str| format!(r#"{{"files": [{}], "params": {params}, "trace": {{"cycles": 6, "signals": {{"a": ["1","0","0","0","0","0"], "b": ["0","0","0","1","0","0"]}}}}}}"#,
+        serde_json::to_string(src).unwrap());
+    let fails = |params: &str| serde_json::from_str::<serde_json::Value>(&crate::run_json(&req(params))).unwrap()["assertions"][0]["stats"]["fail"].clone();
+    assert_eq!(fails("{}"), 1);
+    assert_eq!(fails(r#"{"LAT": 3, "K": 5}"#), 0);
+    assert_eq!(fails(r#"{"m.LAT": 3}"#), 0);
     let req = r#"{"source": "a: assert property (@(posedge c) d);", "trace": {"cycles": 3, "signals": {"d": ["1"]}}}"#;
     let out: serde_json::Value = serde_json::from_str(&crate::run_json(req)).unwrap();
     assert_eq!(out["assertions"][0]["notes"][0], "d: 1 values for 3 cycles; the later cycles read its initial value (x)");

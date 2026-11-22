@@ -65,8 +65,9 @@ pub fn expressions(sources: &[String], texts: &[String], trace: Option<&Trace>) 
 fn valued(e: &Expr, sigs: &[SignalRef], tr: &Trace) -> Result<(u32, Vec<Value>), String> {
     let names: Vec<&str> = sigs.iter().map(|s| s.name.as_str()).collect();
     let cols = columns(tr, &names).map_err(|m| format!("not in the trace: {}", m.join(", ")))?;
-    let sig = |n: &str| names.iter().position(|x| *x == n).map(|k| (k, cols.0[k].width));
-    let ce = Compiler { sig: &sig }.compile(e, 0).map_err(|(at, m)| format!("{}:{}: {m}", at.line, at.col))?;
+    let sig = |n: &str| names.iter().position(|x| *x == n).map(|k| (k, cols.0[k].declared()));
+    let range = |n: &str| names.iter().position(|x| *x == n).and_then(|k| cols.0[k].range);
+    let ce = Compiler { sig: &sig, range: &range }.compile(e, 0).map_err(|(at, m)| format!("{}:{}: {m}", at.line, at.col))?;
     let n = tr.cycles.min(MAX_VALUES);
     Ok((ce.w, (0..n).map(|c| value_json(ce.eval(&cols, c as i64), ce.w)).collect()))
 }
@@ -94,10 +95,12 @@ pub struct Explained {
 /// The booleans of `a` (its sequence elements in order, the `if` conditions, `disable iff`) taken apart, every part
 /// valued at cycles `from..=to` of `tr` (at most [`MAX_CYCLES`] of them). Signals missing from the trace: an error.
 pub fn explain(a: &Assertion, tr: &Trace, from: usize, to: usize) -> Result<Vec<Explained>, String> {
-    let names: Vec<&str> = a.signals.iter().skip(1).map(|s| s.name.as_str()).collect(); // the clock first
+    // the clock first: a column too when the trace has it (as evaluate: review 2026-11-21 B-20)
+    let names: Vec<&str> = a.signals.iter().enumerate().filter(|(i, s)| *i > 0 || tr.signals.contains_key(&s.name)).map(|(_, s)| s.name.as_str()).collect();
     let cols = columns(tr, &names).map_err(|m| format!("not in the trace: {}", m.join(", ")))?;
-    let sig = |n: &str| names.iter().position(|x| *x == n).map(|k| (k, cols.0[k].width));
-    let cm = Compiler { sig: &sig };
+    let sig = |n: &str| names.iter().position(|x| *x == n).map(|k| (k, cols.0[k].declared()));
+    let range = |n: &str| names.iter().position(|x| *x == n).and_then(|k| cols.0[k].range);
+    let cm = Compiler { sig: &sig, range: &range };
     let to = to.min(from.saturating_add(MAX_CYCLES - 1));
     let mut bools: Vec<(Option<String>, &'static str, &Expr)> = Vec::new();
     prop_bools(&a.prop, &mut bools);

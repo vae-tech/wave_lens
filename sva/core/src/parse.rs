@@ -45,11 +45,16 @@ pub(crate) struct UnitState {
     pub props: Vec<PropDecl>,
     /// The label of every assertion of the unit so far -> its module (a label is unique only in its module).
     pub labels: HashMap<String, Option<String>>,
+    /// A `parameter`'s value given from outside (`sva eval --param`, the dump's instance): by `module.NAME` or `NAME`.
+    pub params: HashMap<String, i64>,
+    /// The parameters given so: (module, name, the file's default value, the value taken).
+    pub params_used: Vec<(String, String, Option<i64>, i64)>,
 }
 
 impl Default for UnitState {
     fn default() -> Self {
-        UnitState { macros: HashMap::new(), scopes: vec![Scope::default()], packages: HashMap::new(), seqs: Vec::new(), props: Vec::new(), labels: HashMap::new() }
+        UnitState { macros: HashMap::new(), scopes: vec![Scope::default()], packages: HashMap::new(), seqs: Vec::new(), props: Vec::new(), labels: HashMap::new(),
+                    params: HashMap::new(), params_used: Vec::new() }
     }
 }
 
@@ -366,7 +371,7 @@ impl<'a> Parser<'a> {
             "bind" => self.bind(),
             "localparam" | "parameter" => {
                 self.i += 1;
-                self.param_assignments(true)?;
+                self.param_assignments(true, w == "localparam")?;
                 self.expect(";")?;
                 Ok(())
             }
@@ -501,8 +506,9 @@ impl<'a> Parser<'a> {
             self.expect("(")?;
             if !self.eat(")") {
                 loop {
-                    let _ = self.eat("parameter") || self.eat("localparam");
-                    info.params.extend(self.param_assignments(false)?);
+                    let local = self.eat("localparam");
+                    let _ = local || self.eat("parameter");
+                    info.params.extend(self.param_assignments(false, local)?);
                     if self.eat(",") {
                         continue;
                     }

@@ -60,7 +60,10 @@
   <code>`ifdef</code> — in modules, checkers, interfaces and programs. Values are 4-state. Not in it: <code>until</code> and friends,
   local variables, multi-clock properties, <code>accept_on</code> / <code>reject_on</code>, immediate assertions. A construct outside
   the subset is an error that names it and its position; the rest of the file still loads. The full grammar:
-  <a href="../sva/LANGUAGE.md">docs/sva/LANGUAGE.md</a>; how attempts are evaluated: <a href="../sva/ENGINE.md">docs/sva/ENGINE.md</a>.</p>
+  <a href="../sva/LANGUAGE.md">docs/sva/LANGUAGE.md</a>. At most 64 bits are evaluated at a time: a wider bus read whole, or a wider
+  <code>{a, b, c}</code>, is an error where it stands — compare its parts (<code>tdata[63:0]</code>). A select names the bits as declared
+  (<code>lane[0]</code> of a <code>[0:7]</code> is its leftmost bit). A checker's parameter takes the value the dump has in the bound scope
+  (<code>sva eval --param NAME=V</code> gives another). A real or a string is refused. How attempts are evaluated: <a href="../sva/ENGINE.md">docs/sva/ENGINE.md</a>.</p>
 
 <h2 id="write">Writing a checker</h2>
 <p>The APB example (<code>examples/apb/apb.sva</code>) is a checker module whose ports connect by name to the testbench, with one
@@ -352,7 +355,8 @@ make config WAVES=work/x.vcd SVA="checks/*.sv"                                  
   <code>$rose(req)</code>. Without a clock it is valued after every change of its signals; <code>@(posedge PCLK) …</code> samples it at
   the clock's edges like an assertion. Names are looked up from the module in <span class="ui">Names from</span> (for a new one, the
   selected signal's) up to the top, then in the one module at the top of the dump, or give a full path; package constants come from the
-  loaded files.</p>
+  loaded files. A packed struct of the types is read by its name and its fields by theirs (<code>pkt.crc == 8'hFF</code>); a label the dump
+  gives an enum is no name here: the error says the number to write (<code>state == 2</code>).</p>
 <figure><img src="img/sva-expr.png" alt="The list of three expressions under the bar; on the waves their strips at the top, a pale band, lines and labels, a row ƒ"
   loading="lazy">
 <figcaption><b>Three expressions.</b> <i>wait</i> is a pale band where <code>PSEL &amp;&amp; !PREADY</code> holds, its matches listed
@@ -564,7 +568,7 @@ make sva-eval WAVES=x.fst SVA="pkg.sv checks.sva" SCOPE=tb.dut ARGS="--junit rep
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.65 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>
