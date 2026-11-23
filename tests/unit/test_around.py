@@ -62,10 +62,11 @@ class AroundMore(Calls):
     def test_round_the_end_and_both(self):
         # a holds at cycles 5..7 (55..75 ns) and 20 (205): round the end 2 before cycle 7, 4 after
         self.assertEqual(self.wins(expr='a', signals='b', at='end'), [(55, 115, [[55, 75]]), (185, 245, [[205, 205]])])
-        # both: round its start (cycle 5) and where it stops holding (cycle 8); the two of the second match touch: one part
+        # both: round its start (cycle 5) and where it stops holding (cycle 8); the two of the second match touch: one part; the
+        # first two one cycle apart: one part too, as the page that cuts no gap under two cycles (review 2026-11-23 B-26)
         r = self.call(expr='a', signals='b', at='both', before=1, after=1)
-        self.assertEqual([(w['from'], w['to']) for w in r['windows']], [(45, 65), (75, 95), (195, 225)])
-        self.assertEqual((r['matches'], r['stretches'], r['parts'], r['gaps'], r['kept'], r['total']), (4, 2, 3, 2, 70, 405))
+        self.assertEqual([(w['from'], w['to']) for w in r['windows']], [(45, 95), (195, 225)])
+        self.assertEqual((r['matches'], r['stretches'], r['parts'], r['gaps'], r['kept'], r['total']), (4, 2, 2, 1, 80, 405))
 
     def test_a_sequence_is_its_first_cycle_to_its_last(self):
         # a ##[1:3] b: the attempts of cycles 5, 6, 7 end at 8, the one of 20 at 23: two stretches, 4 cycles each

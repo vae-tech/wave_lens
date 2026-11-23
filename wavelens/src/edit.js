@@ -703,21 +703,27 @@ command('find', 'query case? word? regex? highlight? open? mask?', 'the find fie
   });
 // the gaps command's values, each checked before anything changes (B-49; tools/viewedit.py gaps_ok): idle and keep as the menu takes them
 const gapLenOk = (x, zero) => (typeof x === 'number' || typeof x === 'string') && (n => isFinite(n) && (zero ? n >= 0 : n > 0))(gapLen(x, 1));
-function gapsOk(a) {
-  for (const k of ['on', 'only', 'view']) if (a[k] != null && typeof a[k] !== 'boolean') fail(`gaps: ${k}: true or false`);
+// (keep [2, 4] as the setting takes it, B-24; a time on waves with no time refused, B-19)
+const keepArg = k => typeof k === 'number' || typeof k === 'string' || (Array.isArray(k) && k.length === 2 && k.every(x => typeof x === 'number' ||
+  typeof x === 'string'));
+function gapsOk(a, timed = true) {
+  for (const k of ['on', 'only', 'view', 'reset']) if (a[k] != null && typeof a[k] !== 'boolean') fail(`gaps: ${k}: true or false`);
   if (a.idle !== undefined && !gapLenOk(a.idle, false)) fail(`gaps: idle: clock cycles (more than 0) or a time ("100ns"), not ${JSON.stringify(a.idle)}`);
-  if (a.keep !== undefined && !((typeof a.keep === 'number' || typeof a.keep === 'string') && keepOk(a.keep)))
+  if (a.keep !== undefined && !(keepArg(a.keep) && keepOk(a.keep)))
     fail(`gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not ${JSON.stringify(a.keep)}`);
+  for (const k of ['idle', 'keep']) if (!timed && a[k] !== undefined && gapTimed(a[k])) fail(`gaps: ${k}: these waves have no time: cycles (a number), ` +
+    `not ${JSON.stringify(a[k])}`);
   if (a.count != null && !GAP_COUNTS.includes(a.count)) fail(`gaps: count: one of ${GAP_COUNTS.join(', ')}, not ${JSON.stringify(a.count)}`);
   for (const k of ['signals', 'aux']) if (a[k] != null && typeof a[k] !== 'string' && !(Array.isArray(a[k]) && a[k].every(s => typeof s === 'string')))
     fail(`gaps: ${k}: names or * patterns (a list, or a text with commas), not ${JSON.stringify(a[k])}`);
-  if (a.clock != null && typeof a.clock !== 'string') fail(`gaps: clock: a signal's name, not ${JSON.stringify(a.clock)}`);
+  if (a.clock != null && (typeof a.clock !== 'string' || a.clock.includes('*'))) {
+    fail(`gaps: clock: a signal's name (no * pattern), not ${JSON.stringify(a.clock)}`); }
 }
 command('gaps', 'on? idle? keep? signals? clock? aux? only? count? view? reset?', 'the gaps of the picture and WaveDrom (the menu\'s Gaps): on, ' +
   'idle and keep (cycles or a time; keep "2:4": two before a change, four after), the signals they follow, the clock they count, ' +
   'aux (changes counted), only, count (clock edges off), view (on the waves too); reset. Expressions with gap (expr) have them on, ' +
   'gapBy says which; on or view false, or reset, takes it off them', (v, a) => {
-  gapsOk(a);
+  gapsOk(a, v.M.timed);
   v.flushHeld();   // the rows as they are now (an expression's row ƒ the gaps follow, made in this run)
   // a clock that is no 1-bit signal of the page: refused, nothing changed; the names that find no row: said (they were taken
   // without a word, the gaps by every row, review 2026-11-21 B-27)
@@ -729,6 +735,9 @@ command('gaps', 'on? idle? keep? signals? clock? aux? only? count? view? reset?'
   const map = { on: 'gaps', idle: 'gapIdle', keep: 'gapKeep', signals: 'gapSignals', clock: 'gapClock', aux: 'gapAux', only: 'gapOnly', count: 'gapCount',
     view: 'gapView' };
   const o = Object.fromEntries(Object.entries(map).filter(([k]) => a[k] !== undefined).map(([k, g]) => [g, a[k]]));
+  if (Array.isArray(a.keep)) o.gapKeep = `${a.keep[0]}:${a.keep[1]}`;   // [2, 4]: kept as "2:4", as a file keeps it
+  if (a.view === true && a.on === undefined) o.gaps = true;   // on the waves: the gaps on (as the menu's box; nothing was cut, B-25)
+  if (a.on !== undefined || a.view !== undefined) delete v.local.gapWas;   // set by hand (gapOff: nothing to go back to)
   if (Object.keys(o).length) v.setGaps(o);
   v.flushHeld();
   const cut = v.gapParts(50);   // on the waves: what they leave

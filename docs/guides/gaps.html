@@ -129,7 +129,13 @@
   <figcaption><b>The gaps on the waves, by <code>valid</code> and <code>ready</code>:</b> the same dump you scroll and zoom, with what is left out
     under the axis.</figcaption>
 </figure>
-<p>✕ on the bar, <kbd>gv</kbd> again, or turning the gaps off goes back to continuous time; the window stays where it was.</p>
+<p><b>Nothing cut?</b> Turning them on always says what came of it: <code>3 gaps, 100 ns of 2.1 µs kept</code>, or why there are none —
+  <code>no gaps (by the rows drawn): nothing idle for 16 PCLK (160 ns), the longest is 40 ns — idle on the bar</code> on a dump of 20 cycles,
+  <code>… has no room for keep 2 PCLK on each side and a gap of 2 cycles</code> when the stretches are long enough but <i>keep</i> takes them, a
+  signal not read on a large dump. The band under the axis says the same while it lasts, and the readout <code>· no gaps</code>. Zoomed into
+  a part with no gap in sight, it says <code>none here, f shows them</code>.</p>
+<p>✕ on the bar, <kbd>gv</kbd> again, or turning the gaps off goes back to continuous time; the window stays where it was. Off goes back to what
+  the gaps were before you turned them on, the gaps of the pictures too (the menu's <span class="ui">Gaps</span> box: on if you had ticked it).</p>
 <p>To keep what a condition finds rather than what changes, cut the waves to the matches of <a href="sva.html#expr-gap">expressions</a>: ✂ on their lines, with
   the same <i>idle</i> and <i>keep</i>. Or let the gaps follow <a href="sva.html#expr-follow">an expression's changes</a> as a signal's: <span class="ui">gaps</span>
   on its line, its row drawn. An agent asks the same of a dump with <code>wave_around</code> (MCP): the windows round an expression's matches and what the
@@ -197,6 +203,12 @@
     on its rising edges, so the cycle of a change and <i>keep</i> more stay whole.</li>
   <li><b>Too short.</b> A cut shorter than two clock cycles is not made.</li>
 </ol>
+<p><b>Which clock.</b> The one you set (<span class="ui">Gaps ▸ Count in cycles of this clock</span>, <code>gapClock</code>), else the first clock
+  among the rows drawn — a 1-bit <code>*clk*</code> / <code>*clock*</code> that ticks: its rising edges a period apart and high about half of it, so
+  an enable named <code>clk_en</code> is not one —, else the nearest of the dump, else a 1-bit signal that ticks though not named so
+  (<code>ck</code>). On a large dump read as needed (VS Code) a clock by its name is the clock before it is read, and read for the gaps. With no
+  clock at all a cycle is the middle step between the changes of the rows drawn. A clock that stops through a stretch does not keep it: the
+  stretch is cut at its own ends.</p>
 <p>All the rows of the picture are cut at the same times: one cut for every signal, so the parts line up and every column of the picture is one
   moment. The axis restarts with the real time after each break; the arrows still join their bookmarks, and an arrow across a break shows the
   latency with the idle time cut out of its length (its label is yours).</p>
@@ -470,7 +482,7 @@ last  0.............10..|...1.0..........10..|........10..|....10..|..
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.67 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

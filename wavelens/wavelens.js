@@ -981,9 +981,48 @@ function edgeGlyph(s, t) { // ↑ / ↓ / value of the transition of s exactly a
 }
 // a clock by its name: a 1-bit *clk* / *clock* that toggles; the times it rises (cached per list of changes: a row whose changes
 // are others — read late, a compare's B shown — has them made again; bughunt B-18)
-const isClkRow = r => r.type === 'sig' && r.width === 1 && r.tr && r.tr.length > 4 && /clk|clock/i.test(r.name);
+// (a busy one of a large dump held in part: by its summary's count over the whole dump, not the window held now — review
+// 2026-11-23 B-03: a short summary made the clock a busy data row, the gaps by it none)
+const clkNamed = r => r.type === 'sig' && r.width === 1 && /clk|clock/i.test(r.name);
+const isClkRow = r => clkNamed(r) && (r.sum ? r.sum.part.n > 4 : !!r.tr && r.tr.length > 4);
 const RISES = new WeakMap();
 const riseTimes = clk => { const a = clk.tr; let u = RISES.get(a); if (!u) RISES.set(a, (u = a.filter(o => o.k === '1').map(o => o.t))); return u; };
+// a clock that ticks: most of its rising edges a period apart (the middle step, 2 %), high about half of it (a fifth to four
+// fifths); an enable named *clk* (clk_en) pulses at its own times or briefly and is no clock to count cycles of (review
+// 2026-11-23 B-05); held in part: by its summary's period
+const REGULAR = new WeakMap();
+function clkRegular(r) {
+  if (r.sum) return partPeriod(r) > 0;
+  if (!r.tr) return false;
+  let ok = REGULAR.get(r.tr);
+  if (ok === undefined) {
+    const u = riseTimes(r), d = u.slice(1).map((t, i) => t - u[i]), mid = a => [...a].sort((x, y) => x - y)[a.length >> 1], m = mid(d);
+    const a = r.tr, hi = []; for (let i = 0; i + 1 < a.length; i++) if (a[i].k === '1') hi.push(a[i + 1].t - a[i].t);
+    const h = hi.length ? mid(hi) : 0;
+    ok = d.length >= 2 && m > 0 && d.filter(x => Math.abs(x - m) <= m * 0.02).length >= d.length * 0.75 && h >= m * 0.2 && h <= m * 0.8;
+    REGULAR.set(r.tr, ok);
+  }
+  return ok;
+}
+// of these clocks the first that ticks, else the first
+const bestClk = cs => cs.find(clkRegular) || cs[0] || null;
+// a 1-bit signal that ticks as a clock though not named so (ck, phi): the regular one with the most rising edges, at least 8
+function tickRow(rows) {
+  let best = null, n = 7;
+  for (const r of rows) {
+    if (r.type === 'sig' && r.width === 1 && r.tr && !r.sum && riseTimes(r).length > n && clkRegular(r)) { best = r; n = riseTimes(r).length; }
+  }
+  return best;
+}
+// a cycle with no clock for the gaps (idle and keep in cycles): the middle step between the changes of these rows, the same on a
+// page made by mkhtml and a dump read here (their model's cycle is a drawing scale: a 40th of the dump, the finest step; review
+// 2026-11-23 B-04); no two changes: the model's
+function gapCycle(M, rows) {
+  if (!M.timed) return M.cycle;
+  const ts = gapTimes(rows, M.t0, M.t1, null, true);
+  const d = ts.slice(1).map((t, i) => t - ts[i]).sort((x, y) => x - y);
+  return d.length ? d[d.length >> 1] : M.cycle;
+}
 // the cycles of a clock (its rising edges ups): the index of cycle 0, the first edge at or after zero (null: the first edge);
 // the cycle at t, the last edge at or before t (negative before cycle 0); the time of cycle n, or null past the ends
 // the setting cycleZero: a time ("50ns", as gapIdle and the cursor take it) or model units; null / "": the first edge
@@ -1007,7 +1046,7 @@ const cycAt = (ups, iz, t) => lastBefore(ups.length, j => ups[j], t + timeEps(t)
 const cycUps = clk => ((clk.tv || clk.fromTv) && clk.tr[0] && clk.tr[0].k === '1' ? riseTimes(clk).slice(1) : riseTimes(clk));
 // the clock of the cycles: a path exactly, else a name (gapRefs); none given: a 1-bit *clk* / *clock* with rising edges
 const cycClock = (rows, name) => (name ? rows.find(r => r.type === 'sig' && r.tr && r.full === name) || gapRefs(rows, name)[0] || null :
-  rows.find(r => isClkRow(r) && cycUps(r).length) || rows.find(r => r.type === 'sig' && r.width === 1 && r.tr && /clk|clock/i.test(r.name) &&
+  bestClk(rows.filter(r => isClkRow(r) && cycUps(r).length)) || rows.find(r => r.type === 'sig' && r.width === 1 && r.tr && /clk|clock/i.test(r.name) &&
     cycUps(r).length) || null);
 // the ticks and numbers of a cycles band: the edges in [from, to] at x (X), a tick when 3 px from the last one, a number
 // every k-th cycle (1 2 5 10 …) where its text (at x + 3, at least xL + 2) fits after the last one's (its width + 6 px)
@@ -1042,17 +1081,27 @@ function idleCuts(ts, a, b, idle, keep, ups = [], min = 0, busy = null) {
     const p = en[i - 1], q = st[i];
     if (!(q - p >= idle)) continue;
     let hs = p + ka, he = q - kb;   // after the change, before the next
-    if (ups.length) { const j = lastBefore(ups.length, k => ups[k], hs) + 1, k = lastBefore(ups.length, k => ups[k], he);
-      hs = j < ups.length ? ups[j] : Infinity; he = k >= 0 ? ups[k] : -Infinity; }
-    // a gap that starts where the last one ended (keep 0, no clock to round to): one with it, no part of no length but
-    // the leading [a, a] (as keepCuts); it was left uncut, and the idle before the first change kept (review 2026-11-21 B-09)
-    if (he - hs > 0 && he - hs >= min && hs >= from) { if (hs > from || !out.length) out.push([from, hs]); from = he; }
+    if (ups.length) [hs, he] = onEdges(ups, hs, he, min / 2);
+    // a gap that starts where the last one ended (keep 0, no clock to round to): a part of no length between them, the change
+    // at that instant (as keepCuts); one gap over both swallowed it (review 2026-11-23 B-20), none left the stretch uncut
+    if (he - hs > 0 && he - hs >= min && hs >= from) { out.push([from, hs]); from = he; }
   }
   out.push([from, b]);
   return out.every(([p, q]) => q <= p) ? [[a, b]] : out;   // nothing left to show: no gap
 }
+// the ends of a gap [hs, he] on the rising edges ups: the first after hs (strict: at or after), the last at or before he; an
+// end with no edge within a period per of it (the clock stopped there): its own time, the stretch is cut all the same (it was
+// left whole, review 2026-11-23 B-06)
+function onEdges(ups, hs, he, per, strict = false) {
+  const n = ups.length, j = lastBefore(n, k => ups[k], hs, strict) + 1, k = lastBefore(n, k => ups[k], he), near = per * 1.5;
+  const s = j < n && ups[j] - hs <= near ? ups[j] : hs, e = k >= 0 && he - ups[k] <= near ? ups[k] : he;
+  return [s, e];
+}
 // a gap's length: clock cycles (a number, "16") or a time ("2us"; model units when the waves have no time)
-const gapLen = (v, cyc) => (/^\s*[\d.]+(e[-+]?\d+)?\s*$/i.test(String(v ?? '')) ? +v * cyc : parseT(v));
+const gapBare = v => /^\s*[\d.]+(e[-+]?\d+)?\s*$/i.test(String(v ?? ''));
+const gapLen = (v, cyc) => (gapBare(v) ? +v * cyc : parseT(v));
+// idle or keep given as a time (a unit in it, either half of "2:4"): the waves with no time take cycles only (review 2026-11-23 B-19)
+const gapTimed = v => [].concat(v).join(':').split(':').some(x => x.trim() !== '' && !gapBare(x));
 // keep before : after a change or a stretch ("2:4", each cycles or a time; one value: the same on both sides) -> [before, after],
 // NaN where one does not read
 const keepPair = (v, cyc) => { if (Array.isArray(v)) return v.length === 2 ? v.map(x => gapLen(x, cyc)) : [NaN, NaN];   // [2, 4] as "2:4"
@@ -1114,7 +1163,7 @@ function gapLens(S, clk, a, b, cycle) {
   const per = partPeriod(clk);   // a large dump's busy clock: its period from its summary, no edges to put the ends of a gap on
   const keep = c => keepPair(S.gapKeep, c).map(k => Math.max(0, k || 0));   // [before, after]
   if (per) return { idle: gapLen(S.gapIdle, per), keep: keep(per), ups: [], min: 2 * per };
-  const ups = clk ? riseTimes(clk) : [], u = ups.filter(t => t >= a && t <= b), d = u.slice(1).map((t, i) => t - u[i]).sort((x, y) => x - y);
+  const ups = clk && clk.tr ? riseTimes(clk) : [], u = ups.filter(t => t >= a && t <= b), d = u.slice(1).map((t, i) => t - u[i]).sort((x, y) => x - y);
   const cyc = d.length ? d[d.length >> 1] : cycle, ok = d.length > 0;
   return { idle: gapLen(S.gapIdle, cyc), keep: keep(cyc), ups: ok ? ups : [], min: ok ? 2 * cyc : 0 };
 }
@@ -1130,8 +1179,7 @@ function keepCuts(spans, a, b, idle, keep, ups = [], min = 0) {
     const first = !i, last = i === S.length, p = first ? a : S[i - 1][1], q = last ? b : S[i][0];
     if (!(q - p >= idle)) continue;
     let hs = first ? a : p + ka, he = last ? b : q - kb;
-    if (n && !first) { const j = edge(hs, true) + 1; hs = j < n ? ups[j] : Infinity; }
-    if (n && !last) { const k = edge(he); he = k >= 0 ? ups[k] : -Infinity; }
+    if (n) { const [s, e] = onEdges(ups, hs, he, min / 2, true); if (!first) hs = s; if (!last) he = e; }
     if (he - hs > 0 && he - hs >= min && hs >= from) { out.push([from, hs]); from = he; }
   }
   out.push([from, b]);
@@ -1170,7 +1218,7 @@ function gapTimes(rows, a, b, clk, picked = false) {
 // the cycles of clk in it, in a part kept its cycles; each: a thin row (a tag on the waves) over a gap for each signal
 // counted (aux with any texts; none marked: with "edges" every one but refs and clk), kind as gapText takes it
 function gapTexts(M, gc, clk, aux, refs) {
-  const kind = ['edges', 'rise', 'fall', 'any'].includes(gc) ? gc : 'edges', per = partPeriod(clk), ups = clk && !per ? riseTimes(clk) : [];
+  const kind = ['edges', 'rise', 'fall', 'any'].includes(gc) ? gc : 'edges', per = partPeriod(clk), ups = clk && clk.tr && !per ? riseTimes(clk) : [];
   // the cycles that start in [p, q); a clock held in part (a large dump's): the time over its period
   const cyc = per ? (p, q) => Math.round((q - p) / per) : (p, q) => lastBefore(ups.length, j => ups[j], q, true) - lastBefore(ups.length, j => ups[j], p, true);
   const len = d => (M.timed ? fmtTime(d, d / 100, d) : trimNum(d));
@@ -3355,7 +3403,7 @@ class Bar {
         'bookmarks and markers, the look, the assertions bound; and the state loaded last (Reload). The waves come back as they came. ' +
         'Undo cannot bring it back.', () => v.forgetView(), 'Forget'); }
     else if (a === 'dopen') v.openDump();
-    else if (a === 'gapvx') v.setGaps({ gapView: false });
+    else if (a === 'gapvx') { v.gapOff(); v.toast('the waves in continuous time'); }   // as gv off (B-09)
     else if (a === 'gaps') v.seq('gv');
     else if (a === 'cycles') { const co = v.cycOpt(); if (!co.cycles && !cycClock(v.M.rows, co.cycleClock)) v.toast('no clock found: the right button on ' +
       'a 1-bit signal, Cycles ▸'); else v.setCycles({ cycles: !co.cycles }); }
@@ -5527,8 +5575,8 @@ class WaveView {
     else if (s === 'yn') { if (this.sel) this.copyText(this.sel.name); }
     else if (s === 'yt') this.copyText(this.when(this.cursor));
     else if (s === 'yl') this.copyText(this.linkTo({ t: this.cursor, sel: this.sel && this.sel.full }));
-    else if (s === 'gv') { const on = !this.gapLive(); this.setGaps(on ? { gaps: true, gapView: true } : { gapView: false });
-      this.toast(on ? 'the gaps on the waves' : 'the waves in continuous time'); }
+    else if (s === 'gv') { const on = !this.gapLive();   // what came of it said: the gaps, or why none (review 2026-11-23 B-01)
+      if (on) { this.gapOn(); this.gapSay('the gaps on the waves'); } else { this.gapOff(); this.toast('the waves in continuous time'); } }
     else if (s === 'zR') this.expandAll();
     else if (s === 'zM') this.collapseAll();
     else if (s === 'zc' || s === 'zo' || s === 'za') {
@@ -5613,7 +5661,8 @@ class WaveView {
     if (key && this.clkMemo && this.clkMemo[0] === key) return this.clkMemo[1];
     const near = r => rows.length ? Math.max(...rows.map(s => { let k = 0; while (k < r.anc.length && r.anc[k] === s.anc[k]) k++; return k - (r.anc.length - k);
       })) : 0;
-    const c = rows.find(isClkRow) || this.M.rows.filter(isClkRow).sort((x, y) => near(y) - near(x))[0] || null;
+    // among the rows the first that ticks (an enable named *clk* is none, review 2026-11-23 B-05), else the nearest that ticks
+    const c = bestClk(rows.filter(isClkRow)) || bestClk(this.M.rows.filter(isClkRow).sort((x, y) => near(y) - near(x))) || null;
     if (key) this.clkMemo = [key, c];
     return c;
   }
@@ -5789,6 +5838,7 @@ class WaveView {
       let step = Infinity; for (let i = 1; i < ts.length; i++) step = Math.min(step, ts[i] - ts[i - 1]);
       cellT = step = isFinite(step) ? Math.max(step, kept / 512) : kept / 64;
       cells = []; for (const [p, q] of cuts) { if (cells.length) cells.push(null); for (let t = p; t < q && cells.length < 512; t += step) cells.push(t); }
+      while (cells.length && cells[cells.length - 1] === null) cells.pop();   // (a gap up to the end: no '|' after the last cell)
       // what a cell longer than a pulse does not show: the changes of each signal between two cells' starts, but the one its value
       // is of at the next (review 2026-11-22 B-03: a pulse narrower than a cell went with no word)
       const on = cells.filter(t => t !== null);
@@ -5799,6 +5849,9 @@ class WaveView {
     } else {   // the cells in a stretch left out (gaps): one null, a '|'
       let j = 0; cells = cells.reduce((out, t) => { while (j < ng && t >= cuts[j + 1][0]) j++;
         if (j < ng && t >= cuts[j][1]) { if (out[out.length - 1] !== null) out.push(null); } else out.push(t); return out; }, []);
+      // no '|' at the ends: a cut that starts or ends with a gap (✂ nearly always) lost the clock's p (review 2026-11-23 B-17)
+      while (cells[0] === null) cells.shift();
+      while (cells.length && cells[cells.length - 1] === null) cells.pop();
       let i = 0; for (let k = 0; i < cells.length && k < WD_CELLS; i++) if (cells[i] !== null) k++;
       const more = cells.slice(i).some(t => t !== null), last = cells[i - 1];
       // the end: the next cycle when it follows at once, else where the stretch of the last cycle ends (a gap after it is not taken in)
@@ -6104,19 +6157,19 @@ class WaveView {
       const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text));
       for (const r of rows) if (r.lazy) r.unread = LEFT_OUT;
       if (got.length) { this.cmpTake(got); this.dataChanged(); }
-      this.invalidate();
+      this.warpMemo = null; this.invalidate();   // (the gaps waiting for them: no more, B-13)
       return got;
     } catch (e) {
       if (gone() || e.stopped) return [];
       for (const r of rows) if (r.lazy) r.unread = e.message;
-      this.toast('reading the signals: ' + e.message); this.logError(e, 'reading the signals: ' + e.message); this.invalidate();
+      this.warpMemo = null; this.toast('reading the signals: ' + e.message); this.logError(e, 'reading the signals: ' + e.message); this.invalidate();
       return [];
     }
   }
   // the changes of some rows are others (read late, a compare's B shown or not): what the viewer made of them made again —
   // the clock and its cycles, the FSMs, the gaps' warp, the range, the value column (bughunt B-18, B-19)
   dataChanged() {
-    this.clkMemo = null; this.cycMemo = null; this.fsmSt = null; this.warpMemo = null; this.rangeKey = null; this.valsAt = null;
+    this.clkMemo = null; this.cycMemo = null; this.fsmSt = null; this.warpMemo = null; this.rangeKey = null; this.valsAt = null; this.gapNo = null;
     if (this.fsmP) this.fsmP.render(true);
   }
   invalidate() { // one redraw in the next frame, however many changes ask for it
@@ -6522,7 +6575,7 @@ Object.assign(WaveView.prototype, {
       if (key === 'gapClock') o.gapClock = on ? sig0.full : null; else { if (on) o[key].push(...fs); if (fs.includes(g.gapClock)) o.gapClock = null; }
       if (key === 'gapAux' && on && g.gapCount === 'off') o.gapCount = 'clock';   // counted: its counts in the picture
       // gaps by a signal while ✂ cuts the waves to expressions: ✂ off (either), else its gaps: true was dropped (B-31)
-      if (key === 'gapSignals' && on && this.extraKeep && this.extraKeep.by().length) this.extraKeep.off();
+      if (key === 'gapSignals' && on && this.extraKeep && this.extraKeep.by().length) this.extraKeep.off(false, true);   // one step (B-12)
       this.setGaps(o); };
     // an item: its keys from TIPS beside it; a tip of its own (title) when TIPS has none
     const b = (m, label, tip) => { const k = (TIPS['m:' + m] || [])[1];
@@ -6798,6 +6851,7 @@ Object.assign(WaveView.prototype, {
         const k = el.querySelector('.gk'), kp2 = k.value.split(':');   // a pair typed in the first: its two halves (review B-14)
         if (e.target.checked) { k.value = kp2[0]; el.querySelector('.gk2').value = kp2[1] ?? kp2[0]; } }
       clearTimeout(this.gapTypeT);
+      if (e.target === gon || e.target === gv) delete this.local.gapWas;   // set by hand: no going back to before gv
       this.setGaps({ gaps: gon.checked, gapView: gv.checked, ...this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), false, gk2()),
         ...(only ? { gapOnly: only.checked } : {}), gapCount: el.querySelector('.gcnt').value });
       for (const x of el.querySelectorAll('.gn, .gh')) x.textContent = gn();
@@ -7765,8 +7819,10 @@ Object.assign(WaveView.prototype, {
   // kept: a state's own values (its plugins' parts, which came first, stay); else the gaps said off, or reset, end extraKeep's
   setGaps(o, kept) {
     const K = this.extraKeep;
+    if (!o) delete this.local.gapWas;   // reset: nothing to go back to
+    this.gapNo = null;   // a refused read of the gaps asked again (B-15)
     if (!kept && K && K.by().length) {
-      if (!o || o.gaps === false || o.gapView === false) K.off();
+      if (!o || o.gaps === false || o.gapView === false) K.off(false, true);   // one step of undo with this change (B-12)
       if (o) o = Object.fromEntries(Object.entries(o).filter(([k, v]) => !(v === true && (k === 'gaps' || k === 'gapView'))));
     }
     const list = k => k === 'gapSignals' || k === 'gapAux', same = (k, v) => JSON.stringify(list(k) ? prefixes(v) : v) ===
@@ -7788,7 +7844,27 @@ Object.assign(WaveView.prototype, {
   gapRefSet() { return this.gapRows().ref; },
   // the clock the gaps count cycles of: gapClock (the menu's "Gaps: cycles of this clock"), else clockFor(rows)
   gapClockRow() { return this.gapRows().clk; },
-  gapClockFor(rows) { return this.gapClockRow() || this.clockFor(rows.filter(r => r.type === 'sig')); },
+  // (then a 1-bit signal that ticks though not named a clock: ck; then a clock by its name not read yet, a large dump's: it is
+  // read for the gaps, they counted in a fortieth of the dump meanwhile and for good, review 2026-11-23 B-02, B-04)
+  gapClockFor(rows) {
+    const sigs = rows.filter(r => r.type === 'sig'), unread = r => clkNamed(r) && r.lazy && !r.unread;
+    return this.gapClockRow() || this.clockFor(sigs) || tickRow(sigs) || sigs.find(unread) || this.M.rows.find(unread) || null;
+  },
+  // the gaps on the waves turned on (gv, the bar's Gaps, an expression's "gaps": by), with o; what they were is kept to go back
+  // to when the same turns them off (gapOff): off left the gaps of the pictures on, cut from then on and after a reload; the
+  // last expression followed off left the waves cut by the rows drawn (review 2026-11-23 B-09)
+  gapOn(o = {}, by = 'gv') {
+    const g = this.gapOpt(true);
+    if (!(g.gaps && g.gapView) && !this.local.gapWas) this.local.gapWas = { gaps: g.gaps, by };
+    return this.setGaps({ ...o, gaps: true, gapView: true });
+  },
+  // off (by 'follow': the last expression followed off, the gaps turned on by it): as before gapOn; nothing kept: off
+  gapOff(o = {}, by = 'gv') {
+    const was = this.local.gapWas;
+    if (by === 'follow' && !(was && was.by === 'follow' && !prefixes(o.gapSignals).length)) return this.setGaps(o);
+    delete this.local.gapWas;
+    return this.setGaps({ ...o, gaps: !!(was && was.gaps), gapView: false });
+  },
   // the clock cycles (settings cycles, cycleClock, cycleZero; the menu's Cycles over them, kept in this browser where they
   // differ from the settings; null: the settings' again)
   cycOpt() {
@@ -8229,15 +8305,66 @@ Object.assign(WaveView.prototype, {
     if (!m || m.gck !== G.clk || m.run !== this.cmpRun || !same(m.rows, rows) || !same(m.ref, ref) || !m.by !== !by) {
       const sigs = by ? [] : ref.length ? ref : rows, clk = this.gapClockFor(rows);
       const un = [...(clk ? [clk] : []), ...sigs].filter(r => lazyOf(M, r.orig || r).length || (r.orig || r).sum);
+      // rows whose read failed: what they did is not known, nothing is cut by them (their changes were taken as none, the
+      // gaps over their activity, review 2026-11-23 B-13); being read: none until they come
+      const base = r => { const q = r.orig || r; return q.type === 'group' ? q.sig : q; };
+      const lz = r => lazyOf(M, r.orig || r), lost = sigs.filter(r => (base(r) && base(r).unread) || lz(r).some(q => q.unread));
+      const wait = un.some(r => lz(r).some(q => !q.unread));
       // a large dump: read whole, then worked out again (need resets the memo); a busy row held in part (over lazyWhole
       // changes): by its summary, its dense spans busy throughout (gapBusy), a clock's cycles by its period (partPeriod)
-      if (un.length) this.needWhole(un, 'the gaps', true).catch(e => { if (this.gapNo !== e.message) { this.gapNo = e.message; this.toast(e.message); } });
-      m = this.warpMemo = { rows, ref, sigs, clk, gck: G.clk, run: this.cmpRun, by, ts: gapTimes(sigs, M.t0, M.t1, clk, ref.length > 0) };
+      // (a refusal said once, with what asked; asked again when the gaps or the data change: B-15)
+      if (un.length) this.needWhole(un, 'the gaps', true).catch(e => {
+        if (this.gapNo !== e.message) { this.gapNo = e.message; this.toast('the gaps: ' + e.message); }
+      });
+      const cyc = clk ? M.cycle : gapCycle(M, rows);   // no clock: a cycle of the changes (B-04)
+      m = this.warpMemo = { rows, ref, sigs, clk, cyc, lost, wait, gck: G.clk, run: this.cmpRun, by, ts: gapTimes(sigs, M.t0, M.t1, clk, ref.length > 0) };
     }
-    const bm = this.bms.map(x => x.t), key = JSON.stringify([g.gapIdle, g.gapKeep, bm]);
-    if (m.key !== key || m.by !== by) { m.key = key; m.by = by;
-      m.w = warpOf(by ? gapKeeps(by, M.t0, M.t1, g, m.clk, M.cycle, bm) : gapCuts(m.sigs, M.t0, M.t1, g, m.clk, M.cycle, bm, m.ref.length > 0, m.ts)); }
+    // kept with the bookmarks: where a compared run's differences start (]d goes there; they were in gaps, B-11)
+    const bm = this.bms.map(x => x.t), cs = this.cmpKeep(), also = cs.length ? [...bm, ...cs] : bm, key = JSON.stringify([g.gapIdle, g.gapKeep, bm]);
+    if (m.key !== key || m.by !== by || m.cs !== cs) { m.key = key; m.by = by; m.cs = cs;
+      m.w = warpOf(m.lost.length || m.wait ? [[M.t0, M.t1]] : by ? gapKeeps(by, M.t0, M.t1, g, m.clk, m.cyc, also) :
+        gapCuts(m.sigs, M.t0, M.t1, g, m.clk, m.cyc, also, m.ref.length > 0, m.ts));
+      if (this.root) queueMicrotask(() => this.root.dispatchEvent(new CustomEvent('wavelens:gaps')));   // the cut is new: who says it (B-14)
+    }
     return m;
+  },
+  // why the gaps on the waves cut nothing ('' when they cut something, or are off): what they go by, the clock and idle as a
+  // time, the longest stretch there is (review 2026-11-23 B-01: pressed, nothing happened, not a word)
+  gapWhy() {
+    const m = this.liveCuts(), M = this.M;
+    if (!m || m.w.n > 1) return '';
+    if (m.wait) return 'no gaps yet: reading the signals';
+    if (m.lost.length) return `no gaps: ${m.lost.length} signal${m.lost.length === 1 ? '' : 's'} not read (${m.lost[0].full || m.lost[0].name})`;
+    const g = this.gapOpt(), n = (g.gapBy || []).length, len = d => this.fmtLen(d, d / 10, d);
+    const src = n ? `✂ ${n}` : m.ref.length ? `by ${m.ref.length} signal${m.ref.length === 1 ? '' : 's'}` : 'by the rows drawn';
+    if (m.by && !m.by.length) return `no gaps: ✂ ${n}: no match to keep`;
+    if (!m.by && !m.ts.length && !m.sigs.some(r => (r.type === 'group' ? r.sig : r).sum)) return `no gaps (${src}): nothing changes`;
+    const L = gapLens(g, m.clk, M.t0, M.t1, m.cyc), bare = gapBare(g.gapIdle);
+    const unit = !bare ? '' : m.clk ? ` ${m.clk.name}` : M.timed ? ` cycles of ${len(m.cyc)} (no clock)` : '';
+    const idle = bare ? `${g.gapIdle}${unit}${M.timed && m.clk ? ` (${len(L.idle)})` : ''}` : len(L.idle);
+    // the longest stretch with nothing to keep: between the matches (and the ends), or between the changes
+    const ts = m.by ? m.by.flatMap(([p, q]) => [p, q]) : m.ts, pts = [M.t0, ...ts, M.t1];
+    let most = 0; for (let i = m.by ? 0 : 1; i < pts.length; i += m.by ? 2 : 1) most = Math.max(most, m.by ? pts[i + 1] - pts[i] : pts[i] - pts[i - 1]);
+    if (most < L.idle) return `no gaps (${src}): nothing idle for ${idle}, the longest is ${len(most)} — idle on the bar`;
+    // long enough, no room for what is kept round it and a gap (two cycles at least): keep says it
+    const kp = String(g.gapKeep), kb = gapBare(kp.split(':')[0]) && gapBare(kp.split(':').pop()), K = L.keep[0] + L.keep[1] + L.min;
+    return `no gaps (${src}): the longest idle stretch, ${len(most)}, has no room for keep ${kp}${kb && m.clk ? ' ' + m.clk.name : ''} on each side` +
+      `${L.min ? ' and a gap of 2 cycles' : ''} (${len(K)}) — keep on the bar`;
+  },
+  // a jump to t (what: what is there) that lands in a gap: said, with the time the gap leaves out (review 2026-11-23 B-16)
+  gapNoteAt(t, what) {
+    const m = this.liveCuts(); if (!m || m.w.n < 2) return;
+    const c = m.w.cuts, i = lastBefore(c.length, j => c[j][0], t), d = i >= 0 && i + 1 < c.length ? c[i + 1][0] - c[i][1] : 0;
+    if (d > 0 && t > c[i][1] && t < c[i + 1][0]) this.toast(`${what} at ${this.when(t)} is in a gap (+${this.fmtLen(d, d / 10, d)} left out)`);
+  },
+  // what came of turning the gaps on (what: who says it): their number and the time kept, or why none; zoomed into a part
+  // with no gap in sight: f shows them (review 2026-11-23 B-08)
+  gapSay(what) {
+    const o = this.gapParts(0); if (!o) return;
+    const why = this.gapWhy(), len = d => this.fmtLen(d, d / 10, d);
+    if (why) { this.toast(why); return; }   // (it says what the gaps go by)
+    const F = this.warpSync(), seen = F && warpParts(F).holes.some(h => h.x1 > 0 && h.x0 < F.W);
+    this.toast(`${what}: ${o.gaps} gap${o.gaps === 1 ? '' : 's'}, ${len(o.kept)} of ${len(o.total)} kept${seen ? '' : ' — none here, f shows them'}`);
   },
   // what the gaps on the waves leave: their number, the time kept, of the whole, the parts kept over the whole dump (the
   // first limit of them; more: partsAll says how many; a gap up to the end leaves no part after it); null: not on the waves
@@ -8246,6 +8373,7 @@ Object.assign(WaveView.prototype, {
     const w = live.w, all = w.cuts.filter(([p, q]) => q > p);
     const o = { gaps: w.n - 1, kept: w.kept, total: M.t1 - M.t0, parts: all.slice(0, limit).map(p => [...p]) };
     if (o.parts.length < all.length) o.partsAll = all.length;
+    if (w.n < 2) o.why = this.gapWhy();   // none: why (B-01)
     return o;
   },
   // the frame of this window (null: no gaps on the waves). The same span and a new t0: the window moved, the scale kept;
@@ -8299,7 +8427,7 @@ Object.assign(WaveView.prototype, {
   // the band under the axis: over a gap the time it leaves out and its cycles, in a part its cycles where there is room
   paintGapBand(P, F, WP, y) {
     P.rect(0, y, this.canvas.getBoundingClientRect().width || 600, GAP_H, 'panel2', 0.6);
-    if (!F) return;
+    if (!F) { const t = this.gapWhy(); if (t) P.text(6, y + GAP_H / 2, t, { size: 9.5, anchor: 'start', fill: 'muted' }); return; }   // none: why (B-01)
     const T = this.gapTextsNow(), lab = { size: 9.5, anchor: 'middle', fill: 'muted' }, used = [];
     let end = -Infinity;
     for (const h of WP.holes) {
@@ -8351,7 +8479,7 @@ Object.assign(WaveView.prototype, {
   // the tooltip of a gap's column
   gapTip(x) { const h = this.gapAt(x, 1); return h ? `gap: ${this.gapTextsNow().hole(h.p, h.q)} left out` : ''; },
   gapReadout() {
-    if (!this.wf) return '';
+    if (!this.wf) return this.gapLive() ? ' · no gaps' : '';
     const w = this.wf.w, m = this.M, len = d => this.fmtLen(d, d / 10, d);
     return ` · ${w.n - 1} gap${w.n === 2 ? '' : 's'}, ${len(w.kept)} of ${len(m.t1 - m.t0)} kept`;
   },
@@ -8367,8 +8495,14 @@ Object.assign(WaveView.prototype, {
     const val = inp => { const v = inp.value.trim(); return /^[\d.]+(e[-+]?\d+)?$/i.test(v) ? +v : v; };
     if (gk2 && !quiet && gk.value.includes(':')) { const [b, a] = gk.value.split(':'); gk.value = b; gk2.value = a; }   // a pair in the first (B-14)
     const idle = val(gi), k1 = val(gk), k2 = gk2 && val(gk2), keep = gk2 ? (String(k1) === String(k2) ? k1 : `${k1}:${k2}`) : k1;
-    const ok = [gapLen(idle, 1) > 0, keepOk(keep)];
-    if (!quiet) { if (!ok[0]) this.bad(gi); if (!ok[1]) { this.bad(gk); if (gk2) this.bad(gk2); } }
+    // a time on the waves with no time: cycles only (B-19); refused: why, not a flash alone (B-27)
+    const T = this.M.timed, ok = [gapLen(idle, 1) > 0 && (T || !gapTimed(idle)), keepOk(keep) && (T || !gapTimed(keep))];
+    if (!quiet) {
+      if (!ok[0]) { this.bad(gi); this.toast(!T && gapTimed(idle) ? 'idle: these waves have no time: cycles (a number)' :
+        'idle: clock cycles more than 0 ("1": the matches alone), or a time ("200ns")'); }
+      if (!ok[1]) { this.bad(gk); if (gk2) this.bad(gk2); this.toast(!T && gapTimed(keep) ? 'keep: these waves have no time: cycles (a number)' :
+        'keep: clock cycles (0 or more) or a time ("100ns"), "2:4" two before a change and four after'); }
+    }
     return { ...(ok[0] ? { gapIdle: idle } : {}), ...(ok[1] ? { gapKeep: keep } : {}) };
   },
   // one setGaps a little after the last key
@@ -9077,21 +9211,27 @@ command('find', 'query case? word? regex? highlight? open? mask?', 'the find fie
   });
 // the gaps command's values, each checked before anything changes (B-49; tools/viewedit.py gaps_ok): idle and keep as the menu takes them
 const gapLenOk = (x, zero) => (typeof x === 'number' || typeof x === 'string') && (n => isFinite(n) && (zero ? n >= 0 : n > 0))(gapLen(x, 1));
-function gapsOk(a) {
-  for (const k of ['on', 'only', 'view']) if (a[k] != null && typeof a[k] !== 'boolean') fail(`gaps: ${k}: true or false`);
+// (keep [2, 4] as the setting takes it, B-24; a time on waves with no time refused, B-19)
+const keepArg = k => typeof k === 'number' || typeof k === 'string' || (Array.isArray(k) && k.length === 2 && k.every(x => typeof x === 'number' ||
+  typeof x === 'string'));
+function gapsOk(a, timed = true) {
+  for (const k of ['on', 'only', 'view', 'reset']) if (a[k] != null && typeof a[k] !== 'boolean') fail(`gaps: ${k}: true or false`);
   if (a.idle !== undefined && !gapLenOk(a.idle, false)) fail(`gaps: idle: clock cycles (more than 0) or a time ("100ns"), not ${JSON.stringify(a.idle)}`);
-  if (a.keep !== undefined && !((typeof a.keep === 'number' || typeof a.keep === 'string') && keepOk(a.keep)))
+  if (a.keep !== undefined && !(keepArg(a.keep) && keepOk(a.keep)))
     fail(`gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not ${JSON.stringify(a.keep)}`);
+  for (const k of ['idle', 'keep']) if (!timed && a[k] !== undefined && gapTimed(a[k])) fail(`gaps: ${k}: these waves have no time: cycles (a number), ` +
+    `not ${JSON.stringify(a[k])}`);
   if (a.count != null && !GAP_COUNTS.includes(a.count)) fail(`gaps: count: one of ${GAP_COUNTS.join(', ')}, not ${JSON.stringify(a.count)}`);
   for (const k of ['signals', 'aux']) if (a[k] != null && typeof a[k] !== 'string' && !(Array.isArray(a[k]) && a[k].every(s => typeof s === 'string')))
     fail(`gaps: ${k}: names or * patterns (a list, or a text with commas), not ${JSON.stringify(a[k])}`);
-  if (a.clock != null && typeof a.clock !== 'string') fail(`gaps: clock: a signal's name, not ${JSON.stringify(a.clock)}`);
+  if (a.clock != null && (typeof a.clock !== 'string' || a.clock.includes('*'))) {
+    fail(`gaps: clock: a signal's name (no * pattern), not ${JSON.stringify(a.clock)}`); }
 }
 command('gaps', 'on? idle? keep? signals? clock? aux? only? count? view? reset?', 'the gaps of the picture and WaveDrom (the menu\'s Gaps): on, ' +
   'idle and keep (cycles or a time; keep "2:4": two before a change, four after), the signals they follow, the clock they count, ' +
   'aux (changes counted), only, count (clock edges off), view (on the waves too); reset. Expressions with gap (expr) have them on, ' +
   'gapBy says which; on or view false, or reset, takes it off them', (v, a) => {
-  gapsOk(a);
+  gapsOk(a, v.M.timed);
   v.flushHeld();   // the rows as they are now (an expression's row ƒ the gaps follow, made in this run)
   // a clock that is no 1-bit signal of the page: refused, nothing changed; the names that find no row: said (they were taken
   // without a word, the gaps by every row, review 2026-11-21 B-27)
@@ -9103,6 +9243,9 @@ command('gaps', 'on? idle? keep? signals? clock? aux? only? count? view? reset?'
   const map = { on: 'gaps', idle: 'gapIdle', keep: 'gapKeep', signals: 'gapSignals', clock: 'gapClock', aux: 'gapAux', only: 'gapOnly', count: 'gapCount',
     view: 'gapView' };
   const o = Object.fromEntries(Object.entries(map).filter(([k]) => a[k] !== undefined).map(([k, g]) => [g, a[k]]));
+  if (Array.isArray(a.keep)) o.gapKeep = `${a.keep[0]}:${a.keep[1]}`;   // [2, 4]: kept as "2:4", as a file keeps it
+  if (a.view === true && a.on === undefined) o.gaps = true;   // on the waves: the gaps on (as the menu's box; nothing was cut, B-25)
+  if (a.on !== undefined || a.view !== undefined) delete v.local.gapWas;   // set by hand (gapOff: nothing to go back to)
   if (Object.keys(o).length) v.setGaps(o);
   v.flushHeld();
   const cut = v.gapParts(50);   // on the waves: what they leave
@@ -9795,6 +9938,8 @@ const cmpPath = r => (r.src && r.src.path) || r.path || r.full;
 const cmpByName = c => (c.byName.length ? `matched by name: ${c.byName[0][0]} → ${c.byName[0][1]}${c.byName.length > 1 ? ` (+${c.byName.length - 1} more: ` +
   'their tooltips)' : ''}` : '');
 const cmpText = r => (r.kind === 'real' || r.kind === 'string');
+// no compare: no starts kept (one array, the gaps' memo compares it)
+const NO_STARTS = Object.freeze([]);
 const CMP_SHOWS = ['a', 'b', 'overlay'];
 // the row of B's values over s, a row of these waves (its width, kind, enum): a bit's tr is a getter, so defined, not set
 const cmpView = (c, s) => c.view || (c.view = Object.create(s, { tr: { value: c.row.tr, writable: true } }));
@@ -10068,6 +10213,8 @@ Object.assign(WaveView.prototype, {
       pend ? (pb ? `${this.cmpPendName()} picked, not compared yet: Compare (g=) compares it; click: drop it` : `A ${this.runName(this.runPickA)} ` +
         'picked: Compare (g=) opens its waves here (pick B too: a run in the Runs panel); click: drop it') : '';
   },
+  // where the differences start, for the gaps to keep (the same array while the compare is: the gaps' memo goes by it)
+  cmpKeep() { return (this.cmp && this.cmp.starts) || NO_STARTS; },
   // the red bands of a dump compared (paintCmp); B shown: the time it does not cover shaded
   paintDiff(P, lay, X, t0, t1) {
     if (!this.cmp) return;
@@ -10110,6 +10257,7 @@ Object.assign(WaveView.prototype, {
     }
     rowsMade(this.M, got);
     this.dataChanged();
+    this.root.dispatchEvent(new CustomEvent('wavelens:data', { detail: { run: on ? 'b' : 'a' } }));   // (the expressions valued again: B-10)
   },
   // rows of a large dump read while B is shown (need): their changes are A's, kept for A; B's shown on them again (bughunt B-22)
   cmpTake(rows) {
@@ -10290,7 +10438,7 @@ Object.assign(WaveView.prototype, {
     if (!ts.length) { this.toast(`no difference from ${this.cmp.name}`); return this; }
     const t = Math.min(Math.max(ts[stepTo(ts, this.cursor, dir)], this.M.t0), this.M.t1);
     this.cursor = t; if (t < this.t0 || t > this.t0 + this.span) this.center(t);
-    this.draw(); this.syncCursorFields(true); return this;
+    this.draw(); this.syncCursorFields(true); this.gapNoteAt(t, 'the difference'); return this;
   },
 });
 // a compare result of the page (WaveJSON "compare"): its bands when the viewer opens
@@ -12279,9 +12427,14 @@ const WaveSVG = {
     // "edges" every one but the ones the gaps follow and the clock) what it did in the stretch left out (its rising and
     // falling edges, a bus its changes; "rise", "fall", "any": those)
     const G = V ? V.gapOpt() : S, ref = gapRefs([...M.rows, ...C.rows], G.gapSignals);   // (a plugin's row too: an expression's ƒ)
-    const clk = V ? V.gapClockFor(C.rows) : gapRefs(M.rows, G.gapClock)[0] || M.rows.find(isClkRow);   // the cycles counted: gapClock, else a clock
-    const cuts = opts.cuts || (V ? [[from, to]] : keeps ? gapKeeps(keeps, from, to, S, clk, M.cycle, bms.map(b => b.t)) :
-      gapCuts(ref.length ? ref : C.rows, from, to, S, clk, M.cycle, bms.map(b => b.t), ref.length > 0));
+    // the cycles counted: gapClock, else a clock (one that ticks), else a signal that ticks; none: a cycle of the changes, as the viewer
+    const sg = C.rows.filter(r => r.type === 'sig');
+    const clk = V ? V.gapClockFor(C.rows) : gapRefs(M.rows, G.gapClock)[0] || bestClk(M.rows.filter(isClkRow)) || tickRow(sg);
+    // worked out over the whole dump, then the window's part of it: a figure of a window is cut as the viewer cuts it there (its
+    // own ends were taken as changes: other gaps, review 2026-11-23 B-18)
+    const cyc = clk ? M.cycle : gapCycle(M, sg), bt = bms.map(b => b.t), whole = () => (keeps ? gapKeeps(keeps, M.t0, M.t1, S, clk, cyc, bt) :
+      gapCuts(ref.length ? ref : C.rows, M.t0, M.t1, S, clk, cyc, bt, ref.length > 0));
+    const cuts = opts.cuts || (V ? [[from, to]] : (w => (w.length > 1 ? clipCuts(w, from, to) : [[from, to]]))(whole()));
     const ng = cuts.length - 1, kept = cuts.reduce((n, [p, q]) => n + q - p, 0), gapLab = { size: 9.5 }, gc = G.gapCount || 'clock';
     const aux = new Set(V ? V.gapRows().aux : gapRefs(M.rows, G.gapAux)), refs = new Set(V ? V.gapRefSet() : ref);
     const T = gapTexts(M, gc, clk, aux, refs), each = T.each;
@@ -12626,7 +12779,7 @@ const tips = { add: map => Object.assign(TIPS, map), of: tipOf };
 const plugin = fn => { PLUGINS.push(fn); VIEWS.forEach(v => { if (v.root.isConnected) try { fn(v); } catch (e) { console.error('wavelens plugin:', e); } }); };
 // static SVGs: fn(model, settings, opts) -> extraRows functions; the SVGs already drawn are drawn again
 const svgPlugin = fn => { SVG_PLUGINS.push(fn); redrawSvgs(); };
-G.WaveLens = { version: '0.66',   // the project's version: VERSION (make check compares them)
+G.WaveLens = { version: '0.67',   // the project's version: VERSION (make check compares them)
   rowId: () => ++XID, parse, fromTV, vcdToWave, vcdToWaveFile, svTables, svApply, svTypes, WaveView, WaveSVG, upgrade, redrawAll, redrawSvgs, setTheme,
   setColors,
   configure, savePage, pageText,

@@ -1491,7 +1491,7 @@ class Bughunt1110Parity(unittest.TestCase):
                ({'keep': -1}, 'gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not -1'),
                ({'count': 'bogus'}, 'gaps: count: one of off, clock, edges, rise, fall, any, not "bogus"'),
                ({'signals': 5}, 'gaps: signals: names or * patterns (a list, or a text with commas), not 5'),
-               ({'clock': ['clk']}, 'gaps: clock: a signal\'s name, not ["clk"]')]
+               ({'clock': ['clk']}, 'gaps: clock: a signal\'s name (no * pattern), not ["clk"]')]
         for a, msg in bad:
             e = ed()
             self.assertEqual(self.err(e, dict(a, op='gaps', on=a.get('on', True), reset=True)), msg)
@@ -1613,3 +1613,33 @@ class Review1118(unittest.TestCase):
             r = V.page_into(work, page, key)
             self.assertIn('order', r['taken'])
             self.assertEqual((work['state']['order'], work['state']['config']['scrollbar']), ({'apb_tb': ['PSEL', 'PCLK']}, False))
+
+
+class GapReview1123(unittest.TestCase):
+    """The review of 2026-11-23 of the gaps, on a page's file as the page's command does it (the same ops live: smoke review_1123)."""
+
+    def test_the_gaps_command_on_a_file(self):
+        e = ed()
+        # B-25: view true turns them on; B-24: keep [2, 4] kept as "2:4", the names that find no row said, a clock pattern refused
+        g = e.run([{'op': 'gaps', 'view': True}])[0]['gaps']
+        self.assertEqual((g['gaps'], g['gapView']), (True, True))
+        r = e.run([{'op': 'gaps', 'keep': [2, 4], 'signals': ['valid', 'nosuch', 'ƒ valid']}])[0]
+        self.assertEqual((r['gaps']['gapKeep'], r['missing']), ('2:4', ['nosuch', 'ƒ valid']))
+        self.assertEqual(e.run([{'op': 'gaps', 'clock': 'c*'}])[0]['error'], 'gaps: clock: a signal\'s name (no * pattern), not "c*"')
+        self.assertEqual(e.run([{'op': 'gaps', 'reset': 'no'}])[0]['error'], 'gaps: reset: true or false')
+        # "٣" is no number of cycles (ASCII digits, as the page reads them)
+        self.assertIn('gaps: idle:', e.run([{'op': 'gaps', 'idle': '٣'}])[0]['error'])
+
+    def test_reset_then_on_while_an_expression_cuts(self):
+        """B-21: reset ends ✂, an on and view of the same command are yours (live: on; the file had them off)."""
+        e = ed()
+        r = e.run([{'op': 'expr', 'text': 'valid', 'gap': True}, {'op': 'gaps', 'reset': True, 'on': True, 'view': True, 'idle': 2}])
+        g = r[1]['gaps']
+        self.assertEqual((g['gaps'], g['gapView'], g.get('gapBy'), [x.get('gap') for x in e.st['exprs']]), (True, True, None, [None]))
+
+    def test_no_time_on_waves_of_cycles(self):
+        """B-19: on waves with no time idle and keep are cycles; a time is refused, not taken to cut nothing."""
+        e = ed(doc={'signal': [{'name': 'clk', 'wave': 'p.......'}, {'name': 'a', 'wave': '0.1..0..'}]})
+        self.assertEqual(e.run([{'op': 'gaps', 'idle': '2us'}])[0]['error'], 'gaps: idle: these waves have no time: cycles (a number), not "2us"')
+        self.assertEqual(e.run([{'op': 'gaps', 'keep': '1:2ns'}])[0]['error'], 'gaps: keep: these waves have no time: cycles (a number), not "1:2ns"')
+        self.assertIsNone(e.run([{'op': 'gaps', 'idle': 3, 'keep': '1:2'}])[0].get('error'))

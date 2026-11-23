@@ -655,8 +655,10 @@ Object.assign(WaveView.prototype, {
   // kept: a state's own values (its plugins' parts, which came first, stay); else the gaps said off, or reset, end extraKeep's
   setGaps(o, kept) {
     const K = this.extraKeep;
+    if (!o) delete this.local.gapWas;   // reset: nothing to go back to
+    this.gapNo = null;   // a refused read of the gaps asked again (B-15)
     if (!kept && K && K.by().length) {
-      if (!o || o.gaps === false || o.gapView === false) K.off();
+      if (!o || o.gaps === false || o.gapView === false) K.off(false, true);   // one step of undo with this change (B-12)
       if (o) o = Object.fromEntries(Object.entries(o).filter(([k, v]) => !(v === true && (k === 'gaps' || k === 'gapView'))));
     }
     const list = k => k === 'gapSignals' || k === 'gapAux', same = (k, v) => JSON.stringify(list(k) ? prefixes(v) : v) ===
@@ -678,7 +680,27 @@ Object.assign(WaveView.prototype, {
   gapRefSet() { return this.gapRows().ref; },
   // the clock the gaps count cycles of: gapClock (the menu's "Gaps: cycles of this clock"), else clockFor(rows)
   gapClockRow() { return this.gapRows().clk; },
-  gapClockFor(rows) { return this.gapClockRow() || this.clockFor(rows.filter(r => r.type === 'sig')); },
+  // (then a 1-bit signal that ticks though not named a clock: ck; then a clock by its name not read yet, a large dump's: it is
+  // read for the gaps, they counted in a fortieth of the dump meanwhile and for good, review 2026-11-23 B-02, B-04)
+  gapClockFor(rows) {
+    const sigs = rows.filter(r => r.type === 'sig'), unread = r => clkNamed(r) && r.lazy && !r.unread;
+    return this.gapClockRow() || this.clockFor(sigs) || tickRow(sigs) || sigs.find(unread) || this.M.rows.find(unread) || null;
+  },
+  // the gaps on the waves turned on (gv, the bar's Gaps, an expression's "gaps": by), with o; what they were is kept to go back
+  // to when the same turns them off (gapOff): off left the gaps of the pictures on, cut from then on and after a reload; the
+  // last expression followed off left the waves cut by the rows drawn (review 2026-11-23 B-09)
+  gapOn(o = {}, by = 'gv') {
+    const g = this.gapOpt(true);
+    if (!(g.gaps && g.gapView) && !this.local.gapWas) this.local.gapWas = { gaps: g.gaps, by };
+    return this.setGaps({ ...o, gaps: true, gapView: true });
+  },
+  // off (by 'follow': the last expression followed off, the gaps turned on by it): as before gapOn; nothing kept: off
+  gapOff(o = {}, by = 'gv') {
+    const was = this.local.gapWas;
+    if (by === 'follow' && !(was && was.by === 'follow' && !prefixes(o.gapSignals).length)) return this.setGaps(o);
+    delete this.local.gapWas;
+    return this.setGaps({ ...o, gaps: !!(was && was.gaps), gapView: false });
+  },
   // the clock cycles (settings cycles, cycleClock, cycleZero; the menu's Cycles over them, kept in this browser where they
   // differ from the settings; null: the settings' again)
   cycOpt() {

@@ -185,7 +185,7 @@ Object.assign(WaveView.prototype, {
       if (key === 'gapClock') o.gapClock = on ? sig0.full : null; else { if (on) o[key].push(...fs); if (fs.includes(g.gapClock)) o.gapClock = null; }
       if (key === 'gapAux' && on && g.gapCount === 'off') o.gapCount = 'clock';   // counted: its counts in the picture
       // gaps by a signal while ✂ cuts the waves to expressions: ✂ off (either), else its gaps: true was dropped (B-31)
-      if (key === 'gapSignals' && on && this.extraKeep && this.extraKeep.by().length) this.extraKeep.off();
+      if (key === 'gapSignals' && on && this.extraKeep && this.extraKeep.by().length) this.extraKeep.off(false, true);   // one step (B-12)
       this.setGaps(o); };
     // an item: its keys from TIPS beside it; a tip of its own (title) when TIPS has none
     const b = (m, label, tip) => { const k = (TIPS['m:' + m] || [])[1];
@@ -461,6 +461,7 @@ Object.assign(WaveView.prototype, {
         const k = el.querySelector('.gk'), kp2 = k.value.split(':');   // a pair typed in the first: its two halves (review B-14)
         if (e.target.checked) { k.value = kp2[0]; el.querySelector('.gk2').value = kp2[1] ?? kp2[0]; } }
       clearTimeout(this.gapTypeT);
+      if (e.target === gon || e.target === gv) delete this.local.gapWas;   // set by hand: no going back to before gv
       this.setGaps({ gaps: gon.checked, gapView: gv.checked, ...this.gapFields(el.querySelector('.gi'), el.querySelector('.gk'), false, gk2()),
         ...(only ? { gapOnly: only.checked } : {}), gapCount: el.querySelector('.gcnt').value });
       for (const x of el.querySelectorAll('.gn, .gh')) x.textContent = gn();

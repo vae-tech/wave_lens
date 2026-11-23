@@ -87,7 +87,8 @@ await v.run([
     <a href="sva.html#expressions">list</a> and answers what it found (<code>n</code>, <code>time</code>, <code>share</code>, <code>first</code>, <code>last</code>,
     <code>min</code>, <code>max</code>); a text that does not value is refused, nothing changes (in a file it is not checked: the page shows the error). <code>id</code> changes one (<code>label</code>, <code>color</code>,
     <code>scope</code>, <code>on</code>: its marks, <code>mark</code>: <code>band</code>, <code>line</code> or <code>strip</code>, <code>row: true</code>: drawn as a signal, <code>gap: true</code>: the waves cut to its matches, with the others that have it, answered with
-    <code>cut</code> as the <code>gaps</code> command's; its <code>idle</code> and <code>keep</code> apply, <code>gapBy</code> in its answer says who cuts, <code>view: false</code> ends it),
+    <code>cut</code> as the <code>gaps</code> command's (<code>cut.why</code> when nothing is cut); its <code>idle</code> and <code>keep</code> apply, <code>gapBy</code> in its answer says who cuts, <code>view: false</code> ends it;
+    <code>follow: true</code>: the gaps follow its changes as a signal's, its row drawn, <code>follow: false</code> no more, the gaps as they were before it),
     <code>delete</code> takes <code>id</code> or <code>"all"</code>. <code>{op: 'expr_go', id: 1, n: 2}</code> puts the cursor on match 2 (<code>dir</code>: the next or
     previous from the cursor); <code>{op: 'expr_matches', id: 1, from: '100ns', limit: 50}</code> gives its stretches, without <code>id</code> everyone's numbers. Both read
     the values: in a page only; <code>expr</code> also runs on a file, valued when the page opens.</li>
@@ -142,7 +143,7 @@ python3 -I tools/viewedit.py saved.view.json --model page.html --ops '[{"op": "b
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.67 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

@@ -979,9 +979,48 @@ function edgeGlyph(s, t) { // ↑ / ↓ / value of the transition of s exactly a
 }
 // a clock by its name: a 1-bit *clk* / *clock* that toggles; the times it rises (cached per list of changes: a row whose changes
 // are others — read late, a compare's B shown — has them made again; bughunt B-18)
-const isClkRow = r => r.type === 'sig' && r.width === 1 && r.tr && r.tr.length > 4 && /clk|clock/i.test(r.name);
+// (a busy one of a large dump held in part: by its summary's count over the whole dump, not the window held now — review
+// 2026-11-23 B-03: a short summary made the clock a busy data row, the gaps by it none)
+const clkNamed = r => r.type === 'sig' && r.width === 1 && /clk|clock/i.test(r.name);
+const isClkRow = r => clkNamed(r) && (r.sum ? r.sum.part.n > 4 : !!r.tr && r.tr.length > 4);
 const RISES = new WeakMap();
 const riseTimes = clk => { const a = clk.tr; let u = RISES.get(a); if (!u) RISES.set(a, (u = a.filter(o => o.k === '1').map(o => o.t))); return u; };
+// a clock that ticks: most of its rising edges a period apart (the middle step, 2 %), high about half of it (a fifth to four
+// fifths); an enable named *clk* (clk_en) pulses at its own times or briefly and is no clock to count cycles of (review
+// 2026-11-23 B-05); held in part: by its summary's period
+const REGULAR = new WeakMap();
+function clkRegular(r) {
+  if (r.sum) return partPeriod(r) > 0;
+  if (!r.tr) return false;
+  let ok = REGULAR.get(r.tr);
+  if (ok === undefined) {
+    const u = riseTimes(r), d = u.slice(1).map((t, i) => t - u[i]), mid = a => [...a].sort((x, y) => x - y)[a.length >> 1], m = mid(d);
+    const a = r.tr, hi = []; for (let i = 0; i + 1 < a.length; i++) if (a[i].k === '1') hi.push(a[i + 1].t - a[i].t);
+    const h = hi.length ? mid(hi) : 0;
+    ok = d.length >= 2 && m > 0 && d.filter(x => Math.abs(x - m) <= m * 0.02).length >= d.length * 0.75 && h >= m * 0.2 && h <= m * 0.8;
+    REGULAR.set(r.tr, ok);
+  }
+  return ok;
+}
+// of these clocks the first that ticks, else the first
+const bestClk = cs => cs.find(clkRegular) || cs[0] || null;
+// a 1-bit signal that ticks as a clock though not named so (ck, phi): the regular one with the most rising edges, at least 8
+function tickRow(rows) {
+  let best = null, n = 7;
+  for (const r of rows) {
+    if (r.type === 'sig' && r.width === 1 && r.tr && !r.sum && riseTimes(r).length > n && clkRegular(r)) { best = r; n = riseTimes(r).length; }
+  }
+  return best;
+}
+// a cycle with no clock for the gaps (idle and keep in cycles): the middle step between the changes of these rows, the same on a
+// page made by mkhtml and a dump read here (their model's cycle is a drawing scale: a 40th of the dump, the finest step; review
+// 2026-11-23 B-04); no two changes: the model's
+function gapCycle(M, rows) {
+  if (!M.timed) return M.cycle;
+  const ts = gapTimes(rows, M.t0, M.t1, null, true);
+  const d = ts.slice(1).map((t, i) => t - ts[i]).sort((x, y) => x - y);
+  return d.length ? d[d.length >> 1] : M.cycle;
+}
 // the cycles of a clock (its rising edges ups): the index of cycle 0, the first edge at or after zero (null: the first edge);
 // the cycle at t, the last edge at or before t (negative before cycle 0); the time of cycle n, or null past the ends
 // the setting cycleZero: a time ("50ns", as gapIdle and the cursor take it) or model units; null / "": the first edge
@@ -1005,7 +1044,7 @@ const cycAt = (ups, iz, t) => lastBefore(ups.length, j => ups[j], t + timeEps(t)
 const cycUps = clk => ((clk.tv || clk.fromTv) && clk.tr[0] && clk.tr[0].k === '1' ? riseTimes(clk).slice(1) : riseTimes(clk));
 // the clock of the cycles: a path exactly, else a name (gapRefs); none given: a 1-bit *clk* / *clock* with rising edges
 const cycClock = (rows, name) => (name ? rows.find(r => r.type === 'sig' && r.tr && r.full === name) || gapRefs(rows, name)[0] || null :
-  rows.find(r => isClkRow(r) && cycUps(r).length) || rows.find(r => r.type === 'sig' && r.width === 1 && r.tr && /clk|clock/i.test(r.name) &&
+  bestClk(rows.filter(r => isClkRow(r) && cycUps(r).length)) || rows.find(r => r.type === 'sig' && r.width === 1 && r.tr && /clk|clock/i.test(r.name) &&
     cycUps(r).length) || null);
 // the ticks and numbers of a cycles band: the edges in [from, to] at x (X), a tick when 3 px from the last one, a number
 // every k-th cycle (1 2 5 10 …) where its text (at x + 3, at least xL + 2) fits after the last one's (its width + 6 px)
@@ -1040,17 +1079,27 @@ function idleCuts(ts, a, b, idle, keep, ups = [], min = 0, busy = null) {
     const p = en[i - 1], q = st[i];
     if (!(q - p >= idle)) continue;
     let hs = p + ka, he = q - kb;   // after the change, before the next
-    if (ups.length) { const j = lastBefore(ups.length, k => ups[k], hs) + 1, k = lastBefore(ups.length, k => ups[k], he);
-      hs = j < ups.length ? ups[j] : Infinity; he = k >= 0 ? ups[k] : -Infinity; }
-    // a gap that starts where the last one ended (keep 0, no clock to round to): one with it, no part of no length but
-    // the leading [a, a] (as keepCuts); it was left uncut, and the idle before the first change kept (review 2026-11-21 B-09)
-    if (he - hs > 0 && he - hs >= min && hs >= from) { if (hs > from || !out.length) out.push([from, hs]); from = he; }
+    if (ups.length) [hs, he] = onEdges(ups, hs, he, min / 2);
+    // a gap that starts where the last one ended (keep 0, no clock to round to): a part of no length between them, the change
+    // at that instant (as keepCuts); one gap over both swallowed it (review 2026-11-23 B-20), none left the stretch uncut
+    if (he - hs > 0 && he - hs >= min && hs >= from) { out.push([from, hs]); from = he; }
   }
   out.push([from, b]);
   return out.every(([p, q]) => q <= p) ? [[a, b]] : out;   // nothing left to show: no gap
 }
+// the ends of a gap [hs, he] on the rising edges ups: the first after hs (strict: at or after), the last at or before he; an
+// end with no edge within a period per of it (the clock stopped there): its own time, the stretch is cut all the same (it was
+// left whole, review 2026-11-23 B-06)
+function onEdges(ups, hs, he, per, strict = false) {
+  const n = ups.length, j = lastBefore(n, k => ups[k], hs, strict) + 1, k = lastBefore(n, k => ups[k], he), near = per * 1.5;
+  const s = j < n && ups[j] - hs <= near ? ups[j] : hs, e = k >= 0 && he - ups[k] <= near ? ups[k] : he;
+  return [s, e];
+}
 // a gap's length: clock cycles (a number, "16") or a time ("2us"; model units when the waves have no time)
-const gapLen = (v, cyc) => (/^\s*[\d.]+(e[-+]?\d+)?\s*$/i.test(String(v ?? '')) ? +v * cyc : parseT(v));
+const gapBare = v => /^\s*[\d.]+(e[-+]?\d+)?\s*$/i.test(String(v ?? ''));
+const gapLen = (v, cyc) => (gapBare(v) ? +v * cyc : parseT(v));
+// idle or keep given as a time (a unit in it, either half of "2:4"): the waves with no time take cycles only (review 2026-11-23 B-19)
+const gapTimed = v => [].concat(v).join(':').split(':').some(x => x.trim() !== '' && !gapBare(x));
 // keep before : after a change or a stretch ("2:4", each cycles or a time; one value: the same on both sides) -> [before, after],
 // NaN where one does not read
 const keepPair = (v, cyc) => { if (Array.isArray(v)) return v.length === 2 ? v.map(x => gapLen(x, cyc)) : [NaN, NaN];   // [2, 4] as "2:4"
@@ -1112,7 +1161,7 @@ function gapLens(S, clk, a, b, cycle) {
   const per = partPeriod(clk);   // a large dump's busy clock: its period from its summary, no edges to put the ends of a gap on
   const keep = c => keepPair(S.gapKeep, c).map(k => Math.max(0, k || 0));   // [before, after]
   if (per) return { idle: gapLen(S.gapIdle, per), keep: keep(per), ups: [], min: 2 * per };
-  const ups = clk ? riseTimes(clk) : [], u = ups.filter(t => t >= a && t <= b), d = u.slice(1).map((t, i) => t - u[i]).sort((x, y) => x - y);
+  const ups = clk && clk.tr ? riseTimes(clk) : [], u = ups.filter(t => t >= a && t <= b), d = u.slice(1).map((t, i) => t - u[i]).sort((x, y) => x - y);
   const cyc = d.length ? d[d.length >> 1] : cycle, ok = d.length > 0;
   return { idle: gapLen(S.gapIdle, cyc), keep: keep(cyc), ups: ok ? ups : [], min: ok ? 2 * cyc : 0 };
 }
@@ -1128,8 +1177,7 @@ function keepCuts(spans, a, b, idle, keep, ups = [], min = 0) {
     const first = !i, last = i === S.length, p = first ? a : S[i - 1][1], q = last ? b : S[i][0];
     if (!(q - p >= idle)) continue;
     let hs = first ? a : p + ka, he = last ? b : q - kb;
-    if (n && !first) { const j = edge(hs, true) + 1; hs = j < n ? ups[j] : Infinity; }
-    if (n && !last) { const k = edge(he); he = k >= 0 ? ups[k] : -Infinity; }
+    if (n) { const [s, e] = onEdges(ups, hs, he, min / 2, true); if (!first) hs = s; if (!last) he = e; }
     if (he - hs > 0 && he - hs >= min && hs >= from) { out.push([from, hs]); from = he; }
   }
   out.push([from, b]);
@@ -1168,7 +1216,7 @@ function gapTimes(rows, a, b, clk, picked = false) {
 // the cycles of clk in it, in a part kept its cycles; each: a thin row (a tag on the waves) over a gap for each signal
 // counted (aux with any texts; none marked: with "edges" every one but refs and clk), kind as gapText takes it
 function gapTexts(M, gc, clk, aux, refs) {
-  const kind = ['edges', 'rise', 'fall', 'any'].includes(gc) ? gc : 'edges', per = partPeriod(clk), ups = clk && !per ? riseTimes(clk) : [];
+  const kind = ['edges', 'rise', 'fall', 'any'].includes(gc) ? gc : 'edges', per = partPeriod(clk), ups = clk && clk.tr && !per ? riseTimes(clk) : [];
   // the cycles that start in [p, q); a clock held in part (a large dump's): the time over its period
   const cyc = per ? (p, q) => Math.round((q - p) / per) : (p, q) => lastBefore(ups.length, j => ups[j], q, true) - lastBefore(ups.length, j => ups[j], p, true);
   const len = d => (M.timed ? fmtTime(d, d / 100, d) : trimNum(d));

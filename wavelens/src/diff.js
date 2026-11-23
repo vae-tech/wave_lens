@@ -60,6 +60,8 @@ const cmpPath = r => (r.src && r.src.path) || r.path || r.full;
 const cmpByName = c => (c.byName.length ? `matched by name: ${c.byName[0][0]} → ${c.byName[0][1]}${c.byName.length > 1 ? ` (+${c.byName.length - 1} more: ` +
   'their tooltips)' : ''}` : '');
 const cmpText = r => (r.kind === 'real' || r.kind === 'string');
+// no compare: no starts kept (one array, the gaps' memo compares it)
+const NO_STARTS = Object.freeze([]);
 const CMP_SHOWS = ['a', 'b', 'overlay'];
 // the row of B's values over s, a row of these waves (its width, kind, enum): a bit's tr is a getter, so defined, not set
 const cmpView = (c, s) => c.view || (c.view = Object.create(s, { tr: { value: c.row.tr, writable: true } }));
@@ -333,6 +335,8 @@ Object.assign(WaveView.prototype, {
       pend ? (pb ? `${this.cmpPendName()} picked, not compared yet: Compare (g=) compares it; click: drop it` : `A ${this.runName(this.runPickA)} ` +
         'picked: Compare (g=) opens its waves here (pick B too: a run in the Runs panel); click: drop it') : '';
   },
+  // where the differences start, for the gaps to keep (the same array while the compare is: the gaps' memo goes by it)
+  cmpKeep() { return (this.cmp && this.cmp.starts) || NO_STARTS; },
   // the red bands of a dump compared (paintCmp); B shown: the time it does not cover shaded
   paintDiff(P, lay, X, t0, t1) {
     if (!this.cmp) return;
@@ -375,6 +379,7 @@ Object.assign(WaveView.prototype, {
     }
     rowsMade(this.M, got);
     this.dataChanged();
+    this.root.dispatchEvent(new CustomEvent('wavelens:data', { detail: { run: on ? 'b' : 'a' } }));   // (the expressions valued again: B-10)
   },
   // rows of a large dump read while B is shown (need): their changes are A's, kept for A; B's shown on them again (bughunt B-22)
   cmpTake(rows) {
@@ -555,7 +560,7 @@ Object.assign(WaveView.prototype, {
     if (!ts.length) { this.toast(`no difference from ${this.cmp.name}`); return this; }
     const t = Math.min(Math.max(ts[stepTo(ts, this.cursor, dir)], this.M.t0), this.M.t1);
     this.cursor = t; if (t < this.t0 || t > this.t0 + this.span) this.center(t);
-    this.draw(); this.syncCursorFields(true); return this;
+    this.draw(); this.syncCursorFields(true); this.gapNoteAt(t, 'the difference'); return this;
   },
 });
 // a compare result of the page (WaveJSON "compare"): its bands when the viewer opens

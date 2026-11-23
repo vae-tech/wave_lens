@@ -2644,6 +2644,9 @@ const exprMarks = (list, cur) => list.map((x, i) => (x.on && x.res && x.res.span
   on: x === cur, tip: `ƒ ${x.label || exprLine(x)}` } : null)).filter(Boolean);
 // what the gaps keep of a list (view.extraKeep): the stretches of the ones with ✂, together
 const exprKeeps = list => U.mergeSpans(list.flatMap(x => (x.gap && x.res && x.res.spans) || []));
+// a line with ✂ that has something to keep: its matches, or its value not come yet (an error, never true: the gaps were forced on
+// and cut nothing, not a word; review 2026-11-23 B-07)
+const exprCuts = x => x.gap && !(x.res && (x.res.err || !(x.res.spans && x.res.spans.length)));
 // rows of a list of expressions under one group ("ƒ expressions"); st keeps the row objects between calls
 function exprRows(st, all, base = { anc: [], depth: 0 }) {
   const list = all.filter(x => x.row);
@@ -2697,7 +2700,8 @@ class Exprs {
     // the rows ƒ; a bus of them in the radix and the plot this browser keeps for it (the menu, expr radix / analog), as a signal's
     if (v.extraRows) v.extraRows.push(grp => (grp ? [] : exprRows(this.st, this.list).map(r => this.look(r))));
     v.extraMarks.push(() => exprMarks(this.list, this.cur));
-    v.extraKeep = { by: () => this.list.flatMap((x, i) => (x.gap ? [i + 1] : [])), spans: () => this.keeps(), off: cut => this.noGaps(cut) };
+    v.extraKeep = { by: () => this.list.flatMap((x, i) => (exprCuts(x) ? [i + 1] : [])), spans: () => this.keeps(),
+      off: (cut, quiet) => this.noGaps(cut, quiet) };
     if (v.extraState) v.extraState.push({ key: 'exprs', get: () => this.json(), set: l => this.setList(l), undo: true });
     if (v.extraJSON) v.extraJSON.push(() => (this.list.length ? this.jsonText() : null));
     v.addKey(']x', () => this.step(1), ']x [x next / previous match of the expression').addKey('[x', () => this.step(-1));
@@ -2705,6 +2709,9 @@ class Exprs {
     v.addKey('gx', () => this.toggle(), 'gx the list of expressions');
     v.root.addEventListener('wavelens:settings', () => this.settings(), { signal: v.ac.signal });
     v.root.addEventListener('wavelens:reset', () => this.unpick(), { signal: v.ac.signal });
+    v.root.addEventListener('wavelens:gaps', () => { if (this.cut) this.cutText(); }, { signal: v.ac.signal });   // a new cut: the head (B-14)
+    // the run shown changed (a compare's A / B): the values again, of the rows as they are now (they were the other run's, B-10)
+    v.root.addEventListener('wavelens:data', () => { if (this.list.length) this.again(); }, { signal: v.ac.signal });
     // the markers changed (a command, the Markers list, undo): the |Δ| buttons say whose are there
     v.root.addEventListener('wavelens:edit', () => { for (const b of this.el.querySelectorAll('ol.xl > li > .ab [data-x=mk]')) {
       const x = this.list[+b.closest('li').dataset.i]; if (x) b.setAttribute('aria-pressed', this.marked(x)); }
@@ -2740,9 +2747,9 @@ class Exprs {
     const fl = this.list.filter(x => x.row && this.follows(x)), fk = fl.map(x => x.res);
     if (fl.length && (!this.fk || fk.length !== this.fk.length || fk.some((r, i) => r !== this.fk[i]))) {
       this.fk = fk; this.v.warpMemo = null; this.v.gapMemo = null; }
-    const cut = this.list.some(x => x.gap);
+    const cut = this.list.some(exprCuts);
     if (cut !== !!this.cut) { this.cut = cut; this.v.gapsChanged(); this.cutText(); return; }   // the gaps on or off: the head, the bar
-    this.v.renderNames(); this.v.draw(); if (cut) this.cutText();
+    this.v.renderNames(); this.v.draw(); if (this.list.some(x => x.gap)) this.cutText();
   }
   // the stretches of the ones with ✂: the same array until those change (the waves' memo goes by it)
   keeps() {
@@ -2750,20 +2757,28 @@ class Exprs {
     if (!m || m.rs.length !== rs.length || m.rs.some((r, i) => r !== rs[i])) this.kept = { rs, spans: exprKeeps(this.list) };
     return this.kept.spans;
   }
-  // ✂ off every line; cut: and the waves drawn whole again now (else the gaps' setting does that)
-  noGaps(cut) {
+  // ✂ off every line; cut: and the waves drawn whole again now (else the gaps' setting does that); quiet: no step of undo of its
+  // own, the gaps' change that ends it makes the one (two steps, the first a view never seen: review 2026-11-23 B-12)
+  noGaps(cut, quiet) {
     if (!this.list.some(x => x.gap)) return;
-    this.list.forEach(x => { x.gap = false; }); this.cut = false; this.save(); this.render();
+    this.list.forEach(x => { x.gap = false; }); this.cut = false; this.save(quiet); this.render();
     if (cut) this.v.gapsChanged();
   }
   // what ✂ leaves of the waves, in the panel's head
+  // (none cut: why; the bookmarks outside the matches kept too, said: B-28)
   cutText() {
-    const el = this.el.querySelector('.xcut'), o = this.v.gapParts(0), n = this.list.filter(x => x.gap).length; if (!el) return;
-    el.textContent = n && o ? `✂ ${n} · ${o.gaps} gap${o.gaps === 1 ? '' : 's'} · ${this.dur(o.kept)} of ${this.dur(o.total)} kept` : '';
+    const el = this.el.querySelector('.xcut'), n = this.list.filter(x => x.gap).length; if (!el) return;
+    const o = n && this.v.gapParts(0), sp = n ? this.keeps() : [], s = k => (k === 1 ? '' : 's');
+    const bm = o && o.gaps ? this.v.bms.filter(b => !sp.some(([p, q]) => b.t >= p && b.t <= q)).length : 0;
+    el.textContent = !n ? '' : !o ? `✂ ${n}: nothing to keep (never true, or an error)` : o.why ? `✂ ${n} · ${o.why}` :
+      `✂ ${n} · ${o.gaps} gap${s(o.gaps)} · ${this.dur(o.kept)} of ${this.dur(o.total)} kept${bm ? ` · ${bm} bookmark${s(bm)} kept too` : ''}`;
   }
   json() { return this.list.map(exprJSON); }
   jsonText() { return `"exprs": [\n${this.json().map(x => '  ' + JSON.stringify(x)).join(',\n')}\n]`; }
-  save() { if (!store.set(this.key, this.json())) this.v.toast('not kept in this browser'); if (this.v.undoTick) this.v.undoTick(); }   // a step of undo
+  save(quiet) {   // a step of undo (quiet: none)
+    if (!store.set(this.key, this.json())) this.v.toast('not kept in this browser');
+    if (!quiet && this.v.undoTick) this.v.undoTick();
+  }
   told(detail) { this.v.root.dispatchEvent(new CustomEvent('wavelens:sva-exprs', { detail })); }
   // a saved list (Load… of the viewer's state, the page's edits): these expressions
   async setList(l) {
@@ -2777,7 +2792,7 @@ class Exprs {
   unfollowGone() {
     const g = this.v.gapOpt(true), have = new Set(this.list.filter(y => y.row).map(y => this.fkey(y)));
     const gs = g.gapSignals.filter(p => !p.startsWith('ƒ ') || have.has(p));
-    if (gs.length !== g.gapSignals.length) this.v.setGaps({ gapSignals: gs });
+    if (gs.length !== g.gapSignals.length) this.v.gapOff({ gapSignals: gs }, 'follow');   // (the last gone: the gaps as before it, B-09)
   }
   color(x) { return exprColor(x, this.list.indexOf(x)); }
   dur(d) { return this.v.M.timed ? G.WaveLens.fmtExact(d) : `${d} cycle${d === 1 ? '' : 's'}`; }
@@ -2795,8 +2810,9 @@ class Exprs {
 
   /* ---------------- the panel ---------------- */
   lineHTML(x, i) {
-    const r = x.res, err = r && r.err, S = r && r.spans, go = !!(S && S.length), btn = (a, t, title, on) => `<button type="button" class="ic" data-x="${a}"` +
-      ` title="${title}"${on === undefined ? '' : ` aria-pressed="${on}"`}>${t}</button>`;
+    const r = x.res, err = r && r.err, S = r && r.spans, go = !!(S && S.length);
+    const btn = (a, t, title, on, no) => `<button type="button" class="ic" data-x="${a}"` +
+      ` title="${no || title}"${on === undefined ? '' : ` aria-pressed="${on}"`}${no ? ' disabled' : ''}>${t}</button>`;
     const more = S && S.length > EXPR_LIST_MAX ? `<li class="muted">… ${S.length - EXPR_LIST_MAX} more (the expr_matches command gives them)</li>` : '';
     const list = x.open && S ? `<ol class="atl">${S.slice(0, EXPR_LIST_MAX).map(([a, b], k) => `<li><button type="button" data-x="match"
       data-k="${k}">#${k + 1}</button> ${esc(this.v.when(a))} · ${esc(this.dur(b - a))}</li>`).join('')}${more}</ol>` : '';
@@ -2814,7 +2830,8 @@ g: the gaps follow it">
           data-c="mark" aria-label="how it is marked"
           title="On the waves: a pale band where it holds, a line where it starts, or only the strip at the top">${MARK_KINDS.map(k =>
     `<option${k === x.mark ? ' selected' : ''}>${k}</option>`).join('')}</select>${btn('gap', '✂', 'Cut the waves to its matches, with the others that ' +
-    'have ✂: idle and keep on the bar, a gap between them', x.gap)}${btn('follow', 'gaps', 'The gaps follow its changes, as a signal\'s (Gaps by ' +
+    'have ✂: idle and keep on the bar, a gap between them', x.gap, err && !x.gap && 'It has an error: nothing to keep')}${
+  btn('follow', 'gaps', 'The gaps follow its changes, as a signal\'s (Gaps by ' +
     'this signal): where it stays the same longer than idle is cut out, keep round each change (the bar\'s idle and keep), its row drawn; ✂ or this',
     this.following(x))}${btn('row', 'ƒ row', 'Draw it as a signal (ƒ expressions)', x.row)}${
   btn('mk', '|Δ|', 'Each match in the window as a marker, the Δ between them on (again: they go)', this.marked(x))}${
@@ -2883,7 +2900,7 @@ g: the gaps follow it">
     if (!ms.length) { x.k = null; v.toast(`ƒ ${exprLine(x)}: never true`); this.pick(x); return null; }
     if (n != null && !(n >= 1 && n <= ms.length)) throw new Error(`no match ${n} (there are ${ms.length})`);
     x.k = n != null ? n - 1 : U.stepTo(ms, v.cursor, dir);
-    this.pick(x); v.moveTo(ms[x.k]); this.mark(x);
+    this.pick(x); v.moveTo(ms[x.k]); this.mark(x); v.gapNoteAt(ms[x.k], 'the match');   // in a gap: said (B-16)
     return { t: ms[x.k], k: x.k + 1, n: ms.length };
   }
   // ]x [x, the bar's ◀ ▶: the one the user is on, else the first that is marked
@@ -2943,7 +2960,14 @@ g: the gaps follow it">
   }
 
   // ✂ of one expression: the waves change at once (the gaps that follow an expression go: ✂ or those)
-  setGap(x, on) { x.gap = on; if (on) this.unfollow(); this.save(); this.render(); this.redraw(); this.told({ changed: x.text }); }
+  setGap(x, on, quiet = false) {
+    if (on) this.unfollow();   // first: the gaps it turned on go back off before ✂ holds them on (✂ on would end itself)
+    x.gap = on; this.save(); this.render(); this.redraw(); this.told({ changed: x.text });
+    if (!on || quiet || !x.res) return;   // what came of it, said (B-01, B-07); its value not come yet: the head says it when it does
+    if (x.res.err) this.v.toast(`✂ ƒ ${exprLine(x)}: ${x.res.err}: nothing to keep`);
+    else if (!x.res.spans.length) this.v.toast(`✂ ƒ ${exprLine(x)}: never true: nothing to keep`);
+    else this.v.gapSay('✂');
+  }
   // the gaps that follow an expression as a signal's (the menu's Gaps by this signal on its row ƒ): the row's path in gapSignals
   fkey(x) { return 'ƒ ' + x.text; }
   follows(x) { return this.v.gapOpt(true).gapSignals.includes(this.fkey(x)); }
@@ -2955,16 +2979,18 @@ g: the gaps follow it">
   setFollow(x, on, quiet = false) {
     const v = this.v, k = this.fkey(x), gs = v.gapOpt(true).gapSignals.filter(p => p !== k);
     if (on) { x.row = true; gs.push(k); if (this.list.some(y => y.gap)) { this.list.forEach(y => { y.gap = false; }); this.cut = false; } }
-    // the gaps first, the list saved after: one step of undo with both (it was two: its row on, then the gaps, B-11)
-    v.setGaps(on ? { gapSignals: gs, gaps: true, gapView: true } : { gapSignals: gs });
+    // the gaps first, the list saved after: one step of undo with both (it was two: its row on, then the gaps, B-11); off, the
+    // last one followed: the gaps as they were before it turned them on (they stayed on, by the rows drawn: B-09)
+    if (on) v.gapOn({ gapSignals: gs }, 'follow'); else v.gapOff({ gapSignals: gs }, 'follow');
     this.save(); this.render();
     if (!quiet) this.told({ changed: x.text });
+    if (on && !quiet) v.gapSay('the gaps by its changes');
   }
   // the gaps follow none of the expressions (one gone; ✂ on); keep: the text of one that stays
   unfollow(only = null) {
     const g = this.v.gapOpt(true), mine = p => (only ? p === this.fkey(only) : this.list.some(y => this.fkey(y) === p));
     const gs = g.gapSignals.filter(p => !mine(p));
-    if (gs.length !== g.gapSignals.length) this.v.setGaps({ gapSignals: gs });
+    if (gs.length !== g.gapSignals.length) this.v.gapOff({ gapSignals: gs }, 'follow');
   }
   // its text changed: the gaps follow it under the new one
   moveFollow(from, to) {
@@ -3164,6 +3190,7 @@ g: the gaps follow it">
     if (a.on !== undefined) x.on = !!a.on;
     if (a.row !== undefined) x.row = !!a.row;
     if (a.mark != null) x.mark = a.mark;
+    if (a.gap) this.unfollow();   // (before ✂: as setGap)
     if (a.gap !== undefined) x.gap = !!a.gap;
     if (!was) this.list.push(x);
     if (was && oldKey !== 'ƒ ' + text) { this.moveLook(oldKey, 'ƒ ' + text); this.moveFollow(oldKey, 'ƒ ' + text); }   // its row's radix, analog, gaps
@@ -3172,8 +3199,8 @@ g: the gaps follow it">
         if (oldKey !== 'ƒ ' + text) this.moveLook('ƒ ' + text, oldKey); } else this.list.splice(this.list.indexOf(x), 1);
       throw e;
     }
-    if (x.gap) this.unfollow();
-    if (a.follow !== undefined && !!a.follow !== this.following(x)) this.setFollow(x, !!a.follow, true);
+    // off: its path gone from gapSignals whether the gaps are on or not (live it stayed with them off, the file dropped it: B-22)
+    if (a.follow !== undefined && (a.follow ? !this.following(x) : this.follows(x))) this.setFollow(x, !!a.follow, true);
     if (a.row === false && this.follows(x)) this.setFollow(x, false, true);
     this.save(); this.render(); this.redraw();
     this.told(was ? { changed: x.text } : { added: x.text });
@@ -3274,7 +3301,7 @@ function svgRows(M, S) {
     at.get(key).push(...rows);
   }
   return [Object.assign(g => at.get(g ? g.id : -1) || [], { marks: () => exprMarks(k.exprs), lanes: () => lanes,
-    keeps: () => (k.exprs.some(e => e.gap) ? exprKeeps(k.exprs) : null) })];
+    keeps: () => (k.exprs.some(exprCuts) ? exprKeeps(k.exprs) : null) })];
 }
 // the expressions of a figure, valued in the page (the files of its "sva" for package constants), then drawn again
 function svgExprs(M, S, k) {

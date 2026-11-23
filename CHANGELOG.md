@@ -5,6 +5,30 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.67 — 23 November 2026
+
+The gaps reviewed from one complaint, "I press Gap and nothing happens": every way of turning them on now says what came of
+it, or why nothing is cut; their clock is found where it was missed; 28 bugs fixed.
+
+- What came of it: ✂ on an expression, its "gaps", the bar's Gaps and `gv` say the gaps and the time kept, or why there are
+  none — idle in cycles of the clock and as a time, the longest stretch (`no gaps (✂ 1): nothing idle for 16 PCLK (160 ns),
+  the longest is 50 ns — idle on the bar`), or keep with no room; the band under the axis, the readout, the panel's head and
+  the commands' `cut.why` say it too; zoomed with no gap in sight, `f shows them`; a jump to a match or a difference inside a
+  gap is said.
+- Their clock: on a large dump (VS Code) a clock by its name before it is read, and one held in part by its summary (none was
+  found: a cycle was a fortieth of the dump); a clock ticks — an enable named `clk_en` is none, a signal that ticks though
+  not named so (`ck`) is one; a clock stopped through a stretch cuts it; no clock: a cycle is the middle step between the
+  changes, the same on every page.
+- ✂ on a line never true or with an error turns nothing on and says so (an error's ✂ cannot be pressed); turning the gaps off
+  (`gv`, the bar's ✕ and Gaps, an expression followed off or deleted) goes back to what they were before, the pictures' too;
+  ✂ ended by a change of the gaps is one step of undo; rows whose read failed cut nothing.
+- A compare's B shown values the expressions on its rows; its differences are never in a gap. WaveDrom of a cut that starts with
+  a gap keeps the clock's `p`; a static figure of a window cuts as the viewer; idle or keep as a time on waves with no time is
+  refused; keep 0 without a clock keeps an instant between two gaps; the panel's head says the bookmarks kept beside the matches.
+- The `gaps` and `expr` commands answer the same live, in a file and over MCP: `view: true` turns them on, `keep: [2, 4]`,
+  `missing` in a file, `reset` a boolean, a clock by its name only; `view_get` says `follow` as the command; the pages
+  `wave_around` and `wave_events` write keep exactly the windows of their answer for matches of one cycle.
+
 ## 0.66 — 22 November 2026
 
 The project reviewed as its user meets it: 85 bugs found, 84 fixed — wrong answers shown as right first; the MCP tool

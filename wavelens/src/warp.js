@@ -86,15 +86,66 @@ Object.assign(WaveView.prototype, {
     if (!m || m.gck !== G.clk || m.run !== this.cmpRun || !same(m.rows, rows) || !same(m.ref, ref) || !m.by !== !by) {
       const sigs = by ? [] : ref.length ? ref : rows, clk = this.gapClockFor(rows);
       const un = [...(clk ? [clk] : []), ...sigs].filter(r => lazyOf(M, r.orig || r).length || (r.orig || r).sum);
+      // rows whose read failed: what they did is not known, nothing is cut by them (their changes were taken as none, the
+      // gaps over their activity, review 2026-11-23 B-13); being read: none until they come
+      const base = r => { const q = r.orig || r; return q.type === 'group' ? q.sig : q; };
+      const lz = r => lazyOf(M, r.orig || r), lost = sigs.filter(r => (base(r) && base(r).unread) || lz(r).some(q => q.unread));
+      const wait = un.some(r => lz(r).some(q => !q.unread));
       // a large dump: read whole, then worked out again (need resets the memo); a busy row held in part (over lazyWhole
       // changes): by its summary, its dense spans busy throughout (gapBusy), a clock's cycles by its period (partPeriod)
-      if (un.length) this.needWhole(un, 'the gaps', true).catch(e => { if (this.gapNo !== e.message) { this.gapNo = e.message; this.toast(e.message); } });
-      m = this.warpMemo = { rows, ref, sigs, clk, gck: G.clk, run: this.cmpRun, by, ts: gapTimes(sigs, M.t0, M.t1, clk, ref.length > 0) };
+      // (a refusal said once, with what asked; asked again when the gaps or the data change: B-15)
+      if (un.length) this.needWhole(un, 'the gaps', true).catch(e => {
+        if (this.gapNo !== e.message) { this.gapNo = e.message; this.toast('the gaps: ' + e.message); }
+      });
+      const cyc = clk ? M.cycle : gapCycle(M, rows);   // no clock: a cycle of the changes (B-04)
+      m = this.warpMemo = { rows, ref, sigs, clk, cyc, lost, wait, gck: G.clk, run: this.cmpRun, by, ts: gapTimes(sigs, M.t0, M.t1, clk, ref.length > 0) };
     }
-    const bm = this.bms.map(x => x.t), key = JSON.stringify([g.gapIdle, g.gapKeep, bm]);
-    if (m.key !== key || m.by !== by) { m.key = key; m.by = by;
-      m.w = warpOf(by ? gapKeeps(by, M.t0, M.t1, g, m.clk, M.cycle, bm) : gapCuts(m.sigs, M.t0, M.t1, g, m.clk, M.cycle, bm, m.ref.length > 0, m.ts)); }
+    // kept with the bookmarks: where a compared run's differences start (]d goes there; they were in gaps, B-11)
+    const bm = this.bms.map(x => x.t), cs = this.cmpKeep(), also = cs.length ? [...bm, ...cs] : bm, key = JSON.stringify([g.gapIdle, g.gapKeep, bm]);
+    if (m.key !== key || m.by !== by || m.cs !== cs) { m.key = key; m.by = by; m.cs = cs;
+      m.w = warpOf(m.lost.length || m.wait ? [[M.t0, M.t1]] : by ? gapKeeps(by, M.t0, M.t1, g, m.clk, m.cyc, also) :
+        gapCuts(m.sigs, M.t0, M.t1, g, m.clk, m.cyc, also, m.ref.length > 0, m.ts));
+      if (this.root) queueMicrotask(() => this.root.dispatchEvent(new CustomEvent('wavelens:gaps')));   // the cut is new: who says it (B-14)
+    }
     return m;
+  },
+  // why the gaps on the waves cut nothing ('' when they cut something, or are off): what they go by, the clock and idle as a
+  // time, the longest stretch there is (review 2026-11-23 B-01: pressed, nothing happened, not a word)
+  gapWhy() {
+    const m = this.liveCuts(), M = this.M;
+    if (!m || m.w.n > 1) return '';
+    if (m.wait) return 'no gaps yet: reading the signals';
+    if (m.lost.length) return `no gaps: ${m.lost.length} signal${m.lost.length === 1 ? '' : 's'} not read (${m.lost[0].full || m.lost[0].name})`;
+    const g = this.gapOpt(), n = (g.gapBy || []).length, len = d => this.fmtLen(d, d / 10, d);
+    const src = n ? `✂ ${n}` : m.ref.length ? `by ${m.ref.length} signal${m.ref.length === 1 ? '' : 's'}` : 'by the rows drawn';
+    if (m.by && !m.by.length) return `no gaps: ✂ ${n}: no match to keep`;
+    if (!m.by && !m.ts.length && !m.sigs.some(r => (r.type === 'group' ? r.sig : r).sum)) return `no gaps (${src}): nothing changes`;
+    const L = gapLens(g, m.clk, M.t0, M.t1, m.cyc), bare = gapBare(g.gapIdle);
+    const unit = !bare ? '' : m.clk ? ` ${m.clk.name}` : M.timed ? ` cycles of ${len(m.cyc)} (no clock)` : '';
+    const idle = bare ? `${g.gapIdle}${unit}${M.timed && m.clk ? ` (${len(L.idle)})` : ''}` : len(L.idle);
+    // the longest stretch with nothing to keep: between the matches (and the ends), or between the changes
+    const ts = m.by ? m.by.flatMap(([p, q]) => [p, q]) : m.ts, pts = [M.t0, ...ts, M.t1];
+    let most = 0; for (let i = m.by ? 0 : 1; i < pts.length; i += m.by ? 2 : 1) most = Math.max(most, m.by ? pts[i + 1] - pts[i] : pts[i] - pts[i - 1]);
+    if (most < L.idle) return `no gaps (${src}): nothing idle for ${idle}, the longest is ${len(most)} — idle on the bar`;
+    // long enough, no room for what is kept round it and a gap (two cycles at least): keep says it
+    const kp = String(g.gapKeep), kb = gapBare(kp.split(':')[0]) && gapBare(kp.split(':').pop()), K = L.keep[0] + L.keep[1] + L.min;
+    return `no gaps (${src}): the longest idle stretch, ${len(most)}, has no room for keep ${kp}${kb && m.clk ? ' ' + m.clk.name : ''} on each side` +
+      `${L.min ? ' and a gap of 2 cycles' : ''} (${len(K)}) — keep on the bar`;
+  },
+  // a jump to t (what: what is there) that lands in a gap: said, with the time the gap leaves out (review 2026-11-23 B-16)
+  gapNoteAt(t, what) {
+    const m = this.liveCuts(); if (!m || m.w.n < 2) return;
+    const c = m.w.cuts, i = lastBefore(c.length, j => c[j][0], t), d = i >= 0 && i + 1 < c.length ? c[i + 1][0] - c[i][1] : 0;
+    if (d > 0 && t > c[i][1] && t < c[i + 1][0]) this.toast(`${what} at ${this.when(t)} is in a gap (+${this.fmtLen(d, d / 10, d)} left out)`);
+  },
+  // what came of turning the gaps on (what: who says it): their number and the time kept, or why none; zoomed into a part
+  // with no gap in sight: f shows them (review 2026-11-23 B-08)
+  gapSay(what) {
+    const o = this.gapParts(0); if (!o) return;
+    const why = this.gapWhy(), len = d => this.fmtLen(d, d / 10, d);
+    if (why) { this.toast(why); return; }   // (it says what the gaps go by)
+    const F = this.warpSync(), seen = F && warpParts(F).holes.some(h => h.x1 > 0 && h.x0 < F.W);
+    this.toast(`${what}: ${o.gaps} gap${o.gaps === 1 ? '' : 's'}, ${len(o.kept)} of ${len(o.total)} kept${seen ? '' : ' — none here, f shows them'}`);
   },
   // what the gaps on the waves leave: their number, the time kept, of the whole, the parts kept over the whole dump (the
   // first limit of them; more: partsAll says how many; a gap up to the end leaves no part after it); null: not on the waves
@@ -103,6 +154,7 @@ Object.assign(WaveView.prototype, {
     const w = live.w, all = w.cuts.filter(([p, q]) => q > p);
     const o = { gaps: w.n - 1, kept: w.kept, total: M.t1 - M.t0, parts: all.slice(0, limit).map(p => [...p]) };
     if (o.parts.length < all.length) o.partsAll = all.length;
+    if (w.n < 2) o.why = this.gapWhy();   // none: why (B-01)
     return o;
   },
   // the frame of this window (null: no gaps on the waves). The same span and a new t0: the window moved, the scale kept;
@@ -156,7 +208,7 @@ Object.assign(WaveView.prototype, {
   // the band under the axis: over a gap the time it leaves out and its cycles, in a part its cycles where there is room
   paintGapBand(P, F, WP, y) {
     P.rect(0, y, this.canvas.getBoundingClientRect().width || 600, GAP_H, 'panel2', 0.6);
-    if (!F) return;
+    if (!F) { const t = this.gapWhy(); if (t) P.text(6, y + GAP_H / 2, t, { size: 9.5, anchor: 'start', fill: 'muted' }); return; }   // none: why (B-01)
     const T = this.gapTextsNow(), lab = { size: 9.5, anchor: 'middle', fill: 'muted' }, used = [];
     let end = -Infinity;
     for (const h of WP.holes) {
@@ -208,7 +260,7 @@ Object.assign(WaveView.prototype, {
   // the tooltip of a gap's column
   gapTip(x) { const h = this.gapAt(x, 1); return h ? `gap: ${this.gapTextsNow().hole(h.p, h.q)} left out` : ''; },
   gapReadout() {
-    if (!this.wf) return '';
+    if (!this.wf) return this.gapLive() ? ' · no gaps' : '';
     const w = this.wf.w, m = this.M, len = d => this.fmtLen(d, d / 10, d);
     return ` · ${w.n - 1} gap${w.n === 2 ? '' : 's'}, ${len(w.kept)} of ${len(m.t1 - m.t0)} kept`;
   },
@@ -224,8 +276,14 @@ Object.assign(WaveView.prototype, {
     const val = inp => { const v = inp.value.trim(); return /^[\d.]+(e[-+]?\d+)?$/i.test(v) ? +v : v; };
     if (gk2 && !quiet && gk.value.includes(':')) { const [b, a] = gk.value.split(':'); gk.value = b; gk2.value = a; }   // a pair in the first (B-14)
     const idle = val(gi), k1 = val(gk), k2 = gk2 && val(gk2), keep = gk2 ? (String(k1) === String(k2) ? k1 : `${k1}:${k2}`) : k1;
-    const ok = [gapLen(idle, 1) > 0, keepOk(keep)];
-    if (!quiet) { if (!ok[0]) this.bad(gi); if (!ok[1]) { this.bad(gk); if (gk2) this.bad(gk2); } }
+    // a time on the waves with no time: cycles only (B-19); refused: why, not a flash alone (B-27)
+    const T = this.M.timed, ok = [gapLen(idle, 1) > 0 && (T || !gapTimed(idle)), keepOk(keep) && (T || !gapTimed(keep))];
+    if (!quiet) {
+      if (!ok[0]) { this.bad(gi); this.toast(!T && gapTimed(idle) ? 'idle: these waves have no time: cycles (a number)' :
+        'idle: clock cycles more than 0 ("1": the matches alone), or a time ("200ns")'); }
+      if (!ok[1]) { this.bad(gk); if (gk2) this.bad(gk2); this.toast(!T && gapTimed(keep) ? 'keep: these waves have no time: cycles (a number)' :
+        'keep: clock cycles (0 or more) or a time ("100ns"), "2:4" two before a change and four after'); }
+    }
     return { ...(ok[0] ? { gapIdle: idle } : {}), ...(ok[1] ? { gapKeep: keep } : {}) };
   },
   // one setGaps a little after the last key

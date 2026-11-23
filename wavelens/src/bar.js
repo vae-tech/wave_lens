@@ -639,7 +639,7 @@ class Bar {
         'bookmarks and markers, the look, the assertions bound; and the state loaded last (Reload). The waves come back as they came. ' +
         'Undo cannot bring it back.', () => v.forgetView(), 'Forget'); }
     else if (a === 'dopen') v.openDump();
-    else if (a === 'gapvx') v.setGaps({ gapView: false });
+    else if (a === 'gapvx') { v.gapOff(); v.toast('the waves in continuous time'); }   // as gv off (B-09)
     else if (a === 'gaps') v.seq('gv');
     else if (a === 'cycles') { const co = v.cycOpt(); if (!co.cycles && !cycClock(v.M.rows, co.cycleClock)) v.toast('no clock found: the right button on ' +
       'a 1-bit signal, Cycles ▸'); else v.setCycles({ cycles: !co.cycles }); }

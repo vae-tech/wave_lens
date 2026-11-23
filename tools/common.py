@@ -83,7 +83,7 @@ def parse_time(v, plain=1):
         return None
     if isinstance(v, (int, float)):
         return None if plain is None else v * plain
-    m = re.fullmatch(r'\s*(-?[\d.]+(?:e[-+]?\d+)?)\s*([a-zµ]+)?\s*', str(v), re.I)
+    m = re.fullmatch(r'\s*(-?[\d.]+(?:e[-+]?\d+)?)\s*([a-zµ]+)?\s*', str(v), re.I | re.ASCII)   # ASCII digits: "٣" no time (B-24)
     if not m or (m.group(2) and m.group(2).lower() not in UNIT_PS) or (plain is None and not m.group(2)):
         return None
     try:

@@ -553,6 +553,12 @@ class Views(unittest.TestCase):
         self.assertEqual((got['exprs'][1]['gap'], got['gaps']['by'], got['gaps']['view'], got['gaps']['idle']), (True, [2], True, 3))
         self.call('view_edit', page=self.page, ops=[{'op': 'expr', 'id': 2, 'gap': False}])
         self.assertNotIn('by', self.call('view_get', page=self.page).get('gaps', {}))
+        # follow, then the gaps off: no following, as the page's expr command answers (review 2026-11-23 B-23)
+        self.call('view_edit', page=self.page, ops=[{'op': 'expr', 'id': 2, 'follow': True}])
+        self.assertTrue(self.call('view_get', page=self.page)['exprs'][1].get('follow'))
+        self.call('view_edit', page=self.page, ops=[{'op': 'gaps', 'on': False}])
+        self.assertNotIn('follow', self.call('view_get', page=self.page)['exprs'][1])
+        self.call('view_edit', page=self.page, ops=[{'op': 'expr', 'id': 2, 'follow': False}])
         self.call('view_edit', page=self.page, ops=[{'op': 'expr', 'id': 'all', 'delete': True}, {'op': 'gaps', 'reset': True}])
         self.assertNotIn('exprs', self.call('view_get', page=self.page))
         out = W.ns_out([{'op': 'expr_go', 't': 5000, 'k': 1, 'n': 3}, {'op': 'expr', 'n': 2, 'time': 3000, 'first': 1000, 'last': 2000, 'min': 1000, 'max': 2000, 'share': 0.5},
@@ -1472,14 +1478,15 @@ class Around(unittest.TestCase):
         e = '@(posedge tb.clk) req'
         self.assertEqual((r['page'], st['exprs'], st['config']['gapSignals'], st['config']['gaps'], st['config']['gapView']),
                          (out, [{'expr': e, 'scope': 'tb'}], ['ƒ ' + e], True, True))
-        self.assertEqual((st['config']['gapIdle'], st['config']['gapKeep'], st['config']['gapClock']), ('1', '4', 'tb.clk'))   # before 2, after 4: keep 4
-        self.assertEqual(r['page_gaps'], {'keep': 4, 'idle': 1, 'clock': 'tb.clk'})
+        # before 2, after 4: keep 2 before and 3 after (the window's after counts the cycle of its edge; review 2026-11-23 B-26)
+        self.assertEqual((st['config']['gapIdle'], st['config']['gapKeep'], st['config']['gapClock']), ('1', '2:3', 'tb.clk'))
+        self.assertEqual(r['page_gaps'], {'keep': '2:3', 'idle': 1, 'clock': 'tb.clk'})
         self.assertEqual(sorted(x['name'] for x in pg.waves[pg.view()]['signal'] if isinstance(x, dict)), ['ack', 'clk', 'req'])
         r = self.call(expr='req', signals='clk req tb.clk', before=1, after=3, out=out)   # the clock among them: once (B-03)
         pg = E.Page(out)
         rows = [x for x in pg.waves[pg.view()]['signal'] if isinstance(x, dict)]
         self.assertEqual([(x['name'], 'tv' in x) for x in rows], [('clk', True), ('req', True)])
-        self.assertIn('page_note', r)   # keep 3 on both sides: said
+        self.assertIn('page_note', r)   # a stretch longer than its window: kept whole on the page, said
         r = self.call(expr='req ##2 ack', out=out)   # a sequence: spans, no expression line (B-05)
         st = E.Page(out).state(E.Page(out).view())
         self.assertEqual((st.get('exprs'), len(st['spans']), r['page_note'][:22]), (None, 2, 'a sequence is no line '))

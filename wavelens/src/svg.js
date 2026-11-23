@@ -35,9 +35,14 @@ const WaveSVG = {
     // "edges" every one but the ones the gaps follow and the clock) what it did in the stretch left out (its rising and
     // falling edges, a bus its changes; "rise", "fall", "any": those)
     const G = V ? V.gapOpt() : S, ref = gapRefs([...M.rows, ...C.rows], G.gapSignals);   // (a plugin's row too: an expression's ƒ)
-    const clk = V ? V.gapClockFor(C.rows) : gapRefs(M.rows, G.gapClock)[0] || M.rows.find(isClkRow);   // the cycles counted: gapClock, else a clock
-    const cuts = opts.cuts || (V ? [[from, to]] : keeps ? gapKeeps(keeps, from, to, S, clk, M.cycle, bms.map(b => b.t)) :
-      gapCuts(ref.length ? ref : C.rows, from, to, S, clk, M.cycle, bms.map(b => b.t), ref.length > 0));
+    // the cycles counted: gapClock, else a clock (one that ticks), else a signal that ticks; none: a cycle of the changes, as the viewer
+    const sg = C.rows.filter(r => r.type === 'sig');
+    const clk = V ? V.gapClockFor(C.rows) : gapRefs(M.rows, G.gapClock)[0] || bestClk(M.rows.filter(isClkRow)) || tickRow(sg);
+    // worked out over the whole dump, then the window's part of it: a figure of a window is cut as the viewer cuts it there (its
+    // own ends were taken as changes: other gaps, review 2026-11-23 B-18)
+    const cyc = clk ? M.cycle : gapCycle(M, sg), bt = bms.map(b => b.t), whole = () => (keeps ? gapKeeps(keeps, M.t0, M.t1, S, clk, cyc, bt) :
+      gapCuts(ref.length ? ref : C.rows, M.t0, M.t1, S, clk, cyc, bt, ref.length > 0));
+    const cuts = opts.cuts || (V ? [[from, to]] : (w => (w.length > 1 ? clipCuts(w, from, to) : [[from, to]]))(whole()));
     const ng = cuts.length - 1, kept = cuts.reduce((n, [p, q]) => n + q - p, 0), gapLab = { size: 9.5 }, gc = G.gapCount || 'clock';
     const aux = new Set(V ? V.gapRows().aux : gapRefs(M.rows, G.gapAux)), refs = new Set(V ? V.gapRefSet() : ref);
     const T = gapTexts(M, gc, clk, aux, refs), each = T.each;

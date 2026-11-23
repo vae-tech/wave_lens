@@ -415,13 +415,16 @@ make config WAVES=work/x.vcd SVA="checks/*.sv"                                  
   <tr><td><span class="ui">✂ off</span> in the head of the list</td><td>off every line</td></tr>
   <tr><td>✕ on the bar, <kbd>gv</kbd>, the menu's <span class="ui">Gaps</span> off</td><td>the waves whole, ✂ off every line</td></tr>
 </table>
-<p>The head of the list says what is left: <code>✂ 2 · 4 gaps · 120 ns of 205 ns kept</code>. An expression that never holds cuts nothing, and bookmarks stay in
-  sight as with any gaps. ✂ is a part of the expression: kept with the list, and in a config (<code>"gap": true</code>) a page opens cut.</p>
+<p>The head of the list says what is left: <code>✂ 2 · 4 gaps · 120 ns of 205 ns kept</code>, with <code>· 3 bookmarks kept too</code> when bookmarks
+  outside the matches stay in sight, as with any gaps. <b>Pressed and nothing changed?</b> Each press says why: at the default <i>idle</i> of 16 cycles
+  matches closer than that stay together, and a short dump has nothing to cut (<code>no gaps (✂ 1): nothing idle for 16 PCLK (160 ns), the longest is
+  50 ns — idle on the bar</code>: type <code>1</code> or <code>2</code> there). An expression that never holds, or has an error, has nothing to keep: ✂ on it
+  turns nothing on and says so, an error's ✂ cannot be pressed. A jump to a match that lies in a gap says so. ✂ is a part of the expression: kept with the list, and in a config (<code>"gap": true</code>) a page opens cut.</p>
 <h3 id="expr-follow">The gaps by an expression, as by a signal</h3>
 <p><span class="ui">gaps</span> on a line (<kbd>g</kbd>; or <span class="ui">Gaps ▸ Gaps by this signal</span> on its row ƒ) makes the expression a signal
   the gaps follow: its row is drawn and where it stays the same for <i>idle</i> or longer is cut out, <i>keep</i> kept round each change. ✂ keeps where it
   holds, this where it changes (a request starting and ending, whatever the other signals do meanwhile): either one. With signals the gaps follow too,
-  their changes go together. Pictures, their SVG and WaveDrom cut as the waves; in a config <code>"gapSignals": ["ƒ PSEL &amp;&amp; !PENABLE"]</code>
+  their changes go together. Off again, and it was the gaps' last and had turned them on, the gaps are as they were before. Pictures, their SVG and WaveDrom cut as the waves; in a config <code>"gapSignals": ["ƒ PSEL &amp;&amp; !PENABLE"]</code>
   with the expression in <code>"exprs"</code>; the command <code>expr … follow: true</code>.</p>
 <h3>Kept, in a config, from a script</h3>
 <p>The list is kept in this browser and in the viewer's saved state. <span class="ui">JSON</span> gives it for a config:</p>
@@ -568,7 +571,7 @@ make sva-eval WAVES=x.fst SVA="pkg.sv checks.sva" SCOPE=tb.dut ARGS="--junit rep
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.67 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

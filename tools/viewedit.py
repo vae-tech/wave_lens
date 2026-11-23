@@ -2066,27 +2066,39 @@ class Editor:
         return [r for r in self.ordered() if r['type'] != 'space' and find_row(r, terms, groups, cs, word, rx)]
 
     @staticmethod
-    def gaps_ok(a):
-        """edit.js gapsOk: the gaps command's values, every one checked before anything changes (B-49)."""
-        for k in ('on', 'only', 'view'):
+    def gaps_ok(a, timed=True):
+        """edit.js gapsOk: the gaps command's values, every one checked before anything changes (B-49); keep [2, 4] as "2:4", a
+        time on waves with no time refused, reset a boolean (review 2026-11-23 B-19, B-24)."""
+        for k in ('on', 'only', 'view', 'reset'):
             if a.get(k) is not None and not isinstance(a[k], bool):
                 fail(f'gaps: {k}: true or false')
         if 'idle' in a and not gap_len_ok(a['idle'], False):
             fail(f'gaps: idle: clock cycles (more than 0) or a time ("100ns"), not {json.dumps(a["idle"], ensure_ascii=False)}')
         k = a.get('keep')   # one length, or before:after ("2:4": edit.js keepOk)
-        if 'keep' in a and not (isinstance(k, str) and k.count(':') == 1 and all(gap_len_ok(x, True) for x in k.split(':')) or gap_len_ok(k, True)):
+        pair = isinstance(k, list) and len(k) == 2 and all(isinstance(x, (int, float, str)) and not isinstance(x, bool) for x in k)
+        if 'keep' in a and not (pair and all(gap_len_ok(x, True) for x in k) or isinstance(k, str) and k.count(':') == 1 and
+                                all(gap_len_ok(x, True) for x in k.split(':')) or gap_len_ok(k, True)):
             fail(f'gaps: keep: clock cycles or a time ("100ns"), or before:after ("2:4"), not {json.dumps(k, ensure_ascii=False)}')
+        for n in ('idle', 'keep'):
+            v = a.get(n)
+            halves = [str(x) for x in v] if isinstance(v, list) else str(v).split(':') if v is not None else []
+            if not timed and any(h.strip() and not re.fullmatch(r'\s*[\d.]+(e[-+]?\d+)?\s*', h, re.I | re.ASCII) for h in halves):
+                fail(f'gaps: {n}: these waves have no time: cycles (a number), not {json.dumps(v, ensure_ascii=False)}')
         if a.get('count') is not None and a['count'] not in GAP_COUNTS:
             fail(f'gaps: count: one of {", ".join(GAP_COUNTS)}, not {json.dumps(a["count"], ensure_ascii=False)}')
         for k in ('signals', 'aux'):
             v = a.get(k)
             if v is not None and not isinstance(v, str) and not (isinstance(v, list) and all(isinstance(x, str) for x in v)):
                 fail(f'gaps: {k}: names or * patterns (a list, or a text with commas), not {json.dumps(v, ensure_ascii=False)}')
-        if a.get('clock') is not None and not isinstance(a['clock'], str):
-            fail(f'gaps: clock: a signal\'s name, not {json.dumps(a["clock"], ensure_ascii=False)}')
+        if a.get('clock') is not None and (not isinstance(a['clock'], str) or '*' in a['clock']):
+            fail(f'gaps: clock: a signal\'s name (no * pattern), not {json.dumps(a["clock"], ensure_ascii=False)}')
 
     def c_gaps(self, a):
-        self.gaps_ok(a)
+        self.gaps_ok(a, self.m.timed or not self.m.doc)
+        if isinstance(a.get('keep'), list):   # [2, 4]: as the page keeps it
+            a = {**a, 'keep': f'{a["keep"][0]}:{a["keep"][1]}'}
+        if a.get('view') is True and 'on' not in a:   # on the waves: the gaps on (as the page's command; B-25)
+            a = {**a, 'on': True}
         if a.get('clock') is not None and self.m.doc:   # as the page's command (edit.js; review 2026-11-22 B-47): a 1-bit signal that is there
             try:
                 r = self.m.pick(self.st, a['clock'], one=True)[0]
@@ -2095,17 +2107,30 @@ class Editor:
             if r.get('width', 1) != 1:
                 fail(f'gaps: clock: {r["full"]} is not a 1-bit signal')
         c, xs = self.config(), self.exprs()
+        missing = [n for k in ('signals', 'aux') for n in (prefixes(a[k]) if a.get(k) is not None else []) if not self.gap_has(n, xs)]
         by = any(x['gap'] for x in xs)
         if by and (a.get('reset') or a.get('on') is False or a.get('view') is False):   # look.js setGaps: the gaps off end the expressions'
             for x in xs:
                 x['gap'] = False
             self.st['exprs'] = [expr_json(x) for x in xs]
+            by = False   # (ended: an on or view of the same command is yours, as live; it was dropped, B-21)
         if a.get('reset'):   # the page's own again (view.js setGaps(null)): a value equal to the page's setting is no override
             c.update({k: self.m.cfg.get(k, GAP_DEFAULTS[k]) for k in ALL_GAP_KEYS})
         for k, g in GAP_KEYS.items():
             if k in a and not (by and a[k] is True and k in ('on', 'view')):   # on already, by them: not your setting
                 c[g] = prefixes(a[k]) if k in ('signals', 'aux') and a[k] is not None else a[k]   # as gapOpt says them
-        return {'gaps': self.gap_opt()}
+        return {'gaps': self.gap_opt(), **({'missing': missing} if missing else {})}
+
+    def gap_has(self, name, xs):
+        """A name of the gaps' signals that finds a row (edit.js: gapRefs; an expression's row ƒ <text> by its text); no page: any."""
+        if name.startswith('ƒ '):
+            return any(x['row'] and 'ƒ ' + x['text'] == name for x in xs)
+        if not self.m.doc:
+            return True
+        try:
+            return bool(self.m.pick(self.st, name))
+        except WaveError:
+            return False
 
     def gap_opt(self):
         """view.js gapOpt: the gaps' settings as they are now."""

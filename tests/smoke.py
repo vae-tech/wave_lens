@@ -1749,7 +1749,8 @@ def sva_exprs(browser, build):
     check(b == [[[45, 65], [85, 125], [145, 165]], [1, 2], '1'], f'…on several: their matches together; c on a line, which keeps the focus {b}')
     lines().nth(2).locator('[data-x=gap]').click(); page.wait_for_timeout(30); c = parts()
     js('x.list[0].gap = x.list[1].gap = false; x.save(); x.render(); x.redraw();'); page.wait_for_timeout(30); d = [parts(), js('return v.wf;'), js('return v.gapOpt().gapBy;')]
-    check(c == b[0] and d == [[[0, 205]], None, [3]], f'…one that never holds adds nothing, alone it cuts nothing {c} {d}')
+    # (alone: the gaps not forced on at all, review 2026-11-23 B-07: they were, and cut nothing with no word)
+    check(c == b[0] and d == [[], None, None], f'…one that never holds adds nothing, alone it cuts nothing and turns on nothing {c} {d}')
     js('x.list[2].gap = false; x.list[0].gap = x.list[1].gap = true; x.save(); x.render(); x.redraw();'); page.wait_for_timeout(30)
     res0 = js('window.__r = x.list[0].res; return 1;'); gb.locator('.bgk').fill('5ns'); page.wait_for_timeout(250)
     e = [parts(), js('return window.__r === x.list[0].res;'), cut.inner_text()]
@@ -3879,6 +3880,24 @@ def lazy_dump(browser, build):
           and abs(int(gap['hole'][1].split(' · ')[1].split(' ')[0]) - int(gap['hole'][0].split(' · ')[1].split(' ')[0])) <= 2 * gap['step'] / 2000 + 4,
           f'the gaps over busy rows held in part: the whole text\'s ({len(gap["a"] or [])} parts kept), their ends within a bucket '
           f'({gap["step"]:.0f} ps), the cycles in a gap by the clock\'s period, nothing refused {gap["part"]} {gap["a"]} {gap["b"]} {gap["hole"]} {gap["said"]!r}')
+    # review 2026-11-23 B-02, B-03: at the default lazyKeep / lazyBuckets, nothing read first: the clock is a clock by its name before
+    # it is read (it was none, a cycle a fortieth of the dump), its summary short or not; ✂ on an expression and the bar's gaps cut
+    # as the whole text's
+    gd = page.evaluate("""async ([whole, head]) => { const a = document.createElement('div'), b = document.createElement('div'); document.body.append(a, b);
+      const va = new WaveLens.WaveView(a, WaveLens.vcdToWave(whole, { name: 'burst', budget: Infinity }).doc, {});
+      const vb = new WaveLens.WaveView(b, WaveLens.vcdToWave(head, { name: 'burst', lazy: true }).doc, { loadCodes: (c, w) => window.lazyCodes('burst', c, w) });
+      const R = (v, n) => v.M.rows.find(r => r.name === n), wait = ms => new Promise(r => setTimeout(r, ms)), out = {};
+      out.clk0 = [R(vb, 'clk').lazy, vb.gapClockFor([]) === R(vb, 'clk')];
+      const cut = async v => { for (let i = 0; i < 80 && (!v.liveCuts() || v.liveCuts().wait || !v.svaExprs.list[0].res); i++) { await wait(100); v.draw(); }
+        const o = v.gapParts(20); return o && [o.gaps, o.parts.length]; };
+      for (const v of [va, vb]) await v.run([{ op: 'expr', text: 'cnt == 1', row: false }, { op: 'expr', id: 1, gap: true }]);
+      out.cut = [await cut(va), await cut(vb)]; out.clk = vb.liveCuts().clk && vb.liveCuts().clk.name;
+      for (const v of [va, vb]) await v.run([{ op: 'expr', id: 1, gap: false }, { op: 'gaps', on: true, view: true }]);
+      vb.draw(); await wait(300); out.bar = [va.gapParts(0).gaps, vb.gapParts(0).gaps];
+      for (const v of [va, vb]) { const el = v.root; v.destroy(); el.remove(); }
+      return out; }""", [bw, bh])
+    check(gd['clk0'] == [True, True] and gd['cut'][0] and gd['cut'][0] == gd['cut'][1] and gd['cut'][0][0] >= 4 and gd['clk'] == 'clk' and gd['bar'][0] == gd['bar'][1] > 0,
+          f'a large dump at the default buckets, nothing read first: the clock by its name before it is read, ✂ and the gaps cut as the whole text\'s {gd}')
     # the design-shaped dump: the top level open, its modules folded; the signals on the screen read, only those
     whole, head = fst_of('design', lazy_vcd())
     asked.clear()
@@ -8298,7 +8317,8 @@ def ranges(browser, build):
     mv = js('[v.gapOpt().gaps, v.gapOpt().gapView, !!v.menuEl]'); menu.locator('input.gk').fill('0'); menu.locator('input.gi').fill('3'); page.wait_for_timeout(200)
     mv += js('[v.gapOpt().gapIdle, !!v.wf]')
     menu.locator('input.gon').uncheck(); mv += js('[!!v.wf, v.hdrH === v.S.headerHeight]'); page.keyboard.press('Escape')
-    check(bar[0] and bar[1] == 12 and bar[3] == 12 and bar[4] is False and bar[5] is None and bar[6] == [True, True] and keyed == [True, True, False, False] and
+    # (✕: the gaps of the pictures off too, nothing kept of before: they were not turned on by gv; review 2026-11-23 B-09)
+    check(bar[0] and bar[1] == 12 and bar[3] == 12 and bar[4] is False and bar[5] is None and bar[6] == [False, True] and keyed == [True, True, False, False] and
           mv == [True, True, True, 3, True, False, True], f'the gaps on the waves: idle on the bar as it is typed (a value not done leaves it), ✕; gv both ways; the '
           f'menu\'s on the waves turns the gaps on, its idle shows at once, the gaps off: continuous time, no band {bar} {keyed} {mv}')
     cf = js("""(() => { v.setGaps(null); WaveLens.configure({ gaps: true, gapView: true, gapIdle: 3, gapKeep: 0 }); v.draw();
@@ -8753,11 +8773,15 @@ UNITS = [   # (JavaScript expression, its JSON value); NaN / ±Infinity / undefi
     ("I.clipCuts([[0, 20], [50, 60]], 10, 55)", [[10, 20], [50, 55]]), ("I.clipCuts([[0, 20], [50, 60]], 30, 40)", [[30, 40]]),
     ("I.idleCuts([50], 0, 1000, 200, 10)", [[0, 60], [990, 1000]]), ("I.idleCuts([50], 0, 100, 200, 10)", [[0, 100]]),
     ("I.idleCuts([], 0, 100, 50, 45, [], 20)", [[0, 100]]), ("I.idleCuts([], 0, 100, 50, 0)", [[0, 100]]),
-    # keep 0, no clock (review 2026-11-21 B-09: the idle before the first change kept, every second gap not cut): the gaps that
-    # meet one, the busy stretches kept; nothing left at all: no gap
+    # keep 0, no clock (review 2026-11-21 B-09: the idle before the first change kept, every second gap not cut): a change
+    # between two gaps is a part of no length, the instant kept (2026-11-23 B-20: the gaps met as one, 100 130 2000 swallowed);
+    # the busy stretches kept; nothing left at all: no gap
     ("I.idleCuts([100, 130, 2000, 2030], 0, 10000, 50, 0)", [[0, 0], [100, 130], [2000, 2030], [10000, 10000]]),
     ("I.idleCuts([100, 130, 2000, 2030], 0, 10000, 10, 0)", [[0, 10000]]),
-    ("I.idleCuts([100, 130, 2000, 2030, 2040], 0, 10000, 20, 0)", [[0, 0], [2030, 2040], [10000, 10000]]),
+    ("I.idleCuts([100, 130, 2000, 2030, 2040], 0, 10000, 20, 0)", [[0, 0], [100, 100], [130, 130], [2000, 2000], [2030, 2040], [10000, 10000]]),
+    # a clock stopped through a stretch: cut at its own ends, where no edge is within a period (B-06: left whole)
+    ("I.idleCuts([1005, 1015, 5005], 0, 6000, 160, 20, [...Array.from({ length: 102 }, (_, i) => 5 + i * 10), ...Array.from({ length: 100 }, (_, i) => "
+     "4995 + i * 10)], 20)", [[0, 25], [985, 1035], [4985, 5035], [5975, 6000]]),
     # keep before : after apart (gapKeep "2:4"): before the next change or stretch, after the last one
     ("I.keepCuts([[40, 50], [200, 210]], 0, 300, 20, [5, 10])", [[0, 0], [35, 60], [195, 220], [300, 300]]),
     ("I.idleCuts([50], 0, 1000, 200, [10, 20])", [[0, 70], [990, 1000]]), ("I.keepPair('2:4', 10)", [20, 40]), ("I.keepPair(3, 10)", [30, 30]),
@@ -9550,7 +9574,168 @@ def around_page(browser, build):
         check(not err and got[0] is None and got[1] and got[2] >= 1 and inside and r['stretches'] == 2,
               f'wave_around at {at}: its page values the expression (its own signal there though "signals" is ack), the waves cut, '
               f'every match of the answer kept {err and text} {got} {r.get("windows")}')
+    # matches of one cycle: the answer's windows are the parts its page keeps (review 2026-11-23 B-26: keep was the larger of
+    # before and after on both sides, windows a cycle apart two parts in the answer and one on the page)
+    for at, (b4, af) in (('start', (2, 3)), ('end', (1, 2)), ('start', (0, 1))):
+        out = d / f'one_{at}_{b4}{af}.html'
+        r = json.loads(wavemcp.call('wave_around', {'dump': str(vcd), 'expr': 'ack && !$past(ack)', 'before': b4, 'after': af, 'at': at, 'out': str(out)})[0])
+        page.goto(out.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('localStorage.clear()'); page.reload(); page.wait_for_load_state('networkidle')
+        page.evaluate('SVA.ready()')
+        got = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView;
+          for (let i = 0; i < 50 && !(v.svaExprs.list[0] && v.svaExprs.list[0].res); i++) await new Promise(f => setTimeout(f, 100));
+          const g = v.gapParts(50); return g.parts.map(p => p.map(t => t / 1000)); })()""")
+        win = [[w['from'], w['to']] for w in r['windows']]
+        check(got == win and 'page_note' not in r, f'wave_around at {at}, before {b4}, after {af}, matches of one cycle: its windows are its page\'s parts {win} {got}')
     check(not errs, f'no page errors {errs}')
+    ctx.close()
+
+
+def gap_vcd(clk='clk', extra=None, gate=None, end=10000, clocked=True, pulses=(1005, 5005, 9005)):
+    """A dump for the gaps' clock (review 2026-11-23): a clock of 10 ns (stopped through gate), req pulses at 1005, 5005, 9005 ns,
+    an 8-bit d with them; extra: a 1-bit enable named so, pulsing 100 ns every 2 µs (clk_en)."""
+    sigs, ev = [('!', clk, 1), ('"', 'req', 1), ('#', 'd', 8)] if clocked else [('"', 'req', 1), ('#', 'd', 8)], {}
+    add = lambda t, x: ev.setdefault(t, []).append(x)
+    if extra:
+        sigs.insert(0, ('$', extra, 1)); add(0, '0$')
+        for t in (505, 2505, 4505, 6505, 8505, 9805):
+            add(t, '1$'); add(t + 100, '0$')
+    for t in range(0, end + 1, 5) if clocked else ():
+        if not (gate and gate[0] < t < gate[1]):
+            add(t, ('1' if (t // 5) % 2 else '0') + '!')
+    add(0, '0"'); add(0, 'b0 #')
+    for i, t in enumerate(pulses):
+        add(t, '1"'); add(t + 10, '0"'); add(t, f'b{i + 1:b} #')
+    head = '$timescale 1ns $end\n$scope module tb $end\n' + ''.join(f'$var wire {w} {c} {n}{f" [{w - 1}:0]" if w > 1 else ""} $end\n' for c, n, w in sigs)
+    return head + '$upscope $end\n$enddefinitions $end\n' + ''.join(f'#{t}\n' + '\n'.join(ev[t]) + '\n' for t in sorted(ev)) + f'#{end}\n'
+
+
+def review_1123(browser, build):
+    """The review of 2026-11-23 of the gaps ("I press Gap and nothing happens"), on the APB page and viewers of generated dumps:
+    every way of turning them on says what came of it (none cut: why); the gaps' clock (one not named so, an enable named
+    *clk*, one stopped through a stretch, none: a cycle of the changes); ✂ on a line with nothing to keep forces nothing; off
+    goes back to what was before; one step of undo; a compare's B shown values the expressions again; a jump into a gap said;
+    WaveDrom of a cut that starts with a gap keeps the clock's p; a static figure of a window cut as the viewer cuts it; the
+    gaps command's options as the docs say them (view, reset, keep [2, 4], a clock pattern, a time on waves with no time)."""
+    apb = build / 'examples' / 'apb' / 'apb.html'
+    if not need(apb, how='make examples'):
+        return
+    print('the gaps: the review of 2026-11-23')
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto(apb.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('localStorage.clear()'); page.reload(); page.wait_for_load_state('networkidle')
+    page.evaluate('SVA.ready()')
+    pre = """const v = document.querySelector('.wv').waveView, x = v.svaExprs, wait = ms => new Promise(f => setTimeout(f, ms));
+      if (!v.__t) { v.__t = []; const t0 = v.toast.bind(v); v.toast = (...a) => { v.__t.push(String(a[0])); return t0(...a); }; }
+      const said = () => v.__t.splice(0), own = () => [v.gapOpt(true).gaps, v.gapOpt(true).gapView];"""
+    # B-01: the defaults (idle 16 PCLK) on a dump of 20 cycles: nothing cut, and said where it was pressed, on the band, the
+    # readout and the command's answer; B-08 elsewhere
+    r = page.evaluate("""(async () => { %s
+      await x.setList([]); v.setGaps(null); said();
+      const o = {}, li = () => x.el.querySelector('ol.xl > li');
+      await v.run([{ op: 'expr', text: 'PSEL && PENABLE', row: false }]); x.toggle(true); await wait(100);
+      li().querySelector('[data-x=gap]').click(); await wait(200);
+      o.click = said(); o.head = x.el.querySelector('.xcut').textContent; o.ro = v.curEl.textContent; o.by = v.gapOpt().gapBy;
+      o.cmd = (await v.run([{ op: 'expr', id: 1, gap: true }]))[0].cut;
+      li().querySelector('[data-x=gap]').click(); await wait(100); said();
+      v.seq('gv'); o.gv = said(); v.seq('gv'); said();
+      o.keep = (await v.run([{ op: 'gaps', on: true, view: true, idle: 2 }]))[0].cut.why;
+      o.two = (await v.run([{ op: 'gaps', keep: 0 }]))[0].cut; v.setGaps(null);
+      return o; })()""" % pre)
+    why = 'no gaps (✂ 1): nothing idle for 16 PCLK (160 ns), the longest is 50 ns — idle on the bar'
+    check(r['click'] == [why] and r['head'] == f'✂ 1 · {why}' and r['ro'].endswith(' · no gaps') and r['by'] == [1] and r['cmd']['gaps'] == 0 and
+          r['cmd']['why'] == why, f'✂ at the defaults cuts nothing on 20 cycles: said on the press, in the head, the readout and the answer {r}')
+    check(r['gv'] and r['gv'][0].startswith('no gaps (by the rows drawn): nothing idle for 16 PCLK') and r['two']['gaps'] > 0 and 'why' not in r['two'] and
+          r['keep'] == 'no gaps (by the rows drawn): the longest idle stretch, 40 ns, has no room for keep 2 PCLK on each side and a gap of 2 cycles (60 ns) — keep on the bar',
+          f'gv the same; idle 2: keep 2 leaves no room, said; keep 0 cuts {r["gv"]} {r["keep"]} {r["two"]}')
+    # B-07: ✂ on a line never true or with an error: nothing forced, said; the button of an error off
+    r = page.evaluate("""(async () => { %s
+      await x.setList([{ expr: 'PSEL && !PSEL', row: false }, { expr: 'NOSUCH && PSEL', row: false }]); await wait(300); said();
+      const o = {}, lis = x.el.querySelectorAll('ol.xl > li');
+      lis[0].querySelector('[data-x=gap]').click(); await wait(200);
+      o.never = [said(), v.gapOpt().gapBy || null, v.gapLive(), x.el.querySelector('.xcut').textContent];
+      o.err = x.el.querySelectorAll('ol.xl > li')[1].querySelector('[data-x=gap]').disabled;
+      await x.setList([]); return o; })()""" % pre)
+    check(r['never'][0] == ['✂ ƒ PSEL && !PSEL: never true: nothing to keep'] and r['never'][1] is None and r['never'][2] is False and
+          r['never'][3] == '✂ 1: nothing to keep (never true, or an error)' and r['err'] is True,
+          f'✂ on a line never true: the gaps not forced on, said; an error\'s ✂ off {r}')
+    # B-09: off goes back to before: gv, the bar's ✕, "gaps" on a line and its deletion; B-12: one step of undo; B-28 the head
+    r = page.evaluate("""(async () => { %s
+      await x.setList([]); v.setGaps(null); localStorage.clear(); const o = {};
+      v.seq('gv'); v.seq('gv'); o.gv = own();
+      v.seq('gv'); v.root.querySelector('[data-act=gapvx]').click(); o.x = own();
+      await v.run([{ op: 'expr', text: 'PSEL && PENABLE' }, { op: 'expr', id: 1, follow: true }]); o.fon = own();
+      await v.run([{ op: 'expr', id: 1, follow: false }]); o.foff = own();
+      await v.run([{ op: 'expr', id: 1, follow: true }, { op: 'expr', id: 1, delete: true }]); o.fdel = [own(), v.gapOpt(true).gapSignals];
+      await v.run([{ op: 'gaps', on: true, view: true, signals: 'PWRITE' }, { op: 'expr', text: 'PSEL && PENABLE', row: false, gap: true }]);
+      await v.run([{ op: 'gaps', reset: true }]); o.reset = [own(), v.gapOpt().gapBy || null];
+      o.undo = await v.undo(); o.back = [own(), v.gapOpt().gapBy || null, v.gapOpt(true).gapSignals];
+      await x.setList([]); v.setGaps(null);
+      await v.run([{ op: 'gaps', idle: 2, keep: 0 }, { op: 'expr', text: 'PSLVERR', row: false, gap: true }]); o.head = x.el.querySelector('.xcut').textContent;
+      await x.setList([]); v.setGaps(null); return o; })()""" % pre)
+    check(r['gv'] == [False, False] and r['x'] == [False, False] and r['fon'] == [True, True] and r['foff'] == [False, False] and
+          r['fdel'] == [[False, False], []], f'off goes back to before: gv twice, the bar\'s ✕, "gaps" on a line off, the line followed deleted {r}')
+    check(r['reset'] == [[False, False], None] and r['undo'] == 'expressions, gaps' and r['back'] == [[True, True], [1], ['PWRITE']],
+          f'the gaps reset while ✂: one step of undo brings back both {r["reset"]} {r["undo"]} {r["back"]}')
+    check(r['head'].endswith('bookmarks kept too') and r['head'].startswith('✂ 1 · '), f'✂ keeps the bookmarks too: the head says it {r["head"]!r}')
+    # B-18: a static figure of a window with ✂ cut as the viewer cuts that window
+    r = page.evaluate("""(async () => { %s
+      await x.setList([]); v.setGaps(null);
+      await v.run([{ op: 'gaps', idle: 2, keep: 0 }, { op: 'expr', text: 'PSEL && PENABLE', row: false, gap: true }]);
+      const d = Object.assign({}, v.M.src, { config: Object.assign({}, v.M.src.config, { gapIdle: 2, gapKeep: 0 }),
+        sva: Object.assign({}, v.M.src.sva, { exprs: [{ expr: 'PSEL && PENABLE', row: false, gap: true }] }) });
+      const tx = t => [...t.matchAll(/<text[^>]*>([^<]*)<\\/text>/g)].map(m => m[1]).filter(q => q.startsWith('+'));
+      const o = {}; for (const [a, b] of [[50000, 150000], [30000, 180000]]) { WaveLens.WaveSVG.toString(d, { from: a, to: b }); await wait(700);
+        o[a / 1000] = [tx(WaveLens.WaveSVG.toString(d, { from: a, to: b })), tx(v.toSVG({ from: a, to: b }))]; }
+      await x.setList([]); v.setGaps(null); return o; })()""" % pre)
+    check(all(a == b and a for a, b in r.values()), f'a static figure of a window with ✂: the viewer\'s gaps there {r}')
+    # B-16: a match in a gap: said; B-17: WaveDrom of a cut that starts with a gap: the clock a p
+    r = page.evaluate("""(async () => { %s
+      await x.setList([]); v.setGaps(null); const o = {};
+      await v.run([{ op: 'bookmark', n: 'all', delete: true }, { op: 'gaps', on: true, view: true, signals: 'PWRITE', idle: 2, keep: 0 },
+        { op: 'expr', text: 'PRESETn', row: false }]); said(); v.cursor = v.M.t0;
+      await x.go(x.list[0], 1); o.jump = said();
+      await v.run([{ op: 'gaps', reset: true }, { op: 'gaps', idle: 2, keep: 0 }, { op: 'expr', id: 1, delete: true },
+        { op: 'expr', text: 'PSEL && PENABLE', row: false, gap: true }]);
+      o.wd = (JSON.stringify(v.toWaveDrom(v.M.t0, v.M.t1)).match(/"name":"PCLK","wave":"(..)/) || [])[1];
+      await x.setList([]); v.setGaps(null); return o; })()""" % pre)
+    check(r['jump'] and r['jump'][0].startswith('the match at 25 ns is in a gap (+') and (r['wd'] or '')[:1] == 'p', f'a match in a gap said; WaveDrom of ✂ keeps the clock\'s p {r}')
+    # the gaps command (B-19, B-21, B-24, B-25)
+    r = page.evaluate("""(async () => { %s
+      v.setGaps(null); const o = {}, err = async c => (await v.run([c]))[0].error || null;
+      o.view = (await v.run([{ op: 'gaps', view: true }]))[0].gaps; o.view = [o.view.gaps, o.view.gapView]; v.setGaps(null);
+      o.keep = (await v.run([{ op: 'gaps', keep: [2, 4] }]))[0].gaps.gapKeep; v.setGaps(null);
+      o.bad = [await err({ op: 'gaps', reset: 'no' }), await err({ op: 'gaps', clock: 'P*' })];
+      o.missing = (await v.run([{ op: 'gaps', signals: ['PWRITE', 'nosuch'] }]))[0].missing; v.setGaps(null);
+      const el = document.body.appendChild(document.createElement('div'));
+      const u = new WaveLens.WaveView(el, { signal: [{ name: 'clk', wave: 'p.......' }, { name: 'a', wave: '0.1..0..' }] }, {});
+      o.untimed = (await u.run([{ op: 'gaps', idle: '2us' }]))[0].error || null;
+      u.destroy(); el.remove(); return o; })()""" % pre)
+    check(r['view'] == [True, True] and r['keep'] == '2:4' and r['bad'][0] == 'gaps: reset: true or false' and 'no * pattern' in (r['bad'][1] or '') and
+          r['missing'] == ['nosuch'] and (r['untimed'] or '').startswith('gaps: idle: these waves have no time'),
+          f'the gaps command: view true turns them on, keep [2, 4], reset and a clock pattern refused, a name not found said, a time on waves with no time refused {r}')
+    # the gaps' clock (B-02 … B-06): viewers of generated dumps
+    js = """async ([text, how]) => { const el = document.body.appendChild(document.createElement('div'));
+      const v = new WaveLens.WaveView(el, WaveLens.vcdToWave(text, { name: 'g', budget: Infinity }).doc, {});
+      v.setGaps({ gaps: true, gapView: true }); const m = v.liveCuts(), o = v.gapParts(20);
+      const out = [m.clk && m.clk.name, o.gaps, o.parts.map(p => p.map(t => t / 1000)), m.cyc / 1000];
+      v.destroy(); el.remove(); return out; }"""
+    got = {k: page.evaluate(js, [t, k]) for k, t in (('ck', gap_vcd('ck')), ('clk_en', gap_vcd(extra='clk_en')), ('stopped', gap_vcd(gate=(1020, 4990))),
+                                                    ('none', gap_vcd(clocked=False)))}
+    want = [[0, 25], [985, 1045], [4985, 5045], [8985, 9045], [9975, 10000]]
+    check(got['ck'][:3] == ['ck', 4, want] and got['clk_en'][:3] == ['clk', 4, want], f'a clock not named so ticks; an enable named *clk* is none {got["ck"]} {got["clk_en"]}')
+    check(got['stopped'][1] == 4 and got['stopped'][2][1] == [985, 1035], f'a clock stopped through a stretch: it is cut all the same {got["stopped"]}')
+    check(got['none'][0] is None and got['none'][3] == 10, f'no clock: a cycle is the middle step between the changes (10 ns), not a 40th of the dump {got["none"]}')
+    # B-10: a compare's B shown: the expressions valued on its rows
+    a_vcd, b_vcd = gap_vcd(), gap_vcd(pulses=(1005, 3005, 9005))
+    r = page.evaluate("""async ([A, B]) => { const el = document.body.appendChild(document.createElement('div')), wait = ms => new Promise(f => setTimeout(f, ms));
+      const w = new WaveLens.WaveView(el, WaveLens.vcdToWave(A, { name: 'a.vcd', budget: Infinity }).doc, {});
+      await w.compare(B, 'b.vcd'); await w.run([{ op: 'expr', text: 'req', row: false }]); await wait(300);
+      const sp = () => w.svaExprs.list[0].res.spans.map(p => p[0] / 1000), o = { a: sp() };
+      await w.compareView('b', true); await wait(400); o.b = sp(); await w.compareView('a', true); await wait(400); o.back = sp();
+      w.destroy(); el.remove(); return o; }""", [a_vcd, b_vcd])
+    check(r['a'] != r['b'] and r['back'] == r['a'] and 3005 in r['b'] + r['a'], f'a compare\'s B shown: the expressions valued on its rows, A again on A\'s {r}')
+    check(not errs, 'no page errors' + (': ' + ' | '.join(errs[:2]) if errs else ''))
     ctx.close()
 
 
@@ -9949,7 +10134,7 @@ def expr_cut(browser, build):
     check(r['b'] == [2, 30, [[105, 135]]], f'✂ off the first: only the second\'s {r["b"]}')
     check(r['u'] == r['r'] == 'expressions' and r['abu'] == r['ab'] and r['br'] == r['b'], f'undo and redo of ✂: the cut back and again {r["u"]} {r["abu"]} {r["br"]}')
     check(r['none'] is None and r['own'] == [False, False], f'✂ off every one: the viewer\'s own gaps as they were, off {r["none"]} {r["own"]}')
-    check(r['zero'] == [0, 200, [[5, 205]]], f'✂ on an expression never true: nothing cut {r["zero"]}')
+    check(r['zero'] is None, f'✂ on an expression never true: nothing cut, the gaps not forced on (review 2026-11-23 B-07) {r["zero"]}')
     check(r['mine'] and r['mine'][0] > 0 and r['over'] == r['a'] and r['back'] == r['mine'] and r['gs'] == ['apb_tb.PREADY'],
           f'✂ over the gaps by a signal, then off: those again {r["mine"]} {r["over"]} {r["back"]} {r["gs"]}')
     check(r['cfg'] == [2, 0, [True, False, False]] and r['gone'] is None and r['p1'] == r['p0'] and r['p0'] == [3, 20, [[55, 65], [155, 165]]],
@@ -12237,6 +12422,7 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
     'expr_follow': 'the gaps follow an expression\'s changes as a signal\'s: its line, g, expr follow, the menu on its row ƒ, pictures, WaveDrom, a static SVG',
     'expr_cut': '✂ by command: two expressions together, undo, the own gaps back, never true, a state, a bookmark in a gap, the frame',
     'review_1122': 'the global review of 2026-11-22 on the page: expressions over a bus wider than 64 bits, a real, a range [0:7] / [8:1]',
+    'review_1123': 'the review of 2026-11-23 of the gaps: what came of turning them on, their clock, off back to before, undo, compare, WaveDrom, the command',
     'expr_review': 'the review of 2026-11-21 on the page: follow and ✂ of the expressions, the gaps command\'s names, expr_matches\' limit',
     'events_page': 'wave_events\' page opened: the expression on its clock, keep before : after; the gaps menu\'s keep apart, a pair '
                    'typed in one field; a state\'s keep [2, 4] and "2:x"; the gaps command with a pair live',
@@ -12540,6 +12726,7 @@ def main():
         run('events_page', events_page, b, build)
         run('expr_review', expr_review, b, build)
         run('review_1122', review_1122, b, build)
+        run('review_1123', review_1123, b, build)
         run('sva_report_hardening', sva_report_hardening, b, build)
         b.close()
     run('sva_wasm', sva_wasm, build)

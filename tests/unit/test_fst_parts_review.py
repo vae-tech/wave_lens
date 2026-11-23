@@ -128,9 +128,10 @@ class Keep(unittest.TestCase):
             text, err = W.call('wave_page', {'dump': vcd, 'signals': 'clk v c', 'out': page})
             self.assertFalse(err, text)
             op = lambda k: E.edit_page(page, [{'op': 'gaps', 'keep': k}])[0][0]
+            self.assertEqual(op([2, 4]).get('gaps', {}).get('gapKeep'), '2:4')   # as the setting takes it (review 2026-11-23 B-24)
             for k in ('2:4', '0:4', '4:0', '0:0', '10ns:0', '2:4ns', ' 2 : 4 ', '1e1:2', 2, 2.5, '3'):
                 self.assertEqual(op(k).get('gaps', {}).get('gapKeep'), k, op(k))
-            for k in ('2:', ':4', ':', '2:4:6', 'a:b', '-1:2', '2,4', '', [2, 4], True, -1):
+            for k in ('2:', ':4', ':', '2:4:6', 'a:b', '-1:2', '2,4', '', [2, 4, 6], ['2', 'x'], True, -1):
                 self.assertIn('before:after', op(k).get('error', ''), k)
             pg = E.Page(page)
             self.assertEqual(pg.state(pg.view())['config']['gapKeep'], '3')   # the last one taken, none of the refused

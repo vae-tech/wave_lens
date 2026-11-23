@@ -1760,8 +1760,8 @@ class WaveView {
     else if (s === 'yn') { if (this.sel) this.copyText(this.sel.name); }
     else if (s === 'yt') this.copyText(this.when(this.cursor));
     else if (s === 'yl') this.copyText(this.linkTo({ t: this.cursor, sel: this.sel && this.sel.full }));
-    else if (s === 'gv') { const on = !this.gapLive(); this.setGaps(on ? { gaps: true, gapView: true } : { gapView: false });
-      this.toast(on ? 'the gaps on the waves' : 'the waves in continuous time'); }
+    else if (s === 'gv') { const on = !this.gapLive();   // what came of it said: the gaps, or why none (review 2026-11-23 B-01)
+      if (on) { this.gapOn(); this.gapSay('the gaps on the waves'); } else { this.gapOff(); this.toast('the waves in continuous time'); } }
     else if (s === 'zR') this.expandAll();
     else if (s === 'zM') this.collapseAll();
     else if (s === 'zc' || s === 'zo' || s === 'za') {
@@ -1846,7 +1846,8 @@ class WaveView {
     if (key && this.clkMemo && this.clkMemo[0] === key) return this.clkMemo[1];
     const near = r => rows.length ? Math.max(...rows.map(s => { let k = 0; while (k < r.anc.length && r.anc[k] === s.anc[k]) k++; return k - (r.anc.length - k);
       })) : 0;
-    const c = rows.find(isClkRow) || this.M.rows.filter(isClkRow).sort((x, y) => near(y) - near(x))[0] || null;
+    // among the rows the first that ticks (an enable named *clk* is none, review 2026-11-23 B-05), else the nearest that ticks
+    const c = bestClk(rows.filter(isClkRow)) || bestClk(this.M.rows.filter(isClkRow).sort((x, y) => near(y) - near(x))) || null;
     if (key) this.clkMemo = [key, c];
     return c;
   }
@@ -2022,6 +2023,7 @@ class WaveView {
       let step = Infinity; for (let i = 1; i < ts.length; i++) step = Math.min(step, ts[i] - ts[i - 1]);
       cellT = step = isFinite(step) ? Math.max(step, kept / 512) : kept / 64;
       cells = []; for (const [p, q] of cuts) { if (cells.length) cells.push(null); for (let t = p; t < q && cells.length < 512; t += step) cells.push(t); }
+      while (cells.length && cells[cells.length - 1] === null) cells.pop();   // (a gap up to the end: no '|' after the last cell)
       // what a cell longer than a pulse does not show: the changes of each signal between two cells' starts, but the one its value
       // is of at the next (review 2026-11-22 B-03: a pulse narrower than a cell went with no word)
       const on = cells.filter(t => t !== null);
@@ -2032,6 +2034,9 @@ class WaveView {
     } else {   // the cells in a stretch left out (gaps): one null, a '|'
       let j = 0; cells = cells.reduce((out, t) => { while (j < ng && t >= cuts[j + 1][0]) j++;
         if (j < ng && t >= cuts[j][1]) { if (out[out.length - 1] !== null) out.push(null); } else out.push(t); return out; }, []);
+      // no '|' at the ends: a cut that starts or ends with a gap (✂ nearly always) lost the clock's p (review 2026-11-23 B-17)
+      while (cells[0] === null) cells.shift();
+      while (cells.length && cells[cells.length - 1] === null) cells.pop();
       let i = 0; for (let k = 0; i < cells.length && k < WD_CELLS; i++) if (cells[i] !== null) k++;
       const more = cells.slice(i).some(t => t !== null), last = cells[i - 1];
       // the end: the next cycle when it follows at once, else where the stretch of the last cycle ends (a gap after it is not taken in)
@@ -2337,19 +2342,19 @@ class WaveView {
       const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text));
       for (const r of rows) if (r.lazy) r.unread = LEFT_OUT;
       if (got.length) { this.cmpTake(got); this.dataChanged(); }
-      this.invalidate();
+      this.warpMemo = null; this.invalidate();   // (the gaps waiting for them: no more, B-13)
       return got;
     } catch (e) {
       if (gone() || e.stopped) return [];
       for (const r of rows) if (r.lazy) r.unread = e.message;
-      this.toast('reading the signals: ' + e.message); this.logError(e, 'reading the signals: ' + e.message); this.invalidate();
+      this.warpMemo = null; this.toast('reading the signals: ' + e.message); this.logError(e, 'reading the signals: ' + e.message); this.invalidate();
       return [];
     }
   }
   // the changes of some rows are others (read late, a compare's B shown or not): what the viewer made of them made again —
   // the clock and its cycles, the FSMs, the gaps' warp, the range, the value column (bughunt B-18, B-19)
   dataChanged() {
-    this.clkMemo = null; this.cycMemo = null; this.fsmSt = null; this.warpMemo = null; this.rangeKey = null; this.valsAt = null;
+    this.clkMemo = null; this.cycMemo = null; this.fsmSt = null; this.warpMemo = null; this.rangeKey = null; this.valsAt = null; this.gapNo = null;
     if (this.fsmP) this.fsmP.render(true);
   }
   invalidate() { // one redraw in the next frame, however many changes ask for it

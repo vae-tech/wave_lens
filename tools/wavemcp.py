@@ -870,15 +870,18 @@ def t_around(a):
             marks.append((x['i0'], x))
         if at in ('end', 'both'):
             marks.append((x['i1'] + 1 if at == 'both' else x['i1'], x))   # both: where it stops holding, the edge after its last
-    parts = []   # the windows, those that touch merged
+    # the windows, those less than two cycles apart merged: the page never cuts a gap shorter (model.js gapLens min), its parts
+    # are these (review 2026-11-23 B-26: the answer said 3 parts, its page showed one)
+    parts = []
     for i, x in sorted(marks, key=lambda m: m[0]):
         lo, hi = max(t0, cyc_t(i - before)), hi_of(i + after)
-        if parts and lo <= parts[-1]['hi']:
+        if parts and (lo <= parts[-1]['hi'] or i - before < parts[-1]['hi_i'] + 2):
             parts[-1]['hi'] = max(parts[-1]['hi'], hi)
+            parts[-1]['hi_i'] = max(parts[-1]['hi_i'], i + after)
             if x not in parts[-1]['spans']:
                 parts[-1]['spans'].append(x)
         else:
-            parts.append({'lo': lo, 'hi': hi, 'spans': [x]})
+            parts.append({'lo': lo, 'hi': hi, 'hi_i': i + after, 'spans': [x]})
     sigs = a.get('signals')
     sigs = ([x for x in re.split(r'[,\s]+', sigs) if x] if isinstance(sigs, str) else list(sigs or [])) or expr_names(w, r['expr'], scope)
     if not sigs:
@@ -958,7 +961,10 @@ def around_page(w, a, r, scope, clk, edge, names, at, before, after, parts):
             sigs.append(x)
     pg = t_page({'dump': a.get('dump'), 'types': a.get('types'), 'no_types': a.get('no_types'), 'signals': sigs, 'scope': scope,
                  'from': a.get('from'), 'to': a.get('to'), 'out': a['out'], 'title': a.get('title') or f'round {r["expr"]}'}, MINE)
-    keep = max(before, after)
+    # ✂ keeps a stretch from before cycles ahead of its first cycle to keep-after past its last; a window here ends after cycles
+    # from the edge it is round (the cycle of that edge one of them): the same for a stretch of one cycle with after − 1
+    # (one number on both sides was kept, the larger: B-26)
+    keep = f'{before}:{max(after - 1, 0)}'
     if is_sequence(r['expr']):
         ops = [{'op': 'span', 'from': f'{x["lo"]:.0f}ps', 'to': f'{x["hi"]:.0f}ps', 'label': f'match {k + 1}'} for k, x in enumerate(parts[:50])]
         said = {'page_note': 'a sequence is no line of the page\'s expressions: its windows are spans' +
@@ -966,10 +972,12 @@ def around_page(w, a, r, scope, clk, edge, names, at, before, after, parts):
     else:
         ops = [{'op': 'expr', 'text': f'@({edge} {clk}) {r["expr"]}', 'scope': scope or None, 'row': True,
                 **({'follow': True} if at == 'both' else {'gap': True})},
-               {'op': 'gaps', 'on': True, 'view': True, 'keep': str(keep), 'idle': '1', 'clock': clk}]
+               {'op': 'gaps', 'on': True, 'view': True, 'keep': keep, 'idle': '1', 'clock': clk}]
         said = {'page_gaps': {'keep': keep, 'idle': 1, 'clock': clk}}
-        if before != after:
-            said['page_note'] = f'the page keeps {keep} cycles on both sides of each stretch (the larger of before and after)'
+        if at == 'both':
+            said['page_note'] = 'the page\'s gaps follow the expression\'s changes, keep round each of them'
+        elif any(x['i1'] > x['i0'] for p in parts for x in p['spans']):
+            said['page_note'] = 'the page keeps each stretch whole: one longer than its window is kept to its last cycle'
     res, _, _ = viewedit.edit_page(pg['page'], ops)
     bad = [x['error'] for x in res if x.get('error')]
     if bad:   # what the page did not take is the tool's error, not a page answered (B-18)
@@ -1348,7 +1356,7 @@ def t_events(a):
     # the parts the windows keep together (as the page's gaps would)
     parts = []
     for lo, hi, _ in sorted(wins):
-        if parts and lo <= parts[-1][1] + 1:
+        if parts and lo <= parts[-1][1] + 2:   # less than two cycles between: one part, as the page cuts no shorter gap (B-26)
             parts[-1][1] = max(parts[-1][1], hi)
         else:
             parts.append([lo, hi])
@@ -2159,7 +2167,10 @@ def summary(st, timed, base=None):
         out['spans'] = [dict(x, id=i + 1, **{'from': t(x['from']), 'to': t(x['to'])}) for i, x in enumerate(ss)]
     xs = ed.exprs()
     if xs:
-        fl = ed.gap_opt()['gapSignals']   # the gaps that follow an expression: its row ƒ among them (expr follow)
+        # the gaps that follow an expression: its row ƒ among them, the gaps on, on the waves (as the page's expr command answers:
+        # its path kept with the gaps off is no following, review 2026-11-23 B-23)
+        go = ed.gap_opt()
+        fl = go['gapSignals'] if go['gaps'] and go['gapView'] else []
         out['exprs'] = [dict({'expr': e} if isinstance(e, str) else e, id=i + 1, **({'follow': True} if 'ƒ ' + x['text'] in fl else {}))
                         for i, (x, e) in enumerate(zip(xs, map(viewedit.expr_json, xs)))]
     if st.get('groups'):

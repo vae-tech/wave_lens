@@ -200,7 +200,9 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
   {"name": "a", "assert": "apb_addr_stable@apb_tb"}]</code> (an assertion's with <code>sva</code>: its files). An answer is cut at
   <code>limit</code> (10) or 16 kB at a window's end: <code>truncated.next.cursor</code>, given to the same call, goes on;
   <code>"out": "w.json"</code> writes every window into a file, <code>"out": "w.html"</code> a page with each expression a line and the
-  waves cut to <code>before:after</code> cycles round each match (the gaps' keep <code>"2:2"</code>).</p>
+  waves cut to <code>before:after</code> cycles round each match (the gaps' keep <code>"2:2"</code>). The answer's <code>kept</code> counts windows less
+  than two cycles apart as one part, as the page cuts no shorter gap; <code>wave_around</code>'s page keeps <code>before:after − 1</code> (its window's
+  <i>after</i> counts the cycle of the match), so a match of one cycle shows on the page as the window of the answer.</p>
 <figure><img src="img/mcp-events.png" alt="The page written by wave_events: the two APB writes, the waves cut to two cycles round each" loading="lazy">
 <figcaption><b>The page of <code>"out": "writes.html"</code></b>: the expression a line of the list with ✂ on, its row and marks on the waves, the
   waves cut to two cycles before and after each write (<a href="gaps.html#keep-apart">keep before and after</a>), the rest a gap.</figcaption></figure>
@@ -304,7 +306,9 @@ view_get  {"page": "tb.html", "picture": true}   <span class="c"># gaps with its
 <p><code>keep</code> may be two lengths, <code>"2:4"</code>: two cycles kept before each change and four after it. Change <code>idle</code>,
   <code>keep</code> or <code>signals</code> in another <code>view_edit</code> and read <code>cut</code> to tune it: too many
   gaps means a signal keeps cutting the pauses (leave it out of <code>signals</code>). On a page's file the edit goes into the file, there is no
-  <code>cut</code> (the waves are the browser's) and <code>view_get</code> with <code>picture</code> shows the result. <code>{"view": false}</code>: continuous
+  <code>cut</code> (the waves are the browser's) and <code>view_get</code> with <code>picture</code> shows the result. Live, a <code>cut</code> with no gap has
+  <code>why</code>: <code>"no gaps (by 2 signals): nothing idle for 8 clk (80 ns), the longest is 40 ns — idle on the bar"</code>; names that find no
+  row are answered in <code>missing</code> (in a file too). <code>{"view": false}</code>: continuous
   time again, <code>{"reset": true}</code>: the page's own settings. A page built with it on: <code>"gapView": true</code> in its config. This is not
   <code>auto_gap</code> of <code>wave_page</code>, which folds cycles of a clock-sampled page when it is written.</p>
 <h3 id="config">The config, for a page built again</h3>
@@ -396,7 +400,7 @@ make mcp-bench AGENT=codex TASKS=a1,b3                 <span class="c"># some ta
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.66 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.67 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>
