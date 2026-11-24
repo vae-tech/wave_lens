@@ -154,7 +154,13 @@
 <h2 id="log-links">Links from a log</h2>
 <p>A time in the terminal, a <code>.log</code> / <code>.txt</code> / <code>.out</code> file or a task's output is a link (ctrl+click): <code>@ 1234 ns</code>,
   <code>at 1.2 us</code>, <code>time=5ns</code>, a bare <code>1234 ns</code>. The dump's WaveLens tab — the one in sight, else the one used last, else a dump
-  opened in this workspace before, picked — puts the cursor there and selects the first <code>a.b.c</code> signal of the line. <span class="ui">Copy link</span>
+  opened in this workspace before, picked — puts the cursor there and selects the first <code>a.b.c</code> signal of the line (a name the
+  dump has not got: the time all the same, said). A length after <i>period</i>, <i>timeout</i>, <i>by</i> … is a duration, no link;
+  <code>@ 1234:</code> without a unit is in the dump's <code>$timescale</code> (<code>wavelens.logTimeUnit</code>). On a large dump the link zooms in
+  until the signal's value at the cursor is read. A time the testbench rounded (<code>$time</code> in ns, <code>%0d</code>, <code>$timeformat</code>
+  with no decimals) lands up to half a unit off, before or after a clock edge: print <code>$realtime</code> with <code>%t</code> and
+  <code>$timeformat(-9, 3, " ns", 0)</code>; a <code>$display</code> at an edge prints the values before it (<code>$strobe</code> the ones after),
+  and the value column's title says the value before when the cursor is on a change. <span class="ui">Copy link</span>
   in the tab (<kbd>yl</kbd>, # of a bookmark) gives <code>sim/out/tb.vcd#t=60ns&amp;sel=PSEL</code> (the dump's path from the workspace folder), a link to that dump in a log or a note: its open tab, else it is opened (the links run <i>WaveLens: Go to a moment of the dump</i>). An elapsed time or a speed (<code>CPU time: 3 s</code>, <code>301 ns/s</code>) is no link.
   <code>wavelens.logLinks</code> adds patterns of your own (the groups <code>t</code>, <code>unit</code>, <code>sig</code>):
   <code>\[(?&lt;t&gt;\d+)(?&lt;unit&gt;ns)\] (?&lt;sig&gt;\S+)</code> for <code>[1234ns] tb.u.req</code>.</p>
@@ -201,6 +207,8 @@
     extension's host</td></tr>
   <tr><td><code>wavelens.logLinks</code></td><td><code>[]</code></td><td>more patterns of a time in a log or the terminal (regular expressions
     with the groups <code>t</code>, <code>unit</code>, <code>sig</code>): links to the dump's tab, <a href="#log-links">below</a></td></tr>
+  <tr><td><code>wavelens.logTimeUnit</code></td><td>auto</td><td>the unit of a log's time with none (<code>@ 1234:</code>, a pattern without
+    <code>unit</code>): auto the dump's <code>$timescale</code>, else <code>ns</code>, <code>100ps</code> …</td></tr>
   <tr><td><code>wavelens.autoReload</code></td><td>false</td><td>after a new simulation: read the dump at once (false: ⟳ lit in the bar until it is read, a line of the log)</td></tr>
   <tr><td><code>wavelens.openLastState</code></td><td>true</td><td>a dump seen for the first time takes the state loaded last when it fits the dump (half of the signals and modules it names there, one module of its Only; else said, <kbd>r</kbd> applies it); false: only Reload offers it</td></tr>
   <tr><td><code>wavelens.lazy</code></td><td>auto</td><td>a large dump read as it is needed (auto: an FST of 4 MB or of 3 million changes, a VCD of 64 MB
@@ -219,7 +227,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.67 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.68 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

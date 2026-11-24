@@ -4,7 +4,7 @@ command-line option, the settings keys of wavelens/wavelens.config.js, and WaveE
 A library function raises WaveError with a one-line message; each tool's main() catches it once (run_main) and exits
 with that message, so a mistake in a config or a missing file is one line, not a traceback. Python >= 3.9.
 """
-import os, re, subprocess, sys
+import decimal, os, re, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -81,18 +81,23 @@ def parse_time(v, plain=1):
     viewer's parseT; plain None: a text without a unit is no time."""
     if v is None or v == '' or isinstance(v, bool):
         return None
-    if isinstance(v, (int, float)):
-        return None if plain is None else v * plain
+    if isinstance(v, (int, float)):   # a float by its shortest text: 2187764812.233 ns is 2187764812233 ps, not …232.9998 (check 2026-11-23 M-01)
+        return None if plain is None else v * plain if isinstance(v, int) or plain == 1 else dec_times(repr(v), plain)
     m = re.fullmatch(r'\s*(-?[\d.]+(?:e[-+]?\d+)?)\s*([a-zµ]+)?\s*', str(v), re.I | re.ASCII)   # ASCII digits: "٣" no time (B-24)
     if not m or (m.group(2) and m.group(2).lower() not in UNIT_PS) or (plain is None and not m.group(2)):
         return None
-    try:
-        x = float(m.group(1))
-    except ValueError:
-        return None
     by = UNIT_PS[m.group(2).lower()] if m.group(2) else plain
-    t = x * by
-    return (fs_round(t) if by != 1 else t) if abs(t) != float('inf') else None   # (a plain number of ps as it is, as the page's parseT)
+    t = dec_times(m.group(1), by)   # (a plain number of ps as it is, as the page's parseT)
+    return t if t is not None and abs(t) != float('inf') else None
+
+
+def dec_times(text, by):
+    """A decimal text times a unit as the nearest double, exactly (decimal arithmetic): "5000000000469.953" ns is 5000000000469953 ps,
+    a float product or 15 digits lost the last ones (check 2026-11-23 M-01, M-03; the page's decTimes); None: no number."""
+    try:
+        return float(decimal.Decimal(text) * decimal.Decimal(repr(by)))
+    except (decimal.InvalidOperation, ValueError):
+        return None
 
 
 def fs_round(t):

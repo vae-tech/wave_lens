@@ -435,12 +435,18 @@ function parseT(v) { // "1.5us" -> 1.5e6 (ps); plain numbers are model units
   if (v == null || v === '') return undefined;
   const m = /^\s*(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(fs|ps|ns|us|µs|ms|s)?\s*$/i.exec(String(v));
   if (!m) return undefined;
-  const t = m[2] ? fsRound(parseFloat(m[1]) * UNIT_PS[m[2].toLowerCase()]) : parseFloat(m[1]);   // (no unit: as it is, a state's number comes back the same)
+  const t = m[2] ? decTimes(m[1], UNIT_PS[m[2].toLowerCase()]) : parseFloat(m[1]);   // (no unit: as it is, a state's number comes back the same)
   return isFinite(t) ? t : undefined;
 }
 // a time in ps from a decimal text times a unit, its float noise gone (15 significant digits): 1.005 × 1e6 is
 // 1004999.9999999999, a hair before the edge at 1005 ns it names (review 2026-11-22 B-11)
 function fsRound(t) { return isFinite(t) && t !== 0 ? Number(t.toPrecision(15)) : t; }
+// a decimal text times a unit (a power of ten: UNIT_PS) as the nearest double, the point shifted in the text: "5000000000469.953" ns
+// is 5000000000469953 ps exactly (fsRound kept 15 digits, 5 ps off from 1e15 ps: check 2026-11-23 L-07); NaN: no number
+function decTimes(text, unit) {
+  const m = /^\s*([-+]?(?:\d+\.?\d*|\.\d+))(?:e([-+]?\d+))?\s*$/i.exec(String(text)), k = Math.round(Math.log10(unit));
+  return m && 10 ** k === unit ? Number(`${m[1]}e${(+(m[2] || 0)) + k}`) : m ? fsRound(parseFloat(text) * unit) : NaN;
+}
 function niceStep(target, cycles) { // smallest 1-2-5 step >= target
   const e = 10 ** Math.floor(Math.log10(Math.max(target, 1e-9)));
   const s = [1, 2, 5, 10].find(m => m * e >= target - 1e-12) * e;

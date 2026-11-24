@@ -5,6 +5,23 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.68 — 24 November 2026
+
+The times of a simulator's log on large dumps, checked on a 1 GB dump of a random APB / AXI4-Lite testbench (every print against
+the exact time): the links, the page and the CLI gave no wrong time or value; what led to "the wrong place" is fixed, and one
+wrong value of the MCP server.
+
+- MCP: a time given as a plain number of ns at a large time was a hair before the dump's edge (the values before it, its `t`
+  looking right); a text of 16 digits lost the last one; `wave_cut` refused such numbers; `wave_info` failed on a dump whose
+  clock has more changes than the server holds (now its period estimated from its count); `wave_explain`'s window by the
+  time asked.
+- Log links in VS Code: every digit kept (16 of them); `1,234,500 ps` one time; a length after `period`, `timeout`, `by` … or in
+  a line with an `@` / `at` / `time=` time is a duration, no link; `@ 1234:` with no unit in the dump's `$timescale` (the
+  setting `wavelens.logTimeUnit`); Questa's `/tb/dut/u` a signal; a link with no dump goes to the tab used last, or asks.
+- The page: a link whose signal is none goes to its time all the same, said; on a large dump a link onto a busy signal zooms
+  in until its value is read; the cursor on a change shows the value before it in the column's title (what a `$display` at
+  that edge printed), the value underlined dotted; a time typed past the waves is said with its unit, `@ 1234 ns` pasted taken.
+
 ## 0.67 — 23 November 2026
 
 The gaps reviewed from one complaint, "I press Gap and nothing happens": every way of turning them on now says what came of

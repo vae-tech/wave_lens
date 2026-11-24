@@ -675,9 +675,9 @@ class WaveView {
   }
   // "250" in the unit chosen (cycles for an untimed diagram), or "85.12us" with its own unit -> model time
   parseIn(v, sel, at = false) {   // at: a time on the waves (the cursor), where c147 is cycle 147's edge
-    v = String(v ?? '').trim();
+    v = String(v ?? '').trim().replace(/^(?:@|at\s)\s*/i, '');   // a log's "@ 1234 ns" pasted (L-08)
     if (!v) return undefined;
-    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * (this.M.timed && sel ? UNIT_PS[sel.value] || 1 : 1)) - (at ? this.tickOff() : 0);
+    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return decTimes(v, this.M.timed && sel ? UNIT_PS[sel.value] || 1 : 1) - (at ? this.tickOff() : 0);
     const c = /^(?:c|cycle\s*)(-?\d+)$/i.exec(v);   // c147: the rising edge of cycle 147 of the cycles' clock (the band off: the clock found)
     if (c) { const d = at && this.cycData(true); return d ? cycTime(d.ups, d.iz, +c[1]) ?? undefined : undefined; }
     return this.M.timed ? parseT(v) : undefined;
@@ -689,6 +689,11 @@ class WaveView {
     if (t == null || !isFinite(t)) { this.bad(this.ctEl, typeof v === 'string' ? `cursor: “${v.trim()}” is no time (85.12us, 250, c147)` : '');
       return this; }
     this.cursor = Math.min(Math.max(t, this.M.t0), this.M.t1);
+    // a typed time past the waves: said, with the unit a bare number was read in (10372.296 typed in ms went to the end without a
+    // word: check 2026-11-23 L-08)
+    if (t !== this.cursor && typeof v === 'string') { const bare = /^-?[\d.]+(e[+-]?\d+)?$/i.test(v.trim()) && this.M.timed && this.cuEl;
+      this.toast(`cursor: ${v.trim()}${bare ? ` ${this.cuEl.value}` : ''} is ${t > this.cursor ? 'after' : 'before'} the waves: at their ` +
+        `${t > this.cursor ? 'end' : 'start'} (${this.when(this.cursor)})`); }
     if (this.cursor < this.t0 || this.cursor > this.t0 + this.span) this.center(this.cursor);
     this.draw(); this.syncCursorFields(true); return this;
   }
@@ -1684,7 +1689,7 @@ class WaveView {
   parseWhen(str, ref) {
     const v = String(str).trim().replace(/^cycle\s*/i, '');
     const u = (UNITS.find(([f]) => (Math.abs(ref) || 1) >= f) || UNITS[UNITS.length - 1])[0];   // fmtExact's unit: 0 is "0 ps", not fs (B-85)
-    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * u);
+    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return decTimes(v, u);
     return parseT(v);
   }
   // the bookmark, arrow, marker and group lists under the waves (Notes), the names column (Names); while view.run
@@ -2381,6 +2386,29 @@ class WaveView {
     const d = cursorDiff(sig, o(this.cursor), o(this.cursor2), this.S.radix, both);
     return d.includes(' → ') ? d : `${a} · ${b} · ${d}`;   // an enum's names: the change says both
   }
+  // after a jump to t on a large dump: the row selected (else the rows drawn) whose value there is a busy stretch's summary ("…")
+  // need a narrower window: zoomed to one the reader holds change by change (lazyKeep), said; the link kept the window wide and
+  // most rows showed "…" (check 2026-11-23 L-02) -> whether it zoomed
+  zoomExact(t) {
+    let want = Infinity;
+    for (const r of this.sel ? [this.sel] : this.vis || []) {
+      const p = partOf(r), d = p && denseAt(p, t, t);
+      if (d && d[2] > 0) want = Math.min(want, ((d[1] - d[0]) * (this.S.lazyKeep || 16384)) / d[2] / 4);
+    }
+    if (!(want < this.span)) return false;
+    this.span = Math.max(want, this.minSpan); this.center(t);
+    this.toast(`zoomed in to ${this.fmtLen(this.span, this.span / 10, this.span)}: the values at the cursor read change by change here`);
+    return true;
+  }
+  // the value a row had just before t when it changes exactly at t ('' none): what a $display at that clock edge printed (it runs
+  // before the edge's updates; the dump and the column hold the value after: check 2026-11-23 L-03)
+  valueBefore(sig, t) {
+    if (!sig.tr || sig.value) return '';
+    const p = partOf(sig); if (p && (t < p.a || t > p.b || denseAt(p, t, t))) return '';
+    const i = lastLE(sig.tr, t), o = sig.tr[i], q = sig.tr[i - 1];
+    if (!o || !q || Math.abs(o.t - t) > timeEps(t)) return '';
+    return q.k === '=' ? vtext(sig, q, this.S.radix) : q.k;
+  }
   valueAt(sig, t) {
     if (sig.value) return plugSafe(sig.value, this, 'a plugin\'s value', sig, t) ?? '';
     if (!sig.tr) return '';
@@ -2542,9 +2570,10 @@ class WaveView {
       for (const r of this.valRows) {   // a struct's row: its whole value; two cursors: the value at each and the change, A · B · Δ
         const el = this.vals[vi++], s = r.sig || r, v = this.cursor2 == null ? this.valueBoth(s, this.cursor) : this.valueTwo(s);
         const w = v.length > 14 && v.includes(' ≠ ') ? v.split(' ≠ ')[0] : v;
-        const tip = this.cursor2 == null ? v : this.valueTwo(s, true);   // cut to its column: the title has it all (the change both ways)
+        const was = this.cursor2 == null ? this.valueBefore(s, this.cursor) : '';   // the cursor on its change: the value before, in the title
+        const tip = this.cursor2 == null ? (was ? `${v}\nchanged here: ${was} → ${v} (a $display at this edge printed ${was})` : v) : this.valueTwo(s, true);
         if (el.textContent !== w || el.title !== (tip.length > 6 ? tip : '')) { el.textContent = w; el.title = tip.length > 6 ? tip : ''; }
-        el.classList.toggle('two', this.cursor2 != null);
+        el.classList.toggle('two', this.cursor2 != null); el.classList.toggle('edge', !!was);
       }
     }
   }

@@ -36,7 +36,7 @@ few lines of examples/cocotb_apb/test_apb.py (`except ImportError`) give a test 
 cocotb itself is imported only inside a running test's module, as this file's first use asks for it. docs/USAGE.md
 § "Marks from a cocotb test".
 """
-import fnmatch, functools, inspect, json, logging, os
+import decimal, fnmatch, functools, inspect, json, logging, os
 
 __all__ = ['Marks', 'Measure']
 FORMAT = 1
@@ -60,9 +60,9 @@ def bound_ps(x):
     for u in sorted(UNIT_PS, key=len, reverse=True):
         if t.endswith(u):
             try:
-                v = float(t[:-len(u)]) * UNIT_PS[u]
-                v = float(f'{v:.15g}') if v else v   # its float noise gone: 1.005us is 1005000 (review 2026-11-22 B-11)
-            except ValueError:
+                # the decimal text times the unit, exactly: 1.005us is 1005000 (review 2026-11-22 B-11), a 16th digit kept (check 2026-11-23 M-03)
+                v = float(decimal.Decimal(t[:-len(u)]) * decimal.Decimal(repr(UNIT_PS[u])))
+            except (ValueError, decimal.InvalidOperation):
                 break
             if not v >= 0 or v == float('inf'):   # "infns", "nanns", "1e400ns": float() reads them
                 raise ValueError(f'wl.measure: {x!r}: a bound is a finite time of 0 or more')

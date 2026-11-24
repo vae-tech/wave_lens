@@ -42,6 +42,7 @@
   {"t": "nanns", "ps": null},
   {"t": "1e400ns", "ps": null},
   {"t": "1.005us", "ps": 1005000, "exact": true},
-  {"t": "0.3ns", "ps": 300, "exact": true}
+  {"t": "0.3ns", "ps": 300, "exact": true},
+  {"t": "5000000000469.953ns", "ps": 5000000000469953, "exact": true, "except": {"cli": null}}
  ]
 }

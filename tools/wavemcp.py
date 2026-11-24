@@ -184,8 +184,8 @@ class Wave(vcd2wavedrom.Builtin):
         u = self.decl.unit_ps
         if t is None or not u:
             return t
-        k = round(t / u)
-        return k * u if abs(t - k * u) <= u * 1e-6 else t
+        k = round(t / u)   # (a millionth of a step, or the last digits of a double at a large time: check 2026-11-23 M-01)
+        return k * u if abs(t - k * u) <= max(u * 1e-6, abs(t) * 4e-16) else t
 
     def text(self, path, sl, v, radix=None):
         """A normalised value (stream()) -> what the agent reads: 0 1 x z for a bit, the label of a bus (enum, radix)."""
@@ -246,19 +246,44 @@ class Wave(vcd2wavedrom.Builtin):
                     and (self.decl.changes.get(p) or 0) >= 3]
             cand.sort(key=lambda p: (-(self.decl.changes.get(p) or 0), p.count('.'), p))
             cand = cand[:24]
-            self.load(cand)
+            # a clock past what the server holds (a dump of a gigabyte): its period from its count over the dump's time, not read
+            # (wave_info refused the whole dump: check 2026-11-23 M-04); the others read as many at once as fit
+            big = {p for p in cand if (self.decl.changes.get(p) or 0) > MAX_CHANGES // 4}
+            small = [p for p in cand if p not in big]
+            try:
+                self.load(small)
+            except WaveError:
+                small = [p for p in small if not self._try_load(p)]
+                big |= set(small)
+            self.estimated = set()
             seen, out = {}, []
             for p in sorted(cand, key=lambda p: (p.count('.'), p)):
+                key = tuple(self.decl.vars[p].members)   # the dump's id codes: an alias is the same net
+                if p in big:
+                    if key in seen:
+                        continue
+                    seen[key] = p
+                    n = (self.decl.changes.get(p) or 0) // 2
+                    out.append((p, (self.t_end - self.t_start) / n if n else 0, None, n))
+                    self.estimated.add(p)
+                    continue
                 rises = self.edges(p, 'posedge', float('-inf'), float('inf'))
                 if len(rises) < 2:
                     continue
-                key = tuple(self.decl.vars[p].members)   # the dump's id codes: an alias is the same net
                 if key in seen:
                     continue
                 seen[key] = p
                 out.append((p, statistics.median(b - a for a, b in zip(rises, rises[1:])), rises[0], len(rises)))
             self._clocks = out
         return self._clocks
+
+    def _try_load(self, p):
+        """Read one signal if the server can hold it -> whether it is read."""
+        try:
+            self.load([p])
+            return True
+        except WaveError:
+            return False
 
     def clock_for(self, clock, scope, near=()):
         """The clock to sample on: the one named, else the clock nearest to the signals (the longest common scope)."""
@@ -370,7 +395,9 @@ def t_info(a):
            'start': ns(w.t_start), 'end': ns(w.t_end), 'signals': len(w.decl.vars),
            'changes': sum(w.decl.changes.values()),
            'scopes': [[s, n] for s, n in top[:40]] + ([['…', len(top) - 40]] if len(top) > 40 else []),
-           'clocks': [{'name': p, 'period': ns(per), 'mhz': round(1e6 / per, 3) if per else None, 'first_rise': ns(t0), 'rises': n}
+           'clocks': [{'name': p, 'period': ns(per), 'mhz': round(1e6 / per, 3) if per else None, 'first_rise': ns(t0) if t0 is not None else None,
+                       'rises': n, **({'estimated': 'from its count over the dump (too many changes to read here: wave_cut a window)'}
+                                      if p in getattr(w, 'estimated', ()) else {})}
                       for p, per, t0, n in w.clocks()[:8]],
            'resets': sorted((p for p, v in w.decl.vars.items() if v.width == 1 and RESET_RE.search(p.rsplit('.', 1)[-1])),
                             key=lambda p: (p.count('.'), p))[:6]}
@@ -758,7 +785,8 @@ def t_explain(a):
         why = {'first': d['first'], 'rank': d.get('rank', [])}
         sigs = sigs or [x['signal'] for x in d.get('rank', [])][:8] or [d['first']['signal']]
     else:
-        at = ns(ps_of(a['t'], 't'))
+        at_ps = ps_of(a['t'], 't')   # the time asked in ps, not read back from its ns (a window a cycle wider: check 2026-11-23 M-05)
+        at = ns(at_ps)
         if not sigs:
             raise WaveError('"t" needs "signals": the ones to look at')
     if not sigs:

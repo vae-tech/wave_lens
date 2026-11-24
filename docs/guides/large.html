@@ -76,6 +76,9 @@
 <figure><img src="img/large-window.png" alt="Zoomed to 800 ns at 2721 µs: every clock edge drawn, the pcs' values exact, a burst of valid with its data" loading="lazy">
   <figcaption><b>800 ns in sight.</b> The same rows read for this window: every clock edge, every <code>pc</code> value, the values in
   the column.</figcaption></figure>
+<p><b>A link to a moment</b> (a time in a simulator's log, ctrl+click in VS Code; <code>#t=…&amp;sel=…</code>; the <code>goto</code> command)
+  onto a busy signal whose value there is <code>…</code> zooms in until its read holds it change by change, and says so: the values
+  in the column are then the dump's at that time. Times are exact to the last digit at any size of the dump.</p>
 <p>A row scrolled away or out of its window goes back to its summary at once; the windows held are at most <code>lazyHeld</code>
   changes (2 000 000) in all. The narrowest view is a millionth of the dump, but at most 1 ns.</p>
 <p>The edge search (<kbd>[e</kbd> <kbd>]e</kbd>, Tab), the range's counts, the cycles between two times and the tooltip work where a row
@@ -187,7 +190,7 @@ sva diff golden.fst soc.fst --from 2ms --to 3ms  # two large dumps compared as s
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.67 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.68 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

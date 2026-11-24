@@ -3898,6 +3898,21 @@ def lazy_dump(browser, build):
       return out; }""", [bw, bh])
     check(gd['clk0'] == [True, True] and gd['cut'][0] and gd['cut'][0] == gd['cut'][1] and gd['cut'][0][0] >= 4 and gd['clk'] == 'clk' and gd['bar'][0] == gd['bar'][1] > 0,
           f'a large dump at the default buckets, nothing read first: the clock by its name before it is read, ✂ and the gaps cut as the whole text\'s {gd}')
+    # check 2026-11-23 L-02: a link (goto) at the whole window of a large dump onto a busy row's dense stretch zooms in until its value is
+    # read, said; the value then the whole text's
+    gz = page.evaluate("""async ([whole, head]) => { const a = document.createElement('div'), b = document.createElement('div'); document.body.append(a, b);
+      const va = new WaveLens.WaveView(a, WaveLens.vcdToWave(whole, { name: 'burst', budget: Infinity }).doc, {});
+      const vb = new WaveLens.WaveView(b, WaveLens.vcdToWave(head, { name: 'burst', lazy: true }).doc, { loadCodes: (c, w) => window.lazyCodes('burst', c, w),
+        lazyKeep: 256, lazyBuckets: 512 });
+      const R = (v, n) => v.M.rows.find(r => r.name === n), wait = ms => new Promise(r => setTimeout(r, ms));
+      await vb.need(vb.M.rows); let said = ''; const toast = vb.toast; vb.toast = m => { said = m; return toast.call(vb, m); };
+      const span0 = vb.span, before = vb.valueAt(R(vb, 'cnt'), 1001000);
+      const [r] = await vb.run([{ op: 'goto', t: '1001ns', sel: 'cnt' }]);
+      for (let i = 0; i < 60 && vb.valueAt(R(vb, 'cnt'), 1001000) === '…'; i++) { await wait(100); vb.draw(); }
+      const out = [before, span0 > vb.span, said.startsWith('zoomed in to'), r.t, vb.valueAt(R(vb, 'cnt'), 1001000) === va.valueAt(R(va, 'cnt'), 1001000)];
+      for (const v of [va, vb]) { const el = v.root; v.destroy(); el.remove(); }
+      return out; }""", [bw, bh])
+    check(gz == ['…', True, True, 1001000, True], f'a link onto a busy row of a large dump at the whole window: zoomed in until its value is read, said, the whole text\'s value {gz}')
     # the design-shaped dump: the top level open, its modules folded; the signals on the screen read, only those
     whole, head = fst_of('design', lazy_vcd())
     asked.clear()
@@ -6828,13 +6843,15 @@ def moment_link(browser, build):
     a = get(0)
     check(a['c'] == 175000 and a['sel'] == 'PSEL', f'hashchange: bm 7, a bookmark this browser keeps, then sel {a}')
     page.evaluate("location.hash = '#t=40ns&sel=nope'")
-    until(page, "(document.querySelector('.wv .bar .toast') || {}).textContent.includes('the link')")
-    check('no signal "nope"' in get(0)['toast'] and not errs, f'a signal that is not there: said in a toast, the page alive {get(0)["toast"]}')
+    until(page, "(document.querySelector('.wv .bar .toast') || {}).textContent.includes('no signal')")
+    # (the time gone to all the same: check 2026-11-23 L-01)
+    check('no signal "nope"' in get(0)['toast'] and get(0)['c'] == 40000 and not errs, f'a signal that is not there: said in a toast, the cursor at the time, the page alive {get(0)}')
     r = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView; return v.run([{ op: 'goto', view: 'nope' }, { op: 'goto', bm: 99 }]); })()""")
     check('no section "nope"' in r[0].get('error', '') and 'transfers, exact' in r[0]['error'] and 'no bookmark 99' in r[1].get('error', ''), f'goto: what is not there {r}')
     a = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, c = v.cursor;
-        const r = (await v.run([{ op: 'goto', t: '77ns', sel: 'cocotb.regression' }]))[0]; return [!!r.error, v.cursor === c]; })()""")
-    check(a == [True, True], f'goto with a signal that is none: an error, the cursor where it was (S18-2) {a}')
+        const r = (await v.run([{ op: 'goto', t: '77ns', sel: 'cocotb.regression' }]))[0], s = (await v.run([{ op: 'goto', sel: 'nope' }]))[0];
+        return [!!r.error, v.cursor, r.sel, !!r.note, !!s.error]; })()""")
+    check(a == [False, 77000, 'PSEL', True, True], f'goto with a signal that is none: with t the time gone to, the name in note (L-01); alone an error (S18-2) {a}')
     # Copy link: a bookmark's #, yl
     page.evaluate("document.querySelectorAll('.wv').forEach(w => { w.waveView.copyText = t => { window.__copied = t; }; })")
     w = page.locator('.wv').first
@@ -9739,6 +9756,56 @@ def review_1123(browser, build):
     ctx.close()
 
 
+def log_times(browser, build):
+    """The check of 2026-11-23 of a simulator's log times on large dumps (docs/reviews/review-2026-11-23-large-time): the links of a
+    log line (vscode/links.js) exact at 16 digits, durations and elapsed times no links, separators of thousands, a time with no unit
+    in the dump's units, a Questa instance path; the goto of a link whose signal is none still goes to the time; a number typed past
+    the waves is said; "@ 1234 ns" pasted into the cursor field; the cursor on a change: the value before it in the column's title."""
+    apb = build / 'examples' / 'apb' / 'apb.html'
+    if not need(apb, how='make examples'):
+        return
+    print('log times: links, goto, the cursor field')
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []; page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto('about:blank'); page.add_script_tag(path=str(ROOT / 'vscode' / 'links.js'))
+    L = lambda line: page.evaluate("l => WaveLensLinks.linksOf(l, []).map(x => [l.slice(x.start, x.end), x.ps, x.n ?? null, x.sig])", line)
+    cases = [
+        ('@ 5000000001083.225 ns: a.b', [['@ 5000000001083.225 ns', 5000000001083225, None, 'a.b']]),   # L-07: 16 digits
+        ('5000000001583175 ps: x', [['5000000001583175 ps', 5000000001583175, None, None]]),
+        ('Error at 12.5ns (clk period 10ns, timeout 100 ns): tb.dut.ack', [['at 12.5ns', 12500, None, 'tb.dut.ack']]),   # L-06
+        ('tb.dut.ack late by 3 ns at 5000 ns', [['at 5000 ns', 5000000, None, 'tb.dut.ack']]),
+        ('** Warning: 5 ns pulse on tb.dut.clk', []),
+        ('time=1,234,500 ps x', [['time=1,234,500 ps', 1234500, None, None]]), ('run time=12 ns', []),   # L-09
+        ('UVM_INFO lt_tb.sv(254) @ 469953: uvm_test_top.env [X] lt_tb.u_axi.AWADDR=3', [['@ 469953:', None, 469953, 'lt_tb.u_axi.AWADDR']]),   # L-05
+        ('#    Time: 1234500 ps  Iteration: 1  Instance: /lt_tb/u_apb', [['Time: 1234500 ps', 1234500, None, 'lt_tb.u_apb']]),   # L-12
+    ]
+    for line, want in cases:
+        got = L(line)
+        check(got == want, f'links of "{line}": {got}')
+    got = page.evaluate("[WaveLensLinks.gotoOf({ ps: null, n: 1581 }, WaveLensLinks.unitPs('100ps')), WaveLensLinks.gotoOf({ ps: null, n: 7 })]")
+    check(got == [{'t': '158100ps'}, {'t': '7ps'}], f'a time with no unit: in the dump\'s units (100 ps), else ps {got}')
+    page.goto(apb.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('localStorage.clear()'); page.reload(); page.wait_for_load_state('networkidle')
+    r = page.evaluate("""(async () => { const v = document.querySelector('.wv').waveView, wait = ms => new Promise(f => setTimeout(f, ms)), said = [];
+      const t0 = v.toast.bind(v); v.toast = (...a) => { said.push(String(a[0])); return t0(...a); };
+      const o = {}; v.cursor = v.M.t0;
+      const [g] = await v.run([{ op: 'goto', t: '55ns', sel: 'i.e' }]); o.goto = [g.t, g.sel, !!g.note, v.cursor, said.splice(0).length];
+      v.cuEl.value = 'µs'; v.setCursor('1000'); o.past = [v.cursor === v.M.t1, said.splice(0)[0] || ''];
+      v.setCursor('@ 65 ns'); o.at = v.cursor;
+      const ps = v.M.rows.find(r => r.name === 'PSEL'), ch = ps.tr.find((x, i) => i > 0 && x.t > v.M.t0).t;
+      v.setCursor(ch + 'ps'); v.draw(); await wait(50);
+      const el = [...v.root.querySelectorAll('.names .row')].find(e => e.textContent.includes('PSEL')), cell = el && el.querySelector('.v');
+      o.edge = cell ? [cell.classList.contains('edge'), cell.title.includes('changed here:')] : null;
+      return o; })()""")
+    check(r['goto'][:3] == [55000, None, True] and r['goto'][3] == 55000 and r['goto'][4] == 1,
+          f'a link whose signal is none: the time gone to, the name said, nothing selected (L-01) {r["goto"]}')
+    check(r['past'][0] and 'after the waves: at their end' in r['past'][1] and ' µs ' in r['past'][1],
+          f'a number typed past the waves: at their end, said with the unit it was read in (L-08) {r["past"]}')
+    check(r['at'] == 65000 and r['edge'] == [True, True], f'"@ 65 ns" pasted into the cursor field; the cursor on a change: the value before in the title (L-03) {r}')
+    check(not errs, 'no page errors' + (': ' + ' | '.join(errs[:2]) if errs else ''))
+    ctx.close()
+
+
 def review_1122(browser, build):
     """On the APB page (its SVA engine), a view of a VCD read here: what the global review of 2026-11-22 found in the page's
     expressions and fixed — a bus wider than 64 bits read whole refused, its low bits by a select (B-79), a real refused (B-80),
@@ -12422,6 +12489,7 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
     'expr_follow': 'the gaps follow an expression\'s changes as a signal\'s: its line, g, expr follow, the menu on its row ƒ, pictures, WaveDrom, a static SVG',
     'expr_cut': '✂ by command: two expressions together, undo, the own gaps back, never true, a state, a bookmark in a gap, the frame',
     'review_1122': 'the global review of 2026-11-22 on the page: expressions over a bus wider than 64 bits, a real, a range [0:7] / [8:1]',
+    'log_times': 'a simulator\'s log times (check 2026-11-23): links at 16 digits, durations, no unit, a goto whose signal is none, the cursor field',
     'review_1123': 'the review of 2026-11-23 of the gaps: what came of turning them on, their clock, off back to before, undo, compare, WaveDrom, the command',
     'expr_review': 'the review of 2026-11-21 on the page: follow and ✂ of the expressions, the gaps command\'s names, expr_matches\' limit',
     'events_page': 'wave_events\' page opened: the expression on its clock, keep before : after; the gaps menu\'s keep apart, a pair '
@@ -12727,6 +12795,7 @@ def main():
         run('expr_review', expr_review, b, build)
         run('review_1122', review_1122, b, build)
         run('review_1123', review_1123, b, build)
+        run('log_times', log_times, b, build)
         run('sva_report_hardening', sva_report_hardening, b, build)
         b.close()
     run('sva_wasm', sva_wasm, build)

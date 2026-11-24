@@ -19,8 +19,8 @@ SVA = os.environ.get('WAVELENS_SVA')
 NODE_SCRIPT = r'''
 const fs = require('fs'), [model, links, cases] = process.argv.slice(1), src = fs.readFileSync(model, 'utf8');
 const unit = /^const UNIT_PS = .*;$/m.exec(src)[0], fn = /^function parseT\(v\) \{[\s\S]*?\n\}$/m.exec(src)[0];
-const fsr = /^function fsRound\(t\) .*$/m.exec(src)[0];
-const parseT = new Function(`${unit}\n${fsr}\n${fn}\nreturn parseT;`)(), L = require(links);
+const fsr = /^function fsRound\(t\) .*$/m.exec(src)[0], dec = /^function decTimes\(text, unit\) \{[\s\S]*?\n\}$/m.exec(src)[0];
+const parseT = new Function(`${unit}\n${fsr}\n${dec}\n${fn}\nreturn parseT;`)(), L = require(links);
 const link = t => { const s = '@ ' + t, l = L.linksOf(s).find(x => x.start === 0 && x.end === s.trimEnd().length && x.ps != null);
   return l ? l.ps : null; };
 const out = JSON.parse(cases).map(t => ({ parseT: parseT(t) ?? null, links: link(t) }));

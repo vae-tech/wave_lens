@@ -1617,3 +1617,47 @@ class Bughunt1110(unittest.TestCase):
                 {'n': 1, 'name': 'a', 'doc': '', 'from': 0, 'to': 100000, 'result': 'pass', 'message': '', 'where': '', 'phases': [], 'marks': []}]}, f)
         r = self.call('wave_page', signals=['a'], marks=marks, out=os.path.join(self.d.name, 'm.html'))
         self.assertEqual(r['notes'], ['no signal TEST_CASE in a.vcd: the tests on the time axis'])
+
+
+class LogTimes(unittest.TestCase):
+    """The check of 2026-11-23 of a simulator's log times on large dumps (M-01, M-04, M-05): a time given as a plain number of ns at a
+    large time is the dump's edge, not a hair before it; wave_info names a clock past what the server holds; wave_explain's window."""
+    @classmethod
+    def setUpClass(cls):
+        cls.d = H.tmp()
+        base = 2187764812000   # ps: a time where ns × 1000 as a double is off (2187764812.233 × 1000 = …232.9998)
+        lines = ['$timescale 1ps $end\n$scope module tb $end\n$var wire 1 ! clk $end\n$var wire 1 " en $end\n$upscope $end\n$enddefinitions $end\n',
+                 f'#{base}\n0!\n0"\n']
+        for k in range(1, 400):
+            t = base + k * 233
+            lines.append(f'#{t}\n{k % 2}!\n' + ('1"\n' if k == 2 else ''))
+        cls.vcd = os.path.join(cls.d.name, 'big_t.vcd')
+        with open(cls.vcd, 'w', encoding='utf-8') as f:
+            f.write(''.join(lines))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.d.cleanup()
+
+    def call(self, tool, **a):
+        text, err = W.call(tool, {'dump': self.vcd, **a})
+        self.assertFalse(err, text)
+        return json.loads(text)
+
+    def test_a_plain_ns_number_at_a_large_time(self):
+        import common
+        self.assertEqual(common.parse_time(2187764812.233, 1000), 2187764812233)
+        self.assertEqual(common.parse_time('5000000000469.953 ns'), 5000000000469953)   # 16 digits (M-03)
+        r = self.call('wave_values', signals='en', at=2187764812.466)   # en rises at the edge of …466 ps
+        self.assertEqual(r['rows'], [[2187764812.466, '1']])
+
+    def test_wave_info_with_a_clock_past_the_cap(self):
+        old = W.MAX_CHANGES
+        try:
+            W.MAX_CHANGES = 200   # the clock's 400 changes: more than the server holds
+            W.WAVES.clear()
+            info = self.call('wave_info')
+            self.assertEqual([(c['name'], 'estimated' in c) for c in info['clocks']], [('tb.clk', True)])
+        finally:
+            W.MAX_CHANGES = old
+            W.WAVES.clear()

@@ -69,7 +69,11 @@
       "properties": {
         "wavelens.logLinks": {
           "type": "array", "items": { "type": "string" }, "default": [],
-          "markdownDescription": "More patterns of a time in a log or the terminal that go to the dump's WaveLens tab: regular expressions with the named groups `t` (a number), `unit` (`ns`, `us`, …) and `sig` (a signal's path), tried before the built-in ones (`@ 1234 ns`, `at 1.2 us`, `time=5ns`, a bare `1234 ns` with the first `a.b.c` of the line as the signal, and `dump.vcd#t=…&sel=…` of Copy link). Example: `\\[(?<t>\\d+)(?<unit>ns)\\] (?<sig>\\S+)`"
+          "markdownDescription": "More patterns of a time in a log or the terminal that go to the dump's WaveLens tab: regular expressions with the named groups `t` (a number), `unit` (`ns`, `us`, …) and `sig` (a signal's path), tried before the built-in ones (`@ 1234 ns`, `at 1.2 us`, `time=5ns`, a bare `1234 ns` with the first `a.b.c` of the line as the signal, and `dump.vcd#t=…&sel=…` of Copy link); without the group `unit` the time is in `wavelens.logTimeUnit`. Example: `\\[(?<t>\\d+)(?<unit>ns)\\] (?<sig>\\S+)`"
+        },
+        "wavelens.logTimeUnit": {
+          "type": "string", "default": "auto", "enum": ["auto", "fs", "ps", "ns", "us", "ms", "s", "10ps", "100ps", "10ns", "100ns"],
+          "markdownDescription": "The unit of a time with none in a log (`@ 1234: …` as `$time` prints it without `$timeformat`, a `wavelens.logLinks` pattern without the group `unit`): `auto` the dump's `$timescale` (1 ps without one)."
         },
         "wavelens.verilator": {
           "type": "string", "default": "verilator", "scope": "machine-overridable",

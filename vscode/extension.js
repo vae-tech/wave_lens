@@ -389,6 +389,8 @@ class Tab {
     panel.webview.onDidReceiveMessage(m => this.message(m).catch(e => { log(`${path.basename(this.file)}: ${e.stack || e}`);
       if (m && m.id) this.post({ id: m.id, error: e.message }); }));
     panel.onDidDispose(() => this.dispose());
+    // the tab used last, for a link that names no dump (the one opened last went, another run's waves: check 2026-11-23 L-10)
+    this.used = Date.now(); panel.onDidChangeViewState(() => { if (panel.active) this.used = Date.now(); });
     panel.webview.html = this.html(r);
     this.watch();
     TABS.add(this);
@@ -706,6 +708,7 @@ ${scripts}
       return;
     }
     const notes = (m.log || []).concat(m.error ? [{ level: 'error', text: m.error, line: m.line }] : []);
+    if (m.info) this.timescale = m.info.timescale || null;   // a log's time with no unit is in these units (L-05)
     if (m.info) log(`${name}: ${dumpInfo(m.info, m.shown)}`);
     else if (m.error) log(`${name}: not read`);
     for (const x of notes) OUT.appendLine(`  ${text}${x.line ? ':' + x.line : ''}: ${x.level}: ${x.text}`);
@@ -1418,8 +1421,15 @@ const ownLinks = () => { const l = vscode.workspace.getConfiguration('wavelens')
   const bad = LINKS.badPatterns(list), key = bad.join('\n');
   if (key && key !== linksSaid) log(`wavelens.logLinks: left out: ${bad.join('; ')}`);
   linksSaid = key; return list; };
-const linkTip = l => (l.hash ? `WaveLens: open ${path.basename(l.dump)} at ${l.hash}` :
-  `WaveLens: go to ${+(l.ps / 1000).toPrecision(12)} ns${l.sig ? ' · ' + l.sig : ''}`);
+// ps -> its ns, every digit (12 digits dropped the ps from 1e12 ps: check 2026-11-23 L-11)
+const nsText = ps => { if (ps % 1 !== 0) return String(+(ps / 1000).toPrecision(16));
+  const d = String(Math.abs(ps)).padStart(4, '0'), f = d.slice(-3).replace(/0+$/, ''); return `${ps < 0 ? '-' : ''}${d.slice(0, -3)}${f ? '.' + f : ''}`; };
+const linkTip = l => (l.hash ? `WaveLens: open ${path.basename(l.dump)} at ${l.hash}` : l.ps == null ?
+  `WaveLens: go to ${l.n} (in the dump's time units: its $timescale, or wavelens.logTimeUnit)${l.sig ? ' · ' + l.sig : ''}` :
+  `WaveLens: go to ${nsText(l.ps)} ns${l.sig ? ' · ' + l.sig : ''}`);
+// the ps of a log's time with no unit in this tab: wavelens.logTimeUnit, else ("auto") the dump's $timescale, else 1 ps
+const timeUnit = t => { const u = vscode.workspace.getConfiguration('wavelens').get('logTimeUnit');
+  return LINKS.unitPs(u && u !== 'auto' ? (/^\d/.test(u) ? u : '1' + u) : t && t.timescale) || 1; };
 // the tab a link goes to: the dump it names (opened if it is not), else the tab in sight, else the one used last, else one of the
 // dumps opened in this workspace before, picked
 async function linkTab(l, base) {
@@ -1441,8 +1451,13 @@ async function linkTab(l, base) {
     if (!w) { vscode.window.showWarningMessage(`WaveLens: no dump ${l.dump}`); return null; } file = w; }
   if (file) file = vscode.Uri.file(file).fsPath;   // as a tab's (its URI's): on Windows the drive letter lower case (B-68)
   if (!file) {
-    const t = [...TABS].find(x => x.panel.active) || [...TABS].find(x => x.panel.visible) || [...TABS].pop();
+    const t = [...TABS].find(x => x.panel.active) || [...TABS].find(x => x.panel.visible);
     if (t) return t;
+    // none in sight: the one used last when it is the only one; several: asked, the one used last first
+    const open = [...TABS].sort((a, b) => (b.used || 0) - (a.used || 0));
+    if (open.length === 1) return open[0];
+    if (open.length > 1) { const pick = await vscode.window.showQuickPick(open.map(x => path.basename(x.file)),
+      { placeHolder: `${linkTip(l).slice(10)}: in which dump's tab?` }); return pick ? open.find(x => path.basename(x.file) === pick) : null; }
     const seen = CTX.workspaceState.keys().filter(k => k.startsWith('store:')).map(k => vscode.Uri.parse(k.slice(6)).fsPath).filter(f => fs.existsSync(f));
     if (!seen.length) { vscode.window.showInformationMessage('WaveLens: no dump open: open one in WaveLens first'); return null; }
     file = seen.length === 1 ? seen[0] : await vscode.window.showQuickPick(seen, { placeHolder: `Open which dump at ${linkTip(l).slice(10)}?` });
@@ -1456,9 +1471,10 @@ async function followLink(l, base) {
   const t = await linkTab(l, base); if (!t) return;
   t.panel.reveal();
   // the page's answer: the results of its ops, or {error} (no viewer, the ops refused); a tab that does not answer: said (B-69)
-  let res; try { res = await t.run([{ op: 'goto', ...LINKS.gotoOf(l) }]); } catch (e) { res = { error: e.message }; }
+  let res; try { res = await t.run([{ op: 'goto', ...LINKS.gotoOf(l, timeUnit(t)) }]); } catch (e) { res = { error: e.message }; }
   const r = (Array.isArray(res) ? res[0] : res) || {};
   if (r.error) vscode.window.showWarningMessage(`WaveLens: ${r.error}`);
+  else if (r.note) vscode.window.setStatusBarMessage(`WaveLens: ${r.note}: the time gone to, the selection as it was`, 8000);   // (L-01)
 }
 
 /* ---------------- activation ---------------- */

@@ -437,12 +437,18 @@ function parseT(v) { // "1.5us" -> 1.5e6 (ps); plain numbers are model units
   if (v == null || v === '') return undefined;
   const m = /^\s*(-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)\s*(fs|ps|ns|us|µs|ms|s)?\s*$/i.exec(String(v));
   if (!m) return undefined;
-  const t = m[2] ? fsRound(parseFloat(m[1]) * UNIT_PS[m[2].toLowerCase()]) : parseFloat(m[1]);   // (no unit: as it is, a state's number comes back the same)
+  const t = m[2] ? decTimes(m[1], UNIT_PS[m[2].toLowerCase()]) : parseFloat(m[1]);   // (no unit: as it is, a state's number comes back the same)
   return isFinite(t) ? t : undefined;
 }
 // a time in ps from a decimal text times a unit, its float noise gone (15 significant digits): 1.005 × 1e6 is
 // 1004999.9999999999, a hair before the edge at 1005 ns it names (review 2026-11-22 B-11)
 function fsRound(t) { return isFinite(t) && t !== 0 ? Number(t.toPrecision(15)) : t; }
+// a decimal text times a unit (a power of ten: UNIT_PS) as the nearest double, the point shifted in the text: "5000000000469.953" ns
+// is 5000000000469953 ps exactly (fsRound kept 15 digits, 5 ps off from 1e15 ps: check 2026-11-23 L-07); NaN: no number
+function decTimes(text, unit) {
+  const m = /^\s*([-+]?(?:\d+\.?\d*|\.\d+))(?:e([-+]?\d+))?\s*$/i.exec(String(text)), k = Math.round(Math.log10(unit));
+  return m && 10 ** k === unit ? Number(`${m[1]}e${(+(m[2] || 0)) + k}`) : m ? fsRound(parseFloat(text) * unit) : NaN;
+}
 function niceStep(target, cycles) { // smallest 1-2-5 step >= target
   const e = 10 ** Math.floor(Math.log10(Math.max(target, 1e-9)));
   const s = [1, 2, 5, 10].find(m => m * e >= target - 1e-12) * e;
@@ -4490,9 +4496,9 @@ class WaveView {
   }
   // "250" in the unit chosen (cycles for an untimed diagram), or "85.12us" with its own unit -> model time
   parseIn(v, sel, at = false) {   // at: a time on the waves (the cursor), where c147 is cycle 147's edge
-    v = String(v ?? '').trim();
+    v = String(v ?? '').trim().replace(/^(?:@|at\s)\s*/i, '');   // a log's "@ 1234 ns" pasted (L-08)
     if (!v) return undefined;
-    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * (this.M.timed && sel ? UNIT_PS[sel.value] || 1 : 1)) - (at ? this.tickOff() : 0);
+    if (/^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return decTimes(v, this.M.timed && sel ? UNIT_PS[sel.value] || 1 : 1) - (at ? this.tickOff() : 0);
     const c = /^(?:c|cycle\s*)(-?\d+)$/i.exec(v);   // c147: the rising edge of cycle 147 of the cycles' clock (the band off: the clock found)
     if (c) { const d = at && this.cycData(true); return d ? cycTime(d.ups, d.iz, +c[1]) ?? undefined : undefined; }
     return this.M.timed ? parseT(v) : undefined;
@@ -4504,6 +4510,11 @@ class WaveView {
     if (t == null || !isFinite(t)) { this.bad(this.ctEl, typeof v === 'string' ? `cursor: “${v.trim()}” is no time (85.12us, 250, c147)` : '');
       return this; }
     this.cursor = Math.min(Math.max(t, this.M.t0), this.M.t1);
+    // a typed time past the waves: said, with the unit a bare number was read in (10372.296 typed in ms went to the end without a
+    // word: check 2026-11-23 L-08)
+    if (t !== this.cursor && typeof v === 'string') { const bare = /^-?[\d.]+(e[+-]?\d+)?$/i.test(v.trim()) && this.M.timed && this.cuEl;
+      this.toast(`cursor: ${v.trim()}${bare ? ` ${this.cuEl.value}` : ''} is ${t > this.cursor ? 'after' : 'before'} the waves: at their ` +
+        `${t > this.cursor ? 'end' : 'start'} (${this.when(this.cursor)})`); }
     if (this.cursor < this.t0 || this.cursor > this.t0 + this.span) this.center(this.cursor);
     this.draw(); this.syncCursorFields(true); return this;
   }
@@ -5499,7 +5510,7 @@ class WaveView {
   parseWhen(str, ref) {
     const v = String(str).trim().replace(/^cycle\s*/i, '');
     const u = (UNITS.find(([f]) => (Math.abs(ref) || 1) >= f) || UNITS[UNITS.length - 1])[0];   // fmtExact's unit: 0 is "0 ps", not fs (B-85)
-    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return fsRound(parseFloat(v) * u);
+    if (this.M.timed && /^-?[\d.]+(e[+-]?\d+)?$/i.test(v)) return decTimes(v, u);
     return parseT(v);
   }
   // the bookmark, arrow, marker and group lists under the waves (Notes), the names column (Names); while view.run
@@ -6196,6 +6207,29 @@ class WaveView {
     const d = cursorDiff(sig, o(this.cursor), o(this.cursor2), this.S.radix, both);
     return d.includes(' → ') ? d : `${a} · ${b} · ${d}`;   // an enum's names: the change says both
   }
+  // after a jump to t on a large dump: the row selected (else the rows drawn) whose value there is a busy stretch's summary ("…")
+  // need a narrower window: zoomed to one the reader holds change by change (lazyKeep), said; the link kept the window wide and
+  // most rows showed "…" (check 2026-11-23 L-02) -> whether it zoomed
+  zoomExact(t) {
+    let want = Infinity;
+    for (const r of this.sel ? [this.sel] : this.vis || []) {
+      const p = partOf(r), d = p && denseAt(p, t, t);
+      if (d && d[2] > 0) want = Math.min(want, ((d[1] - d[0]) * (this.S.lazyKeep || 16384)) / d[2] / 4);
+    }
+    if (!(want < this.span)) return false;
+    this.span = Math.max(want, this.minSpan); this.center(t);
+    this.toast(`zoomed in to ${this.fmtLen(this.span, this.span / 10, this.span)}: the values at the cursor read change by change here`);
+    return true;
+  }
+  // the value a row had just before t when it changes exactly at t ('' none): what a $display at that clock edge printed (it runs
+  // before the edge's updates; the dump and the column hold the value after: check 2026-11-23 L-03)
+  valueBefore(sig, t) {
+    if (!sig.tr || sig.value) return '';
+    const p = partOf(sig); if (p && (t < p.a || t > p.b || denseAt(p, t, t))) return '';
+    const i = lastLE(sig.tr, t), o = sig.tr[i], q = sig.tr[i - 1];
+    if (!o || !q || Math.abs(o.t - t) > timeEps(t)) return '';
+    return q.k === '=' ? vtext(sig, q, this.S.radix) : q.k;
+  }
   valueAt(sig, t) {
     if (sig.value) return plugSafe(sig.value, this, 'a plugin\'s value', sig, t) ?? '';
     if (!sig.tr) return '';
@@ -6357,9 +6391,10 @@ class WaveView {
       for (const r of this.valRows) {   // a struct's row: its whole value; two cursors: the value at each and the change, A · B · Δ
         const el = this.vals[vi++], s = r.sig || r, v = this.cursor2 == null ? this.valueBoth(s, this.cursor) : this.valueTwo(s);
         const w = v.length > 14 && v.includes(' ≠ ') ? v.split(' ≠ ')[0] : v;
-        const tip = this.cursor2 == null ? v : this.valueTwo(s, true);   // cut to its column: the title has it all (the change both ways)
+        const was = this.cursor2 == null ? this.valueBefore(s, this.cursor) : '';   // the cursor on its change: the value before, in the title
+        const tip = this.cursor2 == null ? (was ? `${v}\nchanged here: ${was} → ${v} (a $display at this edge printed ${was})` : v) : this.valueTwo(s, true);
         if (el.textContent !== w || el.title !== (tip.length > 6 ? tip : '')) { el.textContent = w; el.title = tip.length > 6 ? tip : ''; }
-        el.classList.toggle('two', this.cursor2 != null);
+        el.classList.toggle('two', this.cursor2 != null); el.classList.toggle('edge', !!was);
       }
     }
   }
@@ -8763,7 +8798,8 @@ command('deltas', 'on? id? to? signal? lift? color? dmin? dmax?', 'the Δ betwee
 // a moment of the page (the link of #t=…&sel=…&view=…&bm=…): the section, its bookmark, the cursor, the signal selected and in sight
 command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says (#t=…&sel=…&view=…&bm=…): view: the section (its key, the id ' +
   'of its title) scrolled to and shown, its viewer the one that goes; bm: its bookmark n, as 1–9 go; t: the cursor there in the middle of the ' +
-  'window; sel: that signal selected, its modules opened, in sight -> {view, t, sel}', (v, a) => {
+  'window (a large dump: zoomed in where a busy row\'s value is not read there); sel: that signal selected, its modules opened, in sight (none such: ' +
+  'with t the time all the same, said in note) -> {view, t, sel, note?}', (v, a) => {
   let w = v;
   if (a.view != null && String(a.view) !== v.editKey()) {
     const key = String(a.view), T = v.linkTarget({ view: key });
@@ -8774,10 +8810,14 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
     if (!T.view) fail(`section "${key}": no viewer in it`);
     w = T.view;
   }
-  const s = a.sel != null ? pickRows(w, a.sel, { one: true })[0] : null;   // the signal first: a name that is none moves nothing
+  // the signal first: a name that is none moves nothing — but with a time the time is gone to and the name said (a log's line names
+  // a module, a word of the text, another root: the link moved nothing at all, check 2026-11-23 L-01)
+  let s = null, missing = null;
+  if (a.sel != null) { try { s = pickRows(w, a.sel, { one: true })[0]; } catch (e) { if (a.t == null) throw e; missing = e.message; } }
   if (a.bm != null) { if (!isNum(a.bm)) fail(`bm: a bookmark number (1, 2 …), not ${JSON.stringify(a.bm)}`);
     const b = w.bms.find(x => x.n === +a.bm); if (!b) fail(`no bookmark ${a.bm} (there are: ${nums(w)})`); w.goBm(b); }
   if (a.t != null) { const t = Math.min(Math.max(cmdIn(w, a.t), w.M.t0), w.M.t1); w.cursor = t; w.center(t); }   // before the waves: their start (B-74)
+  if (missing) w.toast(`${missing}: the cursor at ${w.when(w.cursor)}, the selection as it was`);
   if (s) {
     if (s.bit != null && s.of && !w.bitsOpen.has(s.of.full)) { w.setBits(s.of, true, true); w.saveRows(); }   // a bit of a bus folded: shown
     if (s.anc.some(id => w.collapsed.has(id))) { s.anc.forEach(id => w.collapsed.delete(id)); w.foldTouched = true; }
@@ -8785,8 +8825,10 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
     if (w.sel !== s) w.toast(`${s.full} is hidden (or left out by Only): not selected`);   // (USAGE: said: review 2026-11-22 B-22)
     if (w.vis.includes(s) && !w.inSight(s)) w.centerRow(s);
   }
+  // a large dump: the rows at the cursor that the window holds only as a summary ("…") read zoomed in (L-02)
+  if (a.t != null && w.lazy) w.zoomExact(w.cursor);
   w.draw();
-  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null };
+  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null, ...(missing ? { note: missing } : {}) };
 });
 // the transfers of the buses (wavelens/bus.js, the list under the waves)
 command('bus_list', 'port? kind? from? to? limit?', 'the transfers of the buses of the page (bus.js): ports [{name, proto, summary}], transactions ' +
@@ -12779,7 +12821,7 @@ const tips = { add: map => Object.assign(TIPS, map), of: tipOf };
 const plugin = fn => { PLUGINS.push(fn); VIEWS.forEach(v => { if (v.root.isConnected) try { fn(v); } catch (e) { console.error('wavelens plugin:', e); } }); };
 // static SVGs: fn(model, settings, opts) -> extraRows functions; the SVGs already drawn are drawn again
 const svgPlugin = fn => { SVG_PLUGINS.push(fn); redrawSvgs(); };
-G.WaveLens = { version: '0.67',   // the project's version: VERSION (make check compares them)
+G.WaveLens = { version: '0.68',   // the project's version: VERSION (make check compares them)
   rowId: () => ++XID, parse, fromTV, vcdToWave, vcdToWaveFile, svTables, svApply, svTypes, WaveView, WaveSVG, upgrade, redrawAll, redrawSvgs, setTheme,
   setColors,
   configure, savePage, pageText,

@@ -255,7 +255,8 @@ command('deltas', 'on? id? to? signal? lift? color? dmin? dmax?', 'the Δ betwee
 // a moment of the page (the link of #t=…&sel=…&view=…&bm=…): the section, its bookmark, the cursor, the signal selected and in sight
 command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says (#t=…&sel=…&view=…&bm=…): view: the section (its key, the id ' +
   'of its title) scrolled to and shown, its viewer the one that goes; bm: its bookmark n, as 1–9 go; t: the cursor there in the middle of the ' +
-  'window; sel: that signal selected, its modules opened, in sight -> {view, t, sel}', (v, a) => {
+  'window (a large dump: zoomed in where a busy row\'s value is not read there); sel: that signal selected, its modules opened, in sight (none such: ' +
+  'with t the time all the same, said in note) -> {view, t, sel, note?}', (v, a) => {
   let w = v;
   if (a.view != null && String(a.view) !== v.editKey()) {
     const key = String(a.view), T = v.linkTarget({ view: key });
@@ -266,10 +267,14 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
     if (!T.view) fail(`section "${key}": no viewer in it`);
     w = T.view;
   }
-  const s = a.sel != null ? pickRows(w, a.sel, { one: true })[0] : null;   // the signal first: a name that is none moves nothing
+  // the signal first: a name that is none moves nothing — but with a time the time is gone to and the name said (a log's line names
+  // a module, a word of the text, another root: the link moved nothing at all, check 2026-11-23 L-01)
+  let s = null, missing = null;
+  if (a.sel != null) { try { s = pickRows(w, a.sel, { one: true })[0]; } catch (e) { if (a.t == null) throw e; missing = e.message; } }
   if (a.bm != null) { if (!isNum(a.bm)) fail(`bm: a bookmark number (1, 2 …), not ${JSON.stringify(a.bm)}`);
     const b = w.bms.find(x => x.n === +a.bm); if (!b) fail(`no bookmark ${a.bm} (there are: ${nums(w)})`); w.goBm(b); }
   if (a.t != null) { const t = Math.min(Math.max(cmdIn(w, a.t), w.M.t0), w.M.t1); w.cursor = t; w.center(t); }   // before the waves: their start (B-74)
+  if (missing) w.toast(`${missing}: the cursor at ${w.when(w.cursor)}, the selection as it was`);
   if (s) {
     if (s.bit != null && s.of && !w.bitsOpen.has(s.of.full)) { w.setBits(s.of, true, true); w.saveRows(); }   // a bit of a bus folded: shown
     if (s.anc.some(id => w.collapsed.has(id))) { s.anc.forEach(id => w.collapsed.delete(id)); w.foldTouched = true; }
@@ -277,8 +282,10 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
     if (w.sel !== s) w.toast(`${s.full} is hidden (or left out by Only): not selected`);   // (USAGE: said: review 2026-11-22 B-22)
     if (w.vis.includes(s) && !w.inSight(s)) w.centerRow(s);
   }
+  // a large dump: the rows at the cursor that the window holds only as a summary ("…") read zoomed in (L-02)
+  if (a.t != null && w.lazy) w.zoomExact(w.cursor);
   w.draw();
-  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null };
+  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null, ...(missing ? { note: missing } : {}) };
 });
 // the transfers of the buses (wavelens/bus.js, the list under the waves)
 command('bus_list', 'port? kind? from? to? limit?', 'the transfers of the buses of the page (bus.js): ports [{name, proto, summary}], transactions ' +

@@ -557,6 +557,7 @@
 .wv .names .row.gref::after, .wv .names .row.gclk::after, .wv .names .row.gaux::after { order: 1; flex: none; margin: 0 auto 0 -2px; font-weight: 600; }
 .wv .names .row .v { order: 2; }
 .wv .names .row .v.two { max-width: 68%; font-weight: 500; }   /* two cursors: A · B · Δ */
+.wv .names .row .v.edge { text-decoration: underline dotted; text-underline-offset: 2px; }   /* the cursor on its change: the value before in the title */
 .wv .names .row.gref::after { content: '//'; color: var(--accent); }   /* the gaps follow this signal */
 .wv .names .row.gclk::after { content: '↑'; color: var(--accent); }   /* the gaps count its cycles */
 .wv .names .row.gaux::after { content: '+'; color: var(--muted); }   /* the gaps count its changes */
