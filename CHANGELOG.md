@@ -5,6 +5,18 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.69 — 28 November 2026
+
+A demo for the project's site: an AXI4 system, live in the page, and the guides open with it.
+
+- `examples/axi4`: a master, a crossbar, a RAM (single beats and bursts, AWREADY late, stalls) and a register block (SLVERR,
+  an interrupt); sixteen transactions with idle bus between them. `axi4.sva`: ten checks and two covers bound to the master —
+  single beats and bursts, `throughout`, `intersect`, `within` — one failing on purpose. The config puts eight bookmarks at
+  their events in lanes over and under their signals, colours the channels in two close hues (writes blue, reads green), marks
+  the expressions "single" and "burst" and cuts the gaps to "bus busy".
+- `docs/axi4.html`, its page on the site (light grey whatever the system's scheme); `docs/guides/index.html` opens with the
+  same viewer, then the guides; `index.html` at the top sends the site's root there.
+
 ## 0.68 — 24 November 2026
 
 The times of a simulator's log on large dumps, checked on a 1 GB dump of a random APB / AXI4-Lite testbench (every print against

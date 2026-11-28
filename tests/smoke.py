@@ -32,7 +32,7 @@ import argparse, json, os, pathlib, re, shutil, subprocess, sys, time
 from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-PAGES = [ROOT / 'docs' / 'index.html', ROOT / 'tests' / 'conformance.html']
+PAGES = [ROOT / 'docs' / 'index.html', ROOT / 'tests' / 'conformance.html', ROOT / 'docs' / 'axi4.html', ROOT / 'docs' / 'guides' / 'index.html']
 BUILT = []   # pages from make html / make demo-fst, checked when they exist (set in main from --build)
 fails = []
 skips = []   # (section, what is missing, the make target that builds it)
@@ -754,7 +754,7 @@ def fst(page):
     check(g == ['▾ demo_tb', '▾ u_tx'], f'FST hierarchy as groups {g}')
 
 
-EXAMPLES = {'apb': (6, 3), 'axi_lite': (5, 3), 'fsm': (4, 3)}   # bookmarks and arrows of the first view
+EXAMPLES = {'apb': (6, 3), 'axi_lite': (5, 3), 'fsm': (4, 3), 'axi4': (8, 1)}   # bookmarks and arrows of the first view
 
 
 def cocotb_page(page):
@@ -9029,7 +9029,7 @@ def sva_hardening(browser, build):
     ctx.close()
 
 
-SVA_PAGE = {'apb': 14, 'axi_lite': 19, 'fsm': 15}   # assertions in the config's files; all bound to the view's scope
+SVA_PAGE = {'apb': 14, 'axi_lite': 19, 'fsm': 15, 'axi4': 12}   # assertions in the config's files; all bound to the view's scope
 # the bindings of the exact views evaluated over the dump only (their signals not in the view): view:assertion
 SVA_DUMP_ONLY = {'axi_lite': {'WAVES.exact:axi_done'},
                  'fsm': {'WAVES.status:' + a for a in ('fsm_from_idle', 'fsm_from_start', 'fsm_from_data', 'fsm_from_stop', 'fsm_from_error',
@@ -10552,6 +10552,7 @@ SVA_EXAMPLES = {
     'apb': (['--scope', 'apb_tb', '--sva', 'examples/apb/apb_tb.sv', '--sva', 'examples/apb/apb.sva'], 14, {'apb_demo_no_wait': (3, 2)}),
     'axi_lite': (['--scope', 'axi_lite_tb.u_slave', '--sva', 'examples/axi_lite/axi_lite.sva'], 19, {'axi_demo_aw_at_once': (0, 1)}),
     'fsm': (['--scope', 'fsm_tb.u_rx', '--sva', 'examples/fsm/uart_pkg.sv', '--sva', 'examples/fsm/fsm.sva'], 15, {'fsm_demo_short_data': (0, 2)}),
+    'axi4': (['--scope', 'axi4_tb.u_soc.u_cpu', '--sva', 'examples/axi4/axi4.sva'], 12, {'axi_b_okay': (7, 1)}),
 }
 
 
@@ -10614,6 +10615,57 @@ def sva_examples(build):
         traces = all(a['trace'] for o in doc['assertions'] for a in o['attempts'] if a['result'] == 'fail')
         check(r.returncode == 1 and len(doc['assertions']) == n and got == fails_ and traces,
               f'sva eval {ex}: {len(doc["assertions"])} assertions, only the deliberate failures {got} (with traces), exit {r.returncode}')
+
+
+def demo_page(page):
+    """docs/axi4.html, the demo of the project's site (docs/axi4_waves.js: make demo): what its text says is there — the
+    page light grey whatever the system's scheme, the three AXI4 ports read as transactions with the errors, the checks
+    of axi4.sva with the one deliberate failure, the eight bookmarks at their events, each in a lane over or under its
+    signal, the expressions "single" and "burst" at the address handshakes, and the gaps that keep where the expression
+    "bus busy" holds."""
+    page.evaluate('SVA.ready()')
+    x = page.evaluate("""(async () => { const v = document.getElementById('axi4').waveView;
+      const [bl, gp, em] = await v.run([{ op: 'bus_list', limit: 500 }, { op: 'gaps' }, { op: 'expr_matches' }]);
+      return { theme: document.documentElement.dataset.theme, ports: bl.ports.map(p => [p.name, p.proto, p.summary]), n: bl.transactions.length,
+        err: bl.transactions.filter(t => t.err).map(t => [t.port, t.kind, t.addr]), lens: [...new Set(bl.transactions.filter(t => t.port === 'u_cpu.m_axi').map(t => t.len))].sort(),
+        gaps: gp.gaps.gapView && gp.gaps.gapBy, cut: [gp.cut.gaps, gp.cut.kept, gp.cut.total],
+        exprs: em.exprs.map(e => [e.label, e.time]),
+        hues: Object.fromEntries(['aw', 'w', 'b', 'ar', 'r'].map(c => [c, [...new Set(v.M.rows.filter(r => r.type === 'sig' && new RegExp(`^[ms]_axi_${c}[a-z]`).test(r.name))
+          .map(r => r.stroke))]])),
+        bms: v.bookmarks().map(b => [b.n, b.signal.split('.').pop(), b.lift || null]),
+        sva: SVA.panels()[0].bindings.map(b => [b.assert, b.results.assertions[0].kind, b.results.assertions[0].stats.fail]),
+        facts: document.getElementById('facts').textContent }; })()""")
+    check(x['theme'] == 'light', f'demo: the page set light grey, whatever the system\'s scheme (wavelens.config.js would make it auto) ({x["theme"]})')
+    check(x['ports'] == [['u_cpu.m_axi', 'AXI4', '8 R · 8 W · 2 err'], ['u_ram.s_axi', 'AXI4', '5 R · 4 W'], ['u_regs.s_axi', 'AXI4-Lite', '3 R · 4 W · 2 err']]
+          and x['n'] == 32 and x['err'] == [['u_cpu.m_axi', 'W', '0x400c'], ['u_regs.s_axi', 'W', '0x400c'], ['u_cpu.m_axi', 'R', '0x4040'], ['u_regs.s_axi', 'R', '0x4040']],
+          f'demo: the three ports as transactions, 32 of them, the two SLVERRs on the master and the registers {x["ports"]} {x["n"]} {x["err"]}')
+    check(x['hues'] == {'aw': ['#1f5c9e'], 'w': ['#2f72bd'], 'b': ['#4a88cc'], 'ar': ['#2a7347'], 'r': ['#3d8f5c']},
+          f'demo: a colour per AXI channel on every port, the writes in blues, the reads in greens {x["hues"]}')
+    check(x['lens'] == [1, 2, 4, 8], f'demo: single beats and bursts of 2, 4 and 8 on the master\'s port {x["lens"]}')
+    check(x['exprs'] == [['bus busy', 600000], ['single', 100000], ['burst', 50000], ['W stalled by the RAM', 40000]],
+          f'demo: "single" holds on the ten address handshakes with AxLEN 0, "burst" on the five cycles of the six others {x["exprs"]}')
+    fails = [a[0] for a in x['sva'] if a[1] == 'assert' and a[2]]
+    check(len(x['sva']) == 12 and sum(a[1] == 'cover' for a in x['sva']) == 2 and fails == ['axi_b_okay'],
+          f'demo: ten checks and two covers of axi4.sva, axi_b_okay alone fails {x["sva"]}')
+    lifts = [b[2] for b in x['bms']]
+    check(len(x['bms']) == 8 and lifts.count(True) == 3 and lifts.count('below') == 5, f'demo: eight bookmarks, each in a lane over or under its signal {x["bms"]}')
+    check(x['gaps'] == [1] and x['cut'][0] == 2 and x['cut'][1] < x['cut'][2] / 4, f'demo: the gaps on the waves by the expression "bus busy" keep the busy bus only {x["gaps"]} {x["cut"]}')
+    check('WaveLens' + VERSION in x['facts'] and 'axi4.vcd' in x['facts'], f'demo: the facts say the version and the dump {x["facts"]!r}')
+
+def guides_index(page):
+    """docs/guides/index.html, the site's first page: the AXI4 example first (its text, then its viewer, light grey in any
+    scheme, with the demo's transactions), then a card per guide numbered in order, each to a guide that is there."""
+    x = page.evaluate("""(() => { const v = document.getElementById('axi4').waveView, h2 = [...document.querySelectorAll('main h2')].map(h => h.id);
+      const cards = [...document.querySelectorAll('.cards .card')];
+      return { h2, theme: v.root.closest('[data-theme]').dataset.theme, nums: cards.map(c => parseInt(c.querySelector('h3').textContent)),
+        hrefs: cards.map(c => c.getAttribute('href')), demo: !!document.querySelector('.example a[href="../axi4.html"]') }; })()""")
+    check(x['h2'][:2] == ['example', 'guides'] and x['demo'], f'guides index: the AXI4 example first, its page linked, then the guides {x["h2"]}')
+    check(x['theme'] == 'light', f'guides index: the example light grey whatever the scheme, its own data-theme ({x["theme"]})')
+    tr = page.evaluate("(async () => { const [b] = await document.getElementById('axi4').waveView.run([{ op: 'bus_list', limit: 1 }]); return b.ports.length; })()")
+    check(tr == 3, f'guides index: the example\'s three ports read as transactions ({tr})')
+    missing = [h for h in x['hrefs'] if not (ROOT / 'docs' / 'guides' / h).exists()]
+    check(x['nums'] == list(range(1, len(x['nums']) + 1)) and len(x['nums']) >= 16 and not missing,
+          f'guides index: the cards numbered in order, each to a guide there {x["nums"]} {missing}')
 
 
 def conformance(page):
@@ -12420,6 +12472,7 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
               'the Runs panel (compare, Open mode, comments and tags, a slice\'s span, the directory and its ★)',
     'docs': 'docs/index.html: cursor, zoom, sorting, settings, styles, highlight, cursor fields, themes, bookmarks',
     'sva_docs': 'docs/index.html: the assertions section and the unit checks of wavelens/sva.js',
+    'demo_page': 'docs/axi4.html and docs/guides/index.html (the example first), the site\'s demo: light grey, the AXI channels in two hues, the AXI4 ports as transactions (singles and bursts), the checks of axi4.sva, the bookmarks in their lanes, the expressions, the gaps by one',
     'conformance': 'tests/conformance.html against stock WaveDrom: lanes and texts per case',
     'hierarchy': 'the synthetic page (and work/test_stream_video.html): scopes as groups, highlight, Collapse / Expand, "same"',
     'find': 'the synthetic page (and work/test_stream_video.html): fuzzy find, Open, Paint, Copy, Esc, n / N',
@@ -12627,7 +12680,7 @@ def main():
     user += [x for x in (build / 'examples' / 'cocotb_apb_questa' / 'cocotb_apb.html',) if x.exists()]   # make cocotb SIM=questa: the same checks, the same numbers
     def owners(path):   # the sections that check this page, besides "pages" (and "big": every page built)
         tsv = path.name == 'test_stream_video.html'
-        return (['docs', 'sva_docs', 'viewer', 'wavelens', 'plugin_api', 'api_docs', 'markup'] if path == PAGES[0] else ['conformance'] if path == PAGES[1] else
+        return (['docs', 'sva_docs', 'viewer', 'wavelens', 'plugin_api', 'api_docs', 'markup'] if path == PAGES[0] else ['conformance'] if path == PAGES[1] else ['demo_page'] if path in (PAGES[2], PAGES[3]) else
                 ['hierarchy', 'find', 'deep', 'viewer'] + (['modules', 'bar_tools'] if path == synth else []) if path == synth or tsv else
                 ['fst'] if path.name == 'demo_fst.html' else ['examples'] if path.stem in EXAMPLES or path.stem in ('fsm_all', 'cocotb_apb') else [])
     if want('pages'):
@@ -12670,7 +12723,8 @@ def main():
                     views = page.evaluate('WaveLens.views().length')
                     check(n > 0 and blank == 0 and views >= want_v, f'{n} viewers of {want_v} asked for (WaveLens.views {views}), all canvases drawn')
                     if path not in BUILT:
-                        check(page.locator('.wvs svg').count() >= max(want_s, 1), f'{page.locator(".wvs svg").count()} static SVGs of {want_s} asked for')
+                        least = want_s if path in PAGES[2:] else max(want_s, 1)   # the demo and the guides' index draw no static SVG
+                        check(page.locator('.wvs svg').count() >= least, f'{page.locator(".wvs svg").count()} static SVGs of {want_s} asked for')
                 stale = path in user and page.evaluate('window.WaveLens && WaveLens.version') != VERSION
                 if stale:   # the user's page, built with another wavelens.js: the general checks only
                     print(f'  note: {path.name} was built with wavelens {page.evaluate("window.WaveLens && WaveLens.version")}, this is {VERSION}: rebuild it (make html WAVES=…) for the rest')
@@ -12688,6 +12742,10 @@ def main():
                         run('markup', markup, page)
                     if path == PAGES[1]:
                         run('conformance', conformance, page)
+                    if path == PAGES[2]:
+                        run('demo_page', demo_page, page)
+                    if path == PAGES[3]:
+                        run('demo_page', guides_index, page)
                     if path == synth or tsv:
                         P = TSV if tsv else SYNTH
                         run('hierarchy', hierarchy, page, P)
@@ -12699,7 +12757,7 @@ def main():
                             run('bar_tools', bar_tools, page, P)
                     if path.name == 'demo_fst.html':
                         run('fst', fst, page)
-                    if path.stem in EXAMPLES:
+                    if path.stem in EXAMPLES and path not in PAGES:   # docs/axi4.html is the demo, not the example's page
                         run('examples', example, page, path.stem)
                         run('examples', sva_page, page, path.stem)
                     if path.stem == 'fsm_all':

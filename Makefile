@@ -16,6 +16,7 @@ DEMO_CONFIG := examples/demo/demo.config.json
 DEMO_TB     := examples/demo/demo_tb.sv
 DEMO_JS     := docs/demo_waves.js
 APB_JS      := docs/apb_waves.js
+AXI4_JS     := docs/axi4_waves.js
 V2W := $(PY) tools/vcd2wavedrom.py --config $(DEMO_CONFIG) --waves $(VCD)
 
 # Any dump, starting from the VCD alone (keep your own under work/: dumps and pages are git-ignored there):
@@ -45,10 +46,10 @@ HTML   ?= $(if $(filter $(DEMO_CONFIG),$(CONFIG)),$(B)/demo.html,$(patsubst %.js
 HTML_WAVES = $(or $(WAVES),$(if $(filter $(DEMO_CONFIG),$(CONFIG)),$(VCD)))
 
 help:
-	@echo 'make demo       Verilator VCD of examples/demo -> $(DEMO_JS), the APB example with its checks -> docs/apb_waves.js (docs/index.html)'
+	@echo 'make demo       Verilator VCD of examples/demo -> $(DEMO_JS), the APB example with its checks -> docs/apb_waves.js (docs/index.html), the AXI4 one -> docs/axi4_waves.js (docs/axi4.html)'
 	@echo 'make demo-fst   the same testbench as FST -> $$(BUILD)/demo_fst.config.json + demo_fst.html (FSM names from the dump)'
-	@echo 'make examples   every example (apb axi_lite fsm): VCD + FST, pages in $$(BUILD)/examples/<ex>/'
-	@echo 'make example    EX=apb|axi_lite|fsm: one of them'
+	@echo 'make examples   every example (apb axi_lite fsm axi4): VCD + FST, pages in $$(BUILD)/examples/<ex>/'
+	@echo 'make example    EX=apb|axi_lite|fsm|axi4: one of them'
 	@echo 'make cocotb     the cocotb example: five tests on Verilator (SIM=questa: on Questa) -> $$(BUILD)/examples/cocotb_apb[_questa]/cocotb_apb.html'
 	@echo 'make questa     EX=fsm: the example in QuestaSim (vsim on PATH): VCD + its types (tools/questa/wavelens_types.tcl) + page in $$(BUILD)/questa/<ex>/'
 	@echo 'make types-fixture  tests/unit/types in QuestaSim again: questa.vcd, questa.types.json (another Questa version: read the diff)'
@@ -72,7 +73,7 @@ help:
 	@echo 'make dist-vsix     bin/wavelens.vsix (committed with a version), and make vsix'
 	@echo 'make sva-test   cargo test of the SVA engine: unit tests, the corpus tests/sva (third_party too), the schema, the CLI'
 	@echo 'make sva-bless  rewrite tests/sva/golden/*.txt after a reviewed change of the parser output'
-	@echo 'make sva-examples  sva parse + sva eval of the assertion files of examples/ (apb, axi_lite, fsm; after make examples)'
+	@echo 'make sva-examples  sva parse + sva eval of the assertion files of examples/ (apb, axi_lite, fsm, axi4; after make examples)'
 	@echo 'make sva-verify the checkers of the examples in Verilator --assert against sva eval (after make examples; skipped without verilator)'
 	@echo 'make sva-eval   WAVES=dump.vcd|fst SVA="pkg.sv checks.sva" SCOPE=tb.dut [OUT=results.json] [ARGS=...]: sva eval'
 	@echo 'make fsm-stats  WAVES=dump.vcd|fst SIGNAL=u_ctl.state [ARGS="--strict --json"]: an FSM'"'"'s states (tools/fsmstats.py)'
@@ -100,16 +101,22 @@ help:
 	@echo 'make clean      remove the build products under $$(BUILD) (the cargo target stays: make clean-all)'
 	@echo 'make clean-all  remove $$(BUILD) entirely, the cargo target included'
 	@echo 'variables       BUILD=$(BUILD)  WAVES=dump.vcd|fst  CONFIG  HTML  BASE=$(BASE)  TYPES=x.types.json (default: beside WAVES)  SV="rtl/*.sv"'
-	@echo '                SVA="checks/*.sv"  BIND="name@scope,…"  EX=apb|axi_lite|fsm  SCOPE=tb.dut  OUT=results.json  ARGS=…'
+	@echo '                SVA="checks/*.sv"  BIND="name@scope,…"  EX=apb|axi_lite|fsm|axi4  SCOPE=tb.dut  OUT=results.json  ARGS=…'
 	@echo '                FST=$$(BUILD)/demo_fst.fst  STRICT=1  ONLY=sec,…  AGENT=claude|codex  MODEL  REPS  TASKS'
 
-demo: $(DEMO_JS) $(APB_JS)
+demo: $(DEMO_JS) $(APB_JS) $(AXI4_JS)
 
 # docs/index.html's assertion example: the APB view "transfers" with the example's checks bound (results of sva eval)
 $(APB_JS): examples/apb/apb.config.json examples/apb/apb.sva examples/apb/apb_tb.sv tools/vcd2wavedrom.py tools/svabuild.py tools/embed.py
 	$(MAKE) example EX=apb
 	$(PY) tools/vcd2wavedrom.py --config examples/apb/apb.config.json --view transfers --waves $(B)/examples/apb/apb.fst $(SVA_OPT) --out $(B)/apb_transfers.json
 	$(PY) tools/embed.py --var APB_WAVES transfers=$(B)/apb_transfers.json --out $@
+
+# docs/axi4.html, the demo page (GitHub Pages): the AXI4 example's view "system" with its checks, bookmarks and expressions
+$(AXI4_JS): examples/axi4/axi4.config.json examples/axi4/axi4.sva examples/axi4/axi4_tb.sv tools/vcd2wavedrom.py tools/svabuild.py tools/embed.py
+	$(MAKE) example EX=axi4
+	$(PY) tools/vcd2wavedrom.py --config examples/axi4/axi4.config.json --view system --waves $(B)/examples/axi4/axi4.vcd $(SVA_OPT) --out $(B)/axi4_system.json
+	$(PY) tools/embed.py --var AXI4_WAVES system=$(B)/axi4_system.json --out $@
 
 # The same testbench dumped as FST (Verilator --trace-fst): FSM enum labels come from the dump itself.
 #   make demo-fst  -> $(BUILD)/demo_fst.config.json (mkconfig) + $(BUILD)/demo_fst.html
@@ -136,7 +143,7 @@ $(VCD): $(OBJ)/Vdemo_tb
 # verilator), <ex>.html from the example config, and <ex>_all.html from a config that mkconfig.py makes from the VCD (the
 # whole hierarchy; the types beside it give the state names and struct fields). The FSM page reads the FST (state names
 # and structs from the dump: fst2vcd, else the sva CLI); the others read the VCD.
-EXAMPLES := apb axi_lite fsm
+EXAMPLES := apb axi_lite fsm axi4
 EX  ?= apb
 EXD := examples/$(EX)
 EXB := $(B)/examples/$(EX)
@@ -331,6 +338,7 @@ sva-bless:
 SVA_EX_apb      := --scope apb_tb --sva examples/apb/apb_tb.sv --sva examples/apb/apb.sva
 SVA_EX_axi_lite := --scope axi_lite_tb.u_slave --sva examples/axi_lite/axi_lite.sva
 SVA_EX_fsm      := --scope fsm_tb.u_rx --sva examples/fsm/uart_pkg.sv --sva examples/fsm/fsm.sva
+SVA_EX_axi4     := --scope axi4_tb.u_soc.u_cpu --sva examples/axi4/axi4.sva
 # the reference: the examples' checkers built with the testbenches by Verilator --assert, the failures compared with
 # sva eval's on the dumps (the assertions Verilator does not take are listed, not compared)
 sva-verify: sva-build
@@ -340,8 +348,9 @@ sva-examples: sva-build
 	$(SVA_BIN) parse examples/apb/apb_tb.sv examples/apb/apb.sva
 	$(SVA_BIN) parse examples/axi_lite/axi_lite.sva
 	$(SVA_BIN) parse examples/fsm/uart_pkg.sv examples/fsm/fsm.sva
+	$(SVA_BIN) parse examples/axi4/axi4.sva
 	mkdir -p $(B)/sva
-	@for ex in apb axi_lite fsm; do d=$(B)/examples/$$ex/$$ex.fst; \
+	@for ex in $(EXAMPLES); do d=$(B)/examples/$$ex/$$ex.fst; \
 	  if [ -f $$d ]; then echo "== $$ex"; $(SVA_BIN) eval --waves $$d $(SVA_EX_$$ex) --out $(B)/sva/$$ex.results.json; \
 	  else echo "== $$ex: no $$d (make examples)"; fi; done; true
 

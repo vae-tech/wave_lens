@@ -258,6 +258,18 @@ class Docs(unittest.TestCase):
     def test_no_version_in_prose(self):   # review 0.31 D8: a number of now is wrong by the next release
         self.assertEqual(re.findall(r'\(\d+\.\d+ now', read('docs', 'DEVELOPMENT.md')), [])
 
+    def test_site_root(self):
+        """index.html at the top, the site's root (GitHub Pages from the repository): it sends the reader to the guides'
+        index, which opens with the live example, by the meta refresh and the script alike; every link of it is there."""
+        html = read('index.html')
+        to = re.search(r'http-equiv="refresh" content="0; url=([^"]+)"', html)
+        self.assertTrue(to, 'index.html: a meta refresh')
+        self.assertEqual(to.group(1), 'docs/guides/index.html')
+        self.assertIn(f"location.replace('{to.group(1)}'", html)
+        self.assertIn('id="example"', read('docs', 'guides', 'index.html'), 'the guides\' index opens with the example')
+        links = re.findall(r'href="([^"#:]+)"', html)
+        self.assertEqual([x for x in links if not os.path.exists(os.path.join(H.ROOT, x))], [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>WaveLens demo · an AXI4 system</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="../wavelens/wavelens.css">
+<style>
+/* The demo page of the project's site: docs/index.html's reading column, the viewer full width. */
+:root { --code-bg: #efede6; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --code-bg: #272b33; } }
+[data-theme="white"] { --code-bg: #f3f4f6; }
+[data-theme="dark"] { --code-bg: #272b33; }
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.55; padding-inline: clamp(12px, 3vw, 40px); padding-block: 0 48px; }
+h1, h2 { line-height: 1.2; text-wrap: balance; margin: 0; }
+h1 { font-size: clamp(26px, 4vw, 36px); font-weight: 700; letter-spacing: -0.01em; }
+h2 { font-size: 20px; font-weight: 600; margin-block: 32px 12px; padding-top: 10px; border-top: 2px solid var(--accent); }
+p, ul, ol { max-width: 92ch; }
+p { margin-block: 0 10px; }
+ol, ul { margin-block: 0 12px; padding-left: 22px; }
+li { margin-block: 4px; }
+a { color: var(--accent); }
+code, kbd { font-family: var(--font-mono); font-size: 0.92em; background: var(--code-bg); padding: 1px 5px; border-radius: 3px; }
+pre { font-family: var(--font-mono); font-size: 12.5px; background: var(--code-bg); padding: 12px 14px; border-radius: 6px; overflow-x: auto; line-height: 1.5; max-width: 100%; margin-block: 8px 16px; }
+pre code { background: none; padding: 0; }
+.eyebrow { font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); }
+.muted { color: var(--muted); }
+header.top { padding-block: 28px 18px; display: grid; gap: 12px; }
+header.top .row1 { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+header.top .sub { color: var(--muted); max-width: 92ch; font-size: 16px; }
+header.top nav { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 13.5px; }
+.facts b { font-weight: 600; display: block; }
+.bench { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-block: 8px 18px; min-width: 0; }
+.try { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 24px; }
+.try > div { min-width: 0; }
+.try h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+.try p { font-size: 14px; }
+button.theme { font: inherit; font-size: 12.5px; border: 1px solid var(--line); background: var(--panel); color: var(--fg); border-radius: 4px; padding: 3px 10px; cursor: pointer; }
+button.theme:hover { border-color: var(--accent); color: var(--accent); }
+details.src > summary { cursor: pointer; font-weight: 600; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="row1"><div class="eyebrow">WaveLens · demo</div><button type="button" class="theme" id="theme">Theme: light</button></div>
+  <h1>An AXI4 system in the browser</h1>
+  <p class="sub">A master runs single accesses and bursts through a crossbar to a RAM that stalls now and then and to a register block
+    that answers one write with an error and raises an interrupt. Simulated with Verilator; everything below runs in this page:
+    the bus decoded into transactions, the assertions evaluated, the gaps cut. Nothing to install.</p>
+  <nav><a href="guides/index.html">Guides</a><a href="index.html">Format and API reference</a>
+    <a href="guides/buses.html">Bus transactions</a><a href="guides/sva.html">Assertions</a><a href="guides/gaps.html">Gaps</a></nav>
+  <div class="facts" id="facts"></div>
+</header>
+
+<div class="bench"><div data-wave="AXI4_WAVES.system" id="axi4"></div></div>
+
+<h2>What to look at</h2>
+<div class="try">
+  <div>
+    <h3>⇄ Transactions</h3>
+    <p>The rows <b>⇄ u_cpu.m_axi · AXI4</b>, <b>u_ram.s_axi</b> and <b>u_regs.s_axi</b> are the bus read as transfers: one box
+      per transaction, blue a write, green a read, red an error. Click one: the cursor goes to it, its length is measured and its
+      signals light up. <kbd>]t</kbd> / <kbd>[t</kbd> step through them; <b>Transactions</b> under the waves lists them all. The
+      channels' signals share those colours, a shade each: AW, W, B in blues, AR, R in greens.</p>
+  </div>
+  <div>
+    <h3>Single beats and bursts</h3>
+    <p>The master mixes single accesses (AxLEN 0: the registers, a word of the RAM) with bursts of 2, 4 and 8 beats. Two
+      expressions tell them apart at their address handshakes: <b>ƒ single</b> and <b>ƒ burst</b>, a row and a line on the waves
+      each (<kbd>]x</kbd> steps through the matches). The checks do the same: <code>axi_single_wlast</code>,
+      <code>axi_regs_single</code>, <code>axi_burst_not_single</code>.</p>
+  </div>
+  <div>
+    <h3>① – ⑧ Bookmarks</h3>
+    <p>Each sits in a lane of its own just <b>above</b> or <b>under</b> the signal it is about, never over the wave: AW waiting for
+      AWREADY, a W beat stalled by the RAM, WLAST, a read beat inside the write burst, a single write, the two SLVERRs, the
+      interrupt. Hover one for its text, press <kbd>1</kbd>…<kbd>8</kbd> to go there; the arrow ①→③ measures the first burst.</p>
+  </div>
+  <div>
+    <h3>Assertions</h3>
+    <p>Ten checks and two covers of <code>axi4.sva</code>, bound to the master and evaluated here: open <b>Assertions ▸ Table</b>.
+      <code>throughout</code> keeps WVALID up for a whole burst and RLAST off a burst's first beat, <code>intersect</code> bounds a
+      burst to 16 cycles, <code>within</code> finds a read beat inside a write. <code>axi_b_okay</code> fails once, on purpose:
+      <b>SVA ×1</b> in the bar goes to it.</p>
+  </div>
+  <div>
+    <h3>Gaps by an expression</h3>
+    <p>The expression <b>ƒ bus busy</b> (any VALID up) has ✂: the gaps keep only where it holds, so the long idle stretches of
+      the run are cut out and each cut is marked on the axis with the time it hides. <b>✂ off</b> in the <b>Expressions</b> panel
+      shows the whole run; <b>ƒ W stalled by the RAM</b> shades every stall.</p>
+  </div>
+</div>
+
+<details class="src">
+  <summary>Some checks of <code>axi4.sva</code>: single beats, bursts, the sequence operators</summary>
+<pre><code>// AXI4 A3.4.1: a single write (AWLEN 0) has one beat, and that beat carries WLAST.
+axi_single_wlast: assert property (
+    m_axi_awvalid &amp;&amp; m_axi_awready &amp;&amp; m_axi_awlen == 8'd0 |=> m_axi_wvalid &amp;&amp; m_axi_wlast
+);
+
+// AXI4 A3.4.1: a read burst (ARLEN > 0) does not end on its first beat: no RLAST up to it.
+axi_burst_not_single: assert property (
+    m_axi_arvalid &amp;&amp; m_axi_arready &amp;&amp; m_axi_arlen != 8'd0 |=>
+        !(m_axi_rvalid &amp;&amp; m_axi_rlast) throughout (m_axi_rvalid &amp;&amp; m_axi_rready) [-> 1]
+);
+
+// This master: WVALID stays high from the AW handshake through the last beat (no bubbles).
+axi_w_no_bubble: assert property (
+    s_aw |=> m_axi_wvalid throughout (m_axi_wvalid &amp;&amp; m_axi_wready &amp;&amp; m_axi_wlast) [-> 1]
+);
+
+// This system: a write burst (8 beats at most, the RAM stalling) ends within 16 cycles.
+axi_w_burst_16: assert property (
+    s_aw |=> (m_axi_wvalid &amp;&amp; m_axi_wready &amp;&amp; m_axi_wlast) [-> 1] intersect 1'b1 [* 1:16]
+);
+
+// The read and the write overlap: an R beat taken inside a write burst.
+axi_cov_overlap: cover property (
+    (m_axi_rvalid &amp;&amp; m_axi_rready) [-> 1] within
+        (s_aw ##1 (m_axi_wvalid &amp;&amp; m_axi_wready &amp;&amp; m_axi_wlast) [-> 1])
+);</code></pre>
+</details>
+
+<h2>Made from</h2>
+<p><code>examples/axi4/</code>: the testbench <code>axi4_tb.sv</code>, the checks <code>axi4.sva</code> and the config
+  <code>axi4.config.json</code> (the view, the bookmarks found at their events in the dump, the expressions). <code>make demo</code>
+  simulates it and writes this page's data, <code>docs/axi4_waves.js</code>; <code>make example EX=axi4</code> builds the same view as
+  one self-contained page. Your own dump: <a href="guides/pages.html">Dump → page</a>, or open it in VS Code
+  (<a href="guides/vscode.html">VS Code</a>).</p>
+
+<script src="../wavelens/wavelens.config.js"></script>
+<script src="../wavelens/wavelens.js"></script>
+<script src="../wavelens/sva.wasm.js"></script>
+<script src="../wavelens/bus.js"></script>
+<script src="../wavelens/sva.js"></script>
+<script src="axi4_waves.js"></script>
+<script>
+(function theme() {
+  const b = document.getElementById('theme'), modes = ['auto', 'light', 'white', 'dark'];
+  let i = 1;   // the page opens light grey whatever the system's scheme (wavelens.config.js's theme null would make it auto)
+  WaveLens.setTheme(modes[i]);
+  b.addEventListener('click', () => { i = (i + 1) % modes.length; WaveLens.setTheme(modes[i]); b.textContent = 'Theme: ' + modes[i]; });
+})();
+(function facts() {
+  const m = AXI4_WAVES.system.meta;
+  const f = [['WaveLens', WaveLens.version], ['Simulator', 'Verilator'], ['Dump', m.waves + ' · ' + WaveLens.fmtTime(m.to_ps - m.from_ps)],
+    ['Design', 'master · crossbar · RAM · registers']];
+  document.getElementById('facts').innerHTML = f.map(([k, v]) => `<div><b>${k}</b>${v}</div>`).join('');
+})();
+</script>
+</body>
+</html>

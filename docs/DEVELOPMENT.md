@@ -53,18 +53,20 @@ tools/                        what you run: python3 -I tools/<tool>.py
   fsmstats.py                 an FSM's states in a dump, the page's rule (fsm.js fsmStats; smoke fsm_shell compares them)
   base.config.json            base settings for generated configs (make config / make html WAVES=x.vcd)
 python/wavelens_cocotb.py      what a user's cocotb test imports: its marks (guides/cocotb.html); tools/testmarks.py puts them in a config
-examples/                     apb/ axi_lite/ fsm/ demo/: testbench, config, README; *.sva: assertions for each; cocotb_apb/: five cocotb tests;
+examples/                     apb/ axi_lite/ fsm/ axi4/ demo/: testbench, config, README; *.sva: assertions for each; cocotb_apb/: five cocotb tests;
                               test_video/: the CoaXPress checkers (cxp_sva.sv) and a demo of the operators with
                               deliberate failures (cxp_sva_demo.sv) over a real dump; the dump and page are not in
                               git: put your test_stream_video.fst there, make html
                               WAVES=examples/test_video/test_stream_video.fst (its config, ~20 s, a 27 MB page)
+index.html                    the site's root (GitHub Pages from the top of master): to docs/guides/index.html
 docs/                         what you look at
   index.html                  the reference page with live examples (opens from file://)
+  axi4.html                   the demo page of the site (GitHub Pages): examples/axi4's view
   USAGE.md, DEVELOPMENT.md    the user's guide; this file
-  guides/                     the guides as HTML with pictures (index.html first; guide.css, guide.js; img/ by make
-                              guide-shots)
+  guides/                     the guides as HTML with pictures (index.html first, the AXI4 example live at its top;
+                              guide.css, guide.js; img/ by make guide-shots)
   SV_STYLE.md                 the SystemVerilog style of the project
-  demo_waves.js, apb_waves.js its data (make demo), tracked
+  demo_waves.js, apb_waves.js its data (make demo), tracked; axi4_waves.js the demo page's
   img/                        the README screenshots (make shots)
   sva/                        the SVA engine: STACK.md (technology), LANGUAGE.md (the subset), ENGINE.md (semantics,
                               results JSON, performance), the JSON schemas
@@ -152,7 +154,7 @@ sudo: `make mingw-local` unpacks Ubuntu's packages into `~/.local/mingw-w64`, wh
 (`make sva-build`), else `bin/<os>-x86_64/`, else `sva` on PATH. `make unit` gives them the CLI of its `BUILD` when
 that is built, and `make check` builds it first: an older `out/` build would test stale code.
 
-`make check` is the gate for every change. `make smoke` opens `docs/index.html`, `tests/conformance.html`, every built
+`make check` is the gate for every change. `make smoke` opens `docs/index.html`, `tests/conformance.html`, `docs/axi4.html`, `docs/guides/index.html`, every built
 page (demo, FST demo, examples) and the user's pages under `work/` when they are there, fails on console errors, and
 runs interaction checks per page (cursor, zoom, sort, settings layers, highlight, find, bookmarks and arrows, FSM
 names, the assertions). The hierarchy, find and virtualisation checks run on a synthetic page smoke builds itself

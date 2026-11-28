@@ -9,6 +9,11 @@ transactions are three plugin scripts more, inlined into a page): no build step,
 
 ![The APB example in the dark theme: viewer bar, waves, numbered bookmarks and arrow labels in their own lanes](docs/img/hero.png)
 
+**The demo**: [`docs/axi4.html`](docs/axi4.html), an AXI4 system (master, crossbar, RAM, registers) with its single accesses
+and bursts read as transactions, assertions with `throughout` and `intersect`, bookmarks in lanes of their own and the gaps cut to where the
+bus is busy. The guides' index, [`docs/guides/index.html`](docs/guides/index.html), opens with the same example; the
+[`index.html`](index.html) at the top sends a reader there (the root of the project's site).
+
 - **A wave window in the browser**: zoom, two cursors, measured ranges, fuzzy find, the hierarchy, bus widths and buses
   bit by bit, a signal twice in two forms (hex and a step plot), a Modules tree that keeps only the modules you pick, your groups and order, clock cycles, undo, bookmarks and
   arrows with notes (in a config at
@@ -143,10 +148,11 @@ and an agent live in the tab: [the VS Code guide](docs/guides/vscode.html).
 
 ## Examples
 
-[`apb`](examples/apb), [`axi_lite`](examples/axi_lite) and [`fsm`](examples/fsm) each have a testbench, a
+[`apb`](examples/apb), [`axi_lite`](examples/axi_lite), [`fsm`](examples/fsm) and [`axi4`](examples/axi4) each have a testbench, a
 hand-written config, assertions (one deliberately wrong, so a failure trace shows) and a README; `make example EX=<ex>`
 builds its VCD, FST and two pages: `<ex>.html` from the config and `<ex>_all.html` from the whole hierarchy.
-[`demo`](examples/demo) is the Manchester transmitter behind [`docs/index.html`](docs/index.html) (`make demo`).
+[`demo`](examples/demo) is the Manchester transmitter behind [`docs/index.html`](docs/index.html) (`make demo`); `axi4` is
+also the demo page [`docs/axi4.html`](docs/axi4.html).
 [`cocotb_apb`](examples/cocotb_apb) is an APB3 slave under five cocotb tests on Verilator or Questa: each test marks up its own
 waves, with `TEST_CASE` and `TEST_STEP` in the testbench and PASS or FAIL with the expected value on bookmarks (`make cocotb`,
 `make cocotb SIM=questa`).

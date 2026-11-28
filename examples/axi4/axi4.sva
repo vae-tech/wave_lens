@@ -1,0 +1,151 @@
+/*
+================================================================================
+  axi4.sva
+  AXI4 checks of the master port for the WaveLens demo (axi4_tb.sv).
+================================================================================
+
+    Description:
+      One checker module, axi4_checks, bound to the master (axi4_master).
+      It shows the sequence operators on a real bus:
+        - single beats and bursts: a single write's one beat carries WLAST,
+          the registers take single beats only;
+        - throughout: WVALID stays up for a whole write burst; no second
+          AR while a read burst is open; a read burst's first beat is not
+          its last;
+        - intersect: a write burst is over within 16 cycles of its address;
+        - within: a read beat inside a write burst (a cover);
+        - plain implications: AW held until AWREADY, B after the last W
+          beat, the read data after AR, every write answered OKAY.
+      axi_b_okay fails on purpose: the write to the read-only ID register is
+      answered SLVERR (sva eval exits 1).
+
+    Parse:  sva parse examples/axi4/axi4.sva
+            make sva-examples (parse and eval of every example)
+*/
+
+//==============================================================================
+// axi4_checks: bound to axi4_master, the ports connect by name (.*)
+//==============================================================================
+
+module axi4_checks (
+    input logic        aclk,
+    input logic        aresetn,
+    input logic        m_axi_awvalid,
+    input logic        m_axi_awready,
+    input logic [3:0]  m_axi_awid,
+    input logic [15:0] m_axi_awaddr,
+    input logic [7:0]  m_axi_awlen,
+    input logic        m_axi_wvalid,
+    input logic        m_axi_wready,
+    input logic        m_axi_wlast,
+    input logic        m_axi_bvalid,
+    input logic        m_axi_bready,
+    input logic [1:0]  m_axi_bresp,
+    input logic        m_axi_arvalid,
+    input logic        m_axi_arready,
+    input logic [15:0] m_axi_araddr,
+    input logic [7:0]  m_axi_arlen,
+    input logic        m_axi_rvalid,
+    input logic        m_axi_rready,
+    input logic        m_axi_rlast
+);
+    // AXI4 A3.4.4: BRESP 2'b00 is OKAY, a normal access success.
+    localparam logic [1:0] OKAY = 2'b00;
+
+    default clocking @(posedge aclk); endclocking
+    default disable iff (!aresetn);
+
+    //==========================================================================
+    // Handshakes of the channels
+    //==========================================================================
+
+    // A handshake: the transfer happens on the cycle where VALID and READY are both high. A goto
+    // repetition [-> 1] needs a boolean, not a sequence: the last beats are written out below.
+    sequence s_aw;
+        m_axi_awvalid && m_axi_awready;
+    endsequence
+
+    sequence s_ar;
+        m_axi_arvalid && m_axi_arready;
+    endsequence
+
+    //==========================================================================
+    // Plain implications
+    //==========================================================================
+
+    // AXI4 A3.2.1: once AWVALID is high it stays high, its address and burst held, until AWREADY.
+    axi_aw_hold: assert property (
+        m_axi_awvalid && !m_axi_awready |=>
+            m_axi_awvalid && $stable({m_axi_awid, m_axi_awaddr, m_axi_awlen})
+    );
+
+    // AXI4 A3.3.1: B comes only after the last W beat; this system answers within 4 cycles.
+    axi_b_after_wlast: assert property (
+        m_axi_wvalid && m_axi_wready && m_axi_wlast |-> ##[1:4] (m_axi_bvalid && m_axi_bready)
+    );
+
+    // This system: the first R beat 1 (registers) to 8 (RAM, with stalls) cycles after AR.
+    axi_r_latency: assert property (s_ar |-> ##[1:8] m_axi_rvalid);
+
+    // AXI4 A3.4.4: every write answered OKAY. Fails on purpose: ID is read-only (SLVERR).
+    axi_b_okay: assert property (m_axi_bvalid |-> m_axi_bresp == OKAY);
+
+    //==========================================================================
+    // Single beats and bursts (AxLEN is the number of beats - 1)
+    //==========================================================================
+
+    // AXI4 A3.4.1: a single write (AWLEN 0) has one beat, and that beat carries WLAST.
+    axi_single_wlast: assert property (
+        m_axi_awvalid && m_axi_awready && m_axi_awlen == 8'd0 |=> m_axi_wvalid && m_axi_wlast
+    );
+
+    // This system: the registers (address bit 14) take single beats only, writes and reads.
+    axi_regs_single: assert property (
+        (m_axi_awvalid && m_axi_awaddr[14] |-> m_axi_awlen == 8'd0) and
+        (m_axi_arvalid && m_axi_araddr[14] |-> m_axi_arlen == 8'd0)
+    );
+
+    //==========================================================================
+    // throughout and intersect
+    //==========================================================================
+
+    // This master: WVALID stays high from the AW handshake through the last beat (no bubbles).
+    axi_w_no_bubble: assert property (
+        s_aw |=> m_axi_wvalid throughout (m_axi_wvalid && m_axi_wready && m_axi_wlast) [-> 1]
+    );
+
+    // This master: one read burst at a time, no AR until the last R beat of the one open.
+    axi_one_read: assert property (
+        s_ar |=> !m_axi_arvalid throughout (m_axi_rvalid && m_axi_rready && m_axi_rlast) [-> 1]
+    );
+
+    // AXI4 A3.4.1: a read burst (ARLEN > 0) does not end on its first beat: no RLAST up to it.
+    axi_burst_not_single: assert property (
+        m_axi_arvalid && m_axi_arready && m_axi_arlen != 8'd0 |=>
+            !(m_axi_rvalid && m_axi_rlast) throughout (m_axi_rvalid && m_axi_rready) [-> 1]
+    );
+
+    // This system: a write burst (8 beats at most, the RAM stalling) ends within 16 cycles.
+    axi_w_burst_16: assert property (
+        s_aw |=> (m_axi_wvalid && m_axi_wready && m_axi_wlast) [-> 1] intersect 1'b1 [* 1:16]
+    );
+
+    //==========================================================================
+    // Coverage
+    //==========================================================================
+
+    // The read and the write overlap: an R beat taken inside a write burst.
+    axi_cov_overlap: cover property (
+        (m_axi_rvalid && m_axi_rready) [-> 1] within
+            (s_aw ##1 (m_axi_wvalid && m_axi_wready && m_axi_wlast) [-> 1])
+    );
+
+    // An error response seen: a write answered SLVERR.
+    axi_cov_slverr: cover property (m_axi_bvalid && m_axi_bresp == 2'b10);
+endmodule
+
+//==============================================================================
+// Bind: into the master, the ports by name
+//==============================================================================
+
+bind axi4_master axi4_checks u_axi4_checks (.*);
