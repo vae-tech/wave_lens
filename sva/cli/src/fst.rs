@@ -439,6 +439,9 @@ struct Header {
     timezero: i64,
     scopes: u64,
     vars: u64,
+    /// what wellen reads otherwise than this reader (review 2026-11-28 T-13): a $var port (wellen refuses the dump), a
+    /// real of other than 64 bits (a shortreal: wellen says 64)
+    wellen_not: Option<&'static str>,
 }
 
 fn text(words: &[Vec<u8>]) -> String {
@@ -545,6 +548,7 @@ fn header<R: Read>(w: &mut Words<R>, log: &mut Log) -> Result<Header, String> {
                 }
                 let mut tpe = var_type(&a[0]);
                 if tpe == VT_PORT {
+                    h.wellen_not.get_or_insert("a $var port, which wellen refuses");
                     // an extended VCD's port: its own values (p… with two strengths) are not read, as WaveLens reads
                     // the VCD; the FST holds it as the wire of its width (fstapi's port is 3n+2 bits of EVCD)
                     log.note("port", line, format!("$var port {}: written as a wire; its EVCD values (p…) are not read",
@@ -552,6 +556,9 @@ fn header<R: Read>(w: &mut Words<R>, log: &mut Log) -> Result<Header, String> {
                     tpe = VT_WIRE;
                 }
                 let size: u32 = std::str::from_utf8(&a[1]).ok().and_then(|s| s.parse().ok()).unwrap_or(1);
+                if is_real(tpe) && size != 64 {
+                    h.wellen_not.get_or_insert("a real of other than 64 bits (a shortreal), which wellen writes as 64");
+                }
                 let kind = if is_real(tpe) {
                     Kind::Real
                 } else if tpe == VT_STRING {
@@ -1259,8 +1266,8 @@ pub fn glued_fst(vcd: &str) -> Result<Option<(TempFst, &'static str)>, String> {
     // an id code declared at two widths, an upper-case B / R value, a value longer than its $var
     let widths: HashMap<&[u8], u32> = h.codes.iter().map(|(c, hs)| (c.as_slice(), hs.iter().map(|&x| match h.kinds[x as usize - 1] {
         Kind::Bits(n) => n, _ => 0 }).max().unwrap_or(0))).collect();
-    let mut found = h.timezero != 0 || h.codes.values().any(|v| v.len() > 1);
-    let mut what = if found { "what wellen reads otherwise (a $timezero, or an id code declared at two widths)" } else { "" };
+    let mut found = h.timezero != 0 || h.codes.values().any(|v| v.len() > 1) || h.wellen_not.is_some();
+    let mut what = h.wellen_not.unwrap_or(if found { "what wellen reads otherwise (a $timezero, or an id code declared at two widths)" } else { "" });
     let mut wide: Option<usize> = None;   // a b… value longer than its $var waits for its code
     for _ in 0..PROBE {
         if found || !w.next().map_err(|e| format!("{vcd}: {e}"))? {
@@ -1276,6 +1283,10 @@ pub fn glued_fst(vcd: &str) -> Result<Option<(TempFst, &'static str)>, String> {
         }
         match t.first() {
             Some(b'B' | b'R') if t.len() > 1 => (found, what) = (true, "upper-case B / R values, which wellen refuses"),
+            // a string with a byte above 127 escaped (\303\251: UTF-8 é): wellen takes each byte for a character of its own
+            Some(b's' | b'S') if t.windows(4).any(|x| x[0] == b'\\' && matches!(x[1], b'2' | b'3') && x[2..].iter().all(|c| (b'0'..=b'7').contains(c))) => {
+                (found, what) = (true, "strings with bytes above 127 escaped (UTF-8), which wellen reads as one character each");
+            }
             Some(b'b') if t.len() > 2 => wide = Some(t.len() - 1),
             _ => {
                 found = t.len() >= 3 && b"01xzXZ".contains(&t[0]) && glued(t, &h).is_some();

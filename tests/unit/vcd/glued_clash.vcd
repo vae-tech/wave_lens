@@ -1,0 +1,29 @@
+$comment
+	Questa's integers glued to their code (glued.vcd) where a longer declared code ends the same way: 1A& is a
+	code of its own, and 00…01A& must still be 1 of A& (the code declared 32 wide), not 0…0 of 1A& (review
+	2026-11-28 B-01: the page's lazy reader tried the shortest first). bit: a scalar on 1A&. st3 (3 bits) and w31 (31 bits)
+	under B& and 1B&: 32 digits before B& are 31 of 1B& (the code declared that wide first), not 32 cut to st3.
+$end
+$timescale 1ns $end
+$scope module tb $end
+$var integer 32 A& st $end
+$var reg 1 1A& bit $end
+$var reg 1 0A& low $end
+$var reg 3 B& st3 [2:0] $end
+$var reg 31 1B& w31 [30:0] $end
+$upscope $end
+$enddefinitions $end
+#0
+00000000000000000000000000000000A&
+01A&
+10A&
+#5
+00000000000000000000000000000001A&
+00000000000000000000000000000101B&
+#10
+00000000000000000000000000000010A&
+11A&
+#15
+00000000000000000000000000000011A&
+00A&
+#20

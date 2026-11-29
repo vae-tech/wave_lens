@@ -1798,7 +1798,7 @@ def sva_exprs(browser, build):
 
 
 WL_VERSION = (ROOT / 'VERSION').read_text().strip()   # the version the bar shows
-READERS_BAD = {'backwards': 'time goes back', 'unsorted': 'time goes back', 'noend': 'no $enddefinitions'}
+READERS_BAD = {'backwards': 'time goes back', 'unsorted': 'time goes back', 'noend': 'no $enddefinitions', 'time_words': 'is not a time'}
 READ_PAGE = """t => { try { const r = WaveLens.vcdToWave(t), out = {};
     const walk = a => a.forEach(x => Array.isArray(x) ? walk(x.slice(1)) : (out[x.path] = { tv: x.tv, kind: x.kind || null, width: x.width || 1,
       enum: x.enum || null }));
@@ -3160,6 +3160,19 @@ def readers(browser, build):
         bad = page_vs_tools(f, got)
         (differ if bad else same).append(f.stem + (f' ({bad[:3]})' if bad else ''))
     check(not differ and len(same) == len(fixtures), f'the page and the tools read {len(same)} of {len(fixtures)} fixtures the same' + (f'; differ: {differ}' if differ else ''))
+    # the fifth reader: sva vcd of a VCD (wellen, or an FST of it where wellen reads otherwise): its text read by the page gives
+    # the page's own rows of the fixture (review 2026-11-28 T-13: a $var port refused, a shortreal as 64, UTF-8 escapes)
+    exe = build / 'sva-target' / 'release' / 'sva'
+    if need(exe, how='make sva-build'):
+        diff = []
+        for f in fixtures:
+            if f.stem in READERS_BAD:
+                continue
+            r = subprocess.run([str(exe), 'vcd', str(f)], capture_output=True, text=True)
+            a, c = page.evaluate(READ_PAGE, f.read_text(encoding='utf-8', errors='replace')), page.evaluate(READ_PAGE, r.stdout) if not r.returncode else {'err': r.stderr.strip()[:100]}
+            if 'err' in a or 'err' in c or a['sigs'] != c['sigs']:
+                diff.append(f.stem + ': ' + (c.get('err') or a.get('err') or next(k for k in sorted(set(a['sigs']) | set(c['sigs'])) if a['sigs'].get(k) != c['sigs'].get(k))))
+        check(not diff, f'sva vcd of each fixture read by the page: the page\'s rows of the fixture itself {diff[:4]}')
     # review VI T5: 40 generated dumps (gen_vcd) against what they hold, the page against the tools, and the page's read of
     # a File in pieces of BYTES (a stream of 1, 2, 3, 5, 64 bytes a read: an é or — cut in two) against its text at once,
     # the parser given the whole text or pieces of that many characters; three small ones cut in two at every byte (the
@@ -3425,7 +3438,7 @@ def big_vcd(browser, build):
         return ch, before, red
     page.evaluate("WaveLens.configure({ lazyOpen: 0 }); WaveLens.internal.BIG.piece = 3000")
     page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(v))
-    page.wait_for_function("WaveLens.views()[0].root.wlBig && WaveLens.views()[0].root.wlBig.ms != null", timeout=60000)
+    page.wait_for_function("WaveLens.views()[0].dumpBig && WaveLens.views()[0].dumpBig.ms != null", timeout=60000)
     rnd, diff, wins = random.Random(1), [], 0
     for k in range(12):
         ps = rnd.sample(sorted(p2v), 6) + (['tb.clk'] if k % 2 else [])
@@ -3440,7 +3453,7 @@ def big_vcd(browser, build):
         wins += bool(win and c[2])
         if a != c:
             diff.append((k, win, [i for i in range(3) if a[i] != c[i]]))
-    pieces = page.evaluate("WaveLens.views()[0].root.wlBig.pieces.length")
+    pieces = page.evaluate("WaveLens.views()[0].dumpBig.pieces.length")
     check(not diff and pieces > 100 and wins >= 3, f'12 reads of a design-shaped dump in {pieces} pieces, windows of them reduced ({wins}): the values '
           f'at the start, the changes and the buckets of sva vcd --codes {diff[:2]}')
     # Open… in the viewer: lazy, its modules folded, a module opened reads its signals, the walk in the log
@@ -3517,13 +3530,17 @@ def new_window(browser, build):
     w.wait_for_timeout(500)
     a, b = page.evaluate(f"{get}({V})"), w.evaluate(f"{get}(WaveLens.views()[0])")
     check(a == b and w.title().startswith('AXI4'), f'File ▾ Open in a new window: the same rows, window and cursor {a} {b}; its title {w.title()!r}')
-    page.evaluate(f"({V}.zoomTo(3200000, 3500000), {V}.cursor = 3300000, {V}.draw(), 0)"); page.wait_for_timeout(400)
-    a, b = page.evaluate(f"{get}({V})"), w.evaluate(f"{get}(WaveLens.views()[0])")
-    w.evaluate("(WaveLens.views()[0].zoomTo(5500000, 5700000), 0)"); page.wait_for_timeout(400)
-    back = page.evaluate(f"{get}({V})")[:2] == w.evaluate(f"{get}(WaveLens.views()[0])")[:2]
-    w.locator('.wl-follow').uncheck(); w.wait_for_timeout(200)
-    page.evaluate(f"({V}.zoomTo(0, 1000000), 0)"); page.wait_for_timeout(400)
-    off = w.evaluate(f"{get}(WaveLens.views()[0])")[:2] != page.evaluate(f"{get}({V})")[:2]
+    # (each follow waited for until it is there, not for a fixed time: review 2026-11-28 T-11; "not after Follow is off" a
+    # scaled nap: the window drops what comes once its box is unticked, the opener's move posted after it)
+    W0 = 'WaveLens.views()[0]'
+    page.evaluate(f"({V}.zoomTo(3200000, 3500000), {V}.cursor = 3300000, {V}.draw(), 0)")
+    until(w, f"(v => v.t0 === 3200000 && v.cursor === 3300000)({W0})", 5000)
+    a, b = page.evaluate(f"{get}({V})"), w.evaluate(f"{get}({W0})")
+    w.evaluate(f"({W0}.zoomTo(5500000, 5700000), 0)")
+    back = until(page, f"(v => v.t0 === {w.evaluate(f'{W0}.t0')} && v.span === {w.evaluate(f'{W0}.span')})({V})", 5000)
+    w.locator('.wl-follow').uncheck()
+    page.evaluate(f"({V}.zoomTo(0, 1000000), 0)"); nap(w, 400)
+    off = w.evaluate(f"{get}({W0})")[:2] != page.evaluate(f"{get}({V})")[:2]
     check(a == b and back and off, f'the window follows this one and this one the window, not after Follow is off {a} {b} {back} {off}')
     w.close()
     # the names' menu and the Modules panel offer it for their signals
@@ -3539,19 +3556,30 @@ def new_window(browser, build):
     page.goto((ROOT / 'wavelens' / 'viewer.html').as_uri()); page.wait_for_load_state('networkidle')
     page.evaluate("WaveLens.configure({ lazyOpen: 0, modulesOpen: false }); WaveLens.internal.BIG.piece = 3000")
     page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(v))
-    page.wait_for_function("WaveLens.views()[0].root.wlBig && WaveLens.views()[0].root.wlBig.ms != null", timeout=60000)
-    n = page.evaluate("WaveLens.views()[0].root.wlBig.pieces.length")
+    page.wait_for_function("WaveLens.views()[0].dumpBig && WaveLens.views()[0].dumpBig.ms != null", timeout=60000)
+    n = page.evaluate("WaveLens.views()[0].dumpBig.pieces.length")
     with ctx.expect_page() as pi:
         page.evaluate("(() => { const v = WaveLens.views()[0]; v.openWindow(v.M.rows.filter(r => r.type === 'sig' && /^tb\\.sub1\\.mod2\\.(data|valid)$/.test(r.full))); })()")
     w = pi.value
     w.on('pageerror', lambda e: errs.append('window: ' + str(e)))
     w.wait_for_function("""(() => { const v = window.WaveLens && WaveLens.views()[0]; if (!v || !v.lazy || !v.ugroups.length) return false;
       return v.ugroups[0].signals.every(p => { const r = v.M.rows.find(x => x.full === p); return r && !r.lazy; }); })()""", timeout=60000)
-    x = w.evaluate("(() => { const v = WaveLens.views()[0], B = v.root.wlBig; return [v.ugroups[0].name, v.ugroups[0].signals, B && B.pieces.length, !!v.mods]; })()")
+    x = w.evaluate("(() => { const v = WaveLens.views()[0], B = v.dumpBig; return [v.ugroups[0].name, v.ugroups[0].signals, B && B.pieces.length, !!v.mods]; })()")
     check(x == ['Picked', ['tb.sub1.mod2.data', 'tb.sub1.mod2.valid'], n, False],
           f'a large VCD\'s window: its walk\'s {n} pieces taken, not walked again; the two signals in Picked, read there {x}')
+    # its top line says how the link stands (review 2026-11-28 A-03): the window it came from showing another dump; closed
+    other = tmp / 'other.vcd'
+    other.write_text(lazy_vcd(seed=4, steps=60))
+    page.evaluate("WaveLens.configure({ lazyOpen: false })")
+    page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(other))
+    page.wait_for_function("WaveLens.views()[0].opts.title === 'other.vcd'", timeout=30000 * SCALE)
+    page.evaluate("(v => { v.zoomTo(v.M.t0 + 1000, v.M.t0 + 50000); })(WaveLens.views()[0])")
+    said = until(w, "document.querySelector('.wl-said').textContent.includes('the other window shows other.vcd')", 5000)
+    page.close()
+    gone = until(w, "document.querySelector('.wl-follow').disabled && /closed/.test(document.querySelector('.wl-said').textContent)", 8000)
+    check(said and gone, f'the window says the other one shows another dump {said}, then that it is closed (Follow off) {gone}: '
+          f'{w.evaluate("document.querySelector(`.wl-said`).textContent")!r}')
     w.close()
-    page.evaluate("WaveLens.internal.BIG.piece = 4 << 20")
     check(not errs, f'no page errors {errs[:2]}')
     ctx.close()
 
@@ -3578,7 +3606,7 @@ def fst_page(browser, build):
     page.goto((ROOT / 'wavelens' / 'viewer.html').as_uri()); page.wait_for_load_state('networkidle')
     page.evaluate("WaveLens.configure({ modulesOpen: false })")
     page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(f))
-    page.wait_for_function("WaveLens.views()[0] && WaveLens.views()[0].lazy && WaveLens.views()[0].root.wlFst", timeout=60000)
+    page.wait_for_function("WaveLens.views()[0] && WaveLens.views()[0].lazy && WaveLens.views()[0].dumpFst", timeout=60000)
     x = page.evaluate("""(async () => { const v = WaveLens.views()[0]; return [await v.opts.dumpSrc.file.size, v.M.rows.filter(r => r.type === 'sig').length,
       v.M.rows.filter(r => r.lazy).length]; })()""")
     rnd, bad = random.Random(2), []
@@ -3604,7 +3632,7 @@ def fst_page(browser, build):
     w = pi.value
     w.on('pageerror', lambda e: errs.append('window: ' + str(e)))
     w.wait_for_function("""(() => { const v = window.WaveLens && WaveLens.views()[0]; if (!v || !v.lazy || !v.ugroups.length) return false;
-      const r = v.M.rows.find(x => x.full === 'tb.sub2.mod1.data'); return r && !r.lazy && !!v.root.wlFst; })()""", timeout=60000)
+      const r = v.M.rows.find(x => x.full === 'tb.sub2.mod1.data'); return r && !r.lazy && !!v.dumpFst; })()""", timeout=60000)
     w.close()
     # a page without fst.wasm.js: where an FST is read
     page.goto((ROOT / 'docs' / 'axi4.html').as_uri()); page.wait_for_load_state('networkidle')
@@ -12741,6 +12769,92 @@ def svafilter(browser, build):
     shutil.rmtree(tmp, ignore_errors=True)
 
 
+def dump_picker(browser, build):
+    """Open… where the browser has showOpenFilePicker (Chrome, Edge): the dialog offers every kind the page reads (.vcd, .fst,
+    .json: review 2026-11-28 B-32), the dump read through the handle it gives; a large VCD written again on disk while it is
+    open (a simulation still running): its reads fail, said once for what it is, with a handle "⟳ reads it again" and ⟳ does,
+    without one (the <input>, Firefox) "Open… it again" (B-09; T-06). The picker is a stand-in that hands out Files of a hidden
+    <input> (Files of the disk: Chrome refuses one read after its file changed, as it does with the real picker's)."""
+    import tempfile
+    print('Open… through showOpenFilePicker, a dump changed on disk')
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix='wl-pick-'))
+    try:
+        vcd = tmp / 'live.vcd'
+        vcd.write_text(lazy_vcd(seed=11, steps=1500))
+        ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+        ctx.add_init_script("""window.__asked = [];
+          window.showOpenFilePicker = async o => { window.__asked.push(JSON.parse(JSON.stringify(o)));
+            return [{ kind: 'file', name: 'live.vcd', getFile: async () => window.__file, queryPermission: async () => 'granted' }]; };""")
+        p = ctx.new_page()
+        p.goto((ROOT / 'wavelens' / 'viewer.html').as_uri()); p.wait_for_load_state('networkidle')
+        p.evaluate("""(() => { const i = document.createElement('input'); i.type = 'file'; i.id = 'stash'; i.hidden = true; document.body.append(i);
+          i.addEventListener('change', () => { window.__file = i.files[0]; }); WaveLens.configure({ lazyOpen: 0, modulesOpen: false });
+          WaveLens.internal.BIG.piece = 4000; })()""")
+        V0 = 'WaveLens.views()[0]'
+        def stash():
+            p.evaluate("window.__file = null; document.getElementById('stash').value = ''")
+            p.locator('#stash').set_input_files(str(vcd))
+            p.wait_for_function('window.__file', timeout=10000 * SCALE)
+            return p.evaluate('window.__file.size')
+        stash()
+        p.evaluate(f"{V0}.openDump()")
+        p.wait_for_function(f"{V0}.opts.dumpSrc && {V0}.opts.dumpSrc.handle && {V0}.dumpBig && {V0}.dumpBig.ms != null", timeout=60000 * SCALE)
+        acc = p.evaluate("window.__asked[0].types.flatMap(t => Object.values(t.accept).flat())")
+        check(sorted(acc) == ['.fst', '.json', '.vcd'], f'the picker offers the dumps the page reads {acc}')
+        p.evaluate(f"window.__v1 = {V0}")
+        # written again on disk: the File the page holds can no longer be read (the pieces held let go: a dump above the cache)
+        with open(vcd, 'a') as fh:
+            fh.write('#40000\n1!\n')
+        p.evaluate(f"(() => {{ const v = {V0}, B = v.dumpBig; B.cache.clear(); B.held = 0; v.expandAll(); v.draw(); }})()")
+        until(p, f"{V0}.logList().some(x => x.level === 'error')", 8000)
+        errs = p.evaluate(f"{V0}.logList().filter(x => x.level === 'error').map(x => x.text)")
+        check(len(errs) == 1 and 'changed on disk since it was opened: ⟳ reads it again' in errs[0] and 'permission' not in errs[0],
+              f'with a handle: said once, what to do {errs[:3]}')
+        size = stash()   # the handle's getFile() gives the file as it is now (the real one does)
+        check(size == vcd.stat().st_size, f'(the stand-in handle gives the file as it is now: {size} bytes)')
+        n0 = p.evaluate(f"{V0}.logList().filter(x => x.level === 'error').length")   # (the log is the element's: it outlives ⟳)
+        p.evaluate(f"{V0}.reloadAll()")
+        p.wait_for_function(f"{V0} !== window.__v1 && {V0}.dumpBig && {V0}.dumpBig.ms != null", timeout=60000 * SCALE)
+        p.evaluate(f"(() => {{ const v = {V0}; v.expandAll(); v.draw(); }})()")
+        ok = until(p, f"(v => v.M.rows.filter(r => r.type === 'sig').every(r => !r.lazy || r.unread == null))({V0})", 15000)
+        r = p.evaluate(f"[{V0}.M.t1, {V0}.logList().filter(x => x.level === 'error').length]")
+        check(ok and r[0] >= 40000 * 1000 and r[1] == n0, f'⟳ with the handle reads the file as it is now: its new end, no new error {r} ({n0} before)')
+        # without a handle (the <input>): the same said, Open… again
+        vcd.write_text(lazy_vcd(seed=12, steps=1500))
+        p.goto((ROOT / 'wavelens' / 'viewer.html').as_uri()); p.wait_for_load_state('networkidle')
+        p.evaluate("WaveLens.configure({ lazyOpen: 0, modulesOpen: false }); WaveLens.internal.BIG.piece = 4000")
+        p.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(vcd))
+        p.wait_for_function(f"{V0}.dumpBig && {V0}.dumpBig.ms != null", timeout=60000 * SCALE)
+        with open(vcd, 'a') as fh:
+            fh.write('#40000\n1!\n')
+        p.evaluate(f"(() => {{ const v = {V0}, B = v.dumpBig; B.cache.clear(); B.held = 0; v.expandAll(); v.draw(); }})()")
+        until(p, f"{V0}.logList().some(x => x.level === 'error')", 8000)
+        errs = p.evaluate(f"{V0}.logList().filter(x => x.level === 'error').map(x => x.text)")
+        check(len(errs) == 1 and 'changed on disk since it was opened: Open… it again' in errs[0], f'without a handle: Open… it again {errs[:3]}')
+        ctx.close()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def review_script(browser, build, *scripts):
+    """The checks of the review of 2026-11-28 (docs/reviews/review-2026-11-28-global), kept as scripts of their own (each runs
+    alone: python3 tests/review_1128_big.py [--only NAME] [-v]) and in the gate here (its T-14: a check outside the gate rots):
+    each script's lines `ok name` / `FAIL name: observed` / `skip name: why` are this section's checks and skips; a known bug
+    left (XFAIL) or one fixed and not taken in (XPASS) is a FAIL too. browser: not used (a script starts its own)."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', SMOKE_TIME_SCALE=str(SCALE), BUILD=str(build))
+    for sc in scripts:
+        r = subprocess.run([sys.executable, str(ROOT / 'tests' / sc)], cwd=str(ROOT), capture_output=True, text=True, env=env,
+                           timeout=900 * SCALE)
+        lines = [ln for ln in r.stdout.splitlines() if re.match(r'(ok|FAIL|XFAIL|XPASS|skip) ', ln) and not re.match(r'ok \d+ · ', ln)]   # (not its sum)
+        for ln in lines:
+            kind, rest = ln.split(' ', 1)
+            if kind == 'skip':
+                skip(f'{sc}: {rest}', 'its line says what it needs')
+            else:
+                check(kind == 'ok', f'{sc}: {rest[:300]}')
+        check(r.returncode == 0 and lines, f'{sc}: exit {r.returncode}, {len(lines)} checks' + (f'; {r.stderr.strip()[-300:]}' if r.returncode else ''))
+
+
 SECTIONS = {   # section: what it checks (smoke.py --list)
     'names': 'a config\'s names on a page without "hierarchy": an expression and the clocks of the cycles and the gaps by a path, expressions with no binding, rows named the same whatever the waves',
     'pages': 'every page in both schemes: no console errors, no error boxes, drawn canvases, static SVGs, a PNG',
@@ -12750,6 +12864,11 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
     'window': 'the waves in a window of their own (detach.js): the same view, the time and cursor following both ways, a large VCD\'s File and walk posted',
     'fst_page': 'an FST in the page (fst.wasm.js, big.js): its header and every answer the CLI\'s to the byte, a window of it, a page without the reader',
     'big_vcd': 'a large VCD read as it is needed by the page itself (lazyOpen, big.js): the rows of the whole text, the CLI\'s windows, Open…',
+    'browsers': 'only when asked (make browsers): viewer.html in Firefox and WebKit: a VCD whole and read as it is needed, an FST, a window (tests/other_browsers.py)',
+    'dump_picker': 'Open… through showOpenFilePicker (a stand-in handing out Files of the disk): the kinds offered, a large VCD changed on disk said, ⟳ by its handle',
+    'review_big': 'the review of 2026-11-28 (tests/review_1128_big.py): odd dumps read as they are needed against the whole reader and sva vcd --codes, B-01 … B-17',
+    'review_lazy': 'the review of 2026-11-28 (tests/review_1128_lazy.py): every feature on a page-lazy VCD as on the whole read, the walk, the signals pane',
+    'review_window': 'the review of 2026-11-28 (tests/review_1128_window*.py): the waves\' window: Follow, two windows, ⟳, storage, settings, errors, FST',
     'pageshot': 'tools/pageshot.py: a PNG per view and theme of a page in a headless Chromium, the manifest, a view by key, a view not there',
     'markup': 'markup on the waves: a bookmark lifted under its signal, its label by the circle, {dt} / {cycles} in arrow labels, spans; the SVG the same',
     'bookmark_view': 'going to a bookmark: the rows scrolled as when it was made, its time bookmarkLeft from the left (1–9, ]m, Markers…, the command)',
@@ -13116,6 +13235,12 @@ def main():
         run('big_vcd', big_vcd, b, build)
         run('window', new_window, b, build)
         run('fst_page', fst_page, b, build)
+        run('dump_picker', dump_picker, b, build)
+        run('review_big', review_script, b, build, 'review_1128_big.py')
+        run('review_lazy', review_script, b, build, 'review_1128_lazy.py')
+        run('review_window', review_script, b, build, 'review_1128_window.py', 'review_1128_window2.py')
+        if 'browsers' in ONLY:   # (asked only: make browsers; Firefox and WebKit are not what the gate installs)
+            run('browsers', review_script, b, build, 'other_browsers.py')
         run('readers', readers, b, build)
         run('vscode_config', vscode_config, b, build)
         run('vscode', vscode_tab, b, build)

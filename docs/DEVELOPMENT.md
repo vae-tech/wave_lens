@@ -79,6 +79,9 @@ tests/
   unit/                       the Python unit tests of the tools (make unit: unittest, standard library); vcd/: small VCDs
                               of what simulators write (real, string, event, escaped names, VHDL values, comments …)
   smoke.py                    behaviour checks in headless Chromium (make smoke)
+  review_1128_*.py            the checks of the review of 2026-11-28 (large dumps in the page, the window, the pane): each runs
+                              alone, smoke runs them as its sections review_big, review_lazy, review_window
+  other_browsers.py           the page in Firefox and WebKit (make browsers; not in make check)
   vscode_e2e.py               the VS Code extension in a real VS Code (make vscode-e2e; WSL: the Windows one)
   mcp_bench.py                what the MCP server saves an agent: tasks with known answers, agents with and without it
   sva/                        the SVA corpus: *.sv with every construct, err_*.sv with annotated errors, golden/;
@@ -113,7 +116,7 @@ What each part needs:
 | the SystemVerilog style | verible (`make fmt`) and Verilator (`make lint`) |
 
 ```sh
-make check                  # the gate before a commit: wavelens.js current, its sources ≤ 160 columns and no key of WaveView twice, the committed sva.wasm.js the build of sva/, every page smoke needs, sva-test and unit (WAVELENS_STRICT: a test lacking what the gate builds fails, the engine's goldens over the examples too), sva-verify, mcp-bench, smoke STRICT=1, shots-check
+make check                  # the gate before a commit: wavelens.js current, its sources ≤ 160 columns and no key of WaveView twice, the committed sva.wasm.js the build of sva/, every page smoke needs, sva-test and unit (WAVELENS_STRICT: a test lacking what the gate builds fails, the engine's goldens over the examples too), sva-verify, mcp-bench, smoke STRICT=1, shots-check, guide-shots-check
 make unit                   # tests/unit: the tools on small VCDs of what simulators write (standard library; 566 tests, 5.5 min with the tree on /mnt/c, measured 2026-11-06), the slowest and the skips said
 make unit-bless             # rewrite tests/unit/golden (the bytes wavejson.py and vcd2wavedrom.py write for the fixtures, the public names of api.txt) after a meant change of them: read the diff
 make mcp-bench              # tools/wavemcp.py on the benchmark tasks by a script (answers checked); AGENT=claude|codex: agents
@@ -121,10 +124,11 @@ make wavelens               # wavelens/wavelens.js from wavelens/src/*.js (after
 make demo examples html     # rebuild docs/demo_waves.js, the example pages, the demo page
 make smoke                  # tests/smoke.py: every page in light and dark, checks by section (--list), PNGs in BUILD/shots
 make smoke ONLY=find,sva_bind   # some sections (python3 tests/smoke.py --list: with each one's last time, BUILD/smoke/times.json); STRICT=1: a skip fails
+make browsers               # wavelens/viewer.html in Firefox and WebKit (tests/other_browsers.py, smoke's section browsers, asked only; not in make check): a browser not installed is skipped (python3 -m playwright install firefox webkit; WebKit's libraries: sudo python3 -m playwright install-deps webkit)
 make shots                  # tests/shots.py: docs/img/*.png, dark theme, and tests/visual/*.png (--set visual: white, 420 px, an FSM's details, a scale of 2) (after make examples; ~20 s, see below)
 make shots-check            # both into BUILD/img and BUILD/visual, compared with the committed ones by tests/pngdiff.py: a picture that changed (more than 48 pixels by more than 32 of 255 from the pixel there and the 8 around it: text a pixel off is the same) or one made and not committed fails, its difference in BUILD/*/diff
 make guide-shots            # tests/guide_shots.py: docs/guides/img/*.png (after make examples; ONLY=gaps,sva: those guides)
-make guide-shots-check      # the same into BUILD/guide-img, compared with docs/guides/img by tests/pngdiff.py (vscode-fsm.png made by hand: skipped; ONLY=: those guides' only); not in make check
+make guide-shots-check      # the same into BUILD/guide-img, compared with docs/guides/img by tests/pngdiff.py (vscode-fsm.png made by hand: skipped; ONLY=: those guides' only); in make check (review 2026-11-28 T-14: twelve went stale unseen)
 make vsix                   # tools/mkvsix.py: BUILD/wavelens.vsix, its copy wavelens-<version>.vsix (the extension, the viewer, the static sva); make check builds it
 make vscode-e2e             # tests/vscode_e2e.py: the extension in a real VS Code (INSTALLED: python3 tests/vscode_e2e.py --installed)
 make sva-build              # the SVA engine (needs cargo + the wasm32 target): the sva CLI, wavelens/sva.wasm.js, wavelens/fst.wasm.js

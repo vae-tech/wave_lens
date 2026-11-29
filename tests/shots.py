@@ -30,6 +30,21 @@ PLEX = '''(() => { const c = document.createElement('canvas').getContext('2d'), 
     return ['IBM Plex Sans', 'IBM Plex Mono'].filter(n => w(`16px "${n}", serif`) === w('16px serif')); })()'''
 
 
+# the fonts in before a shot: the pages load Google Fonts' stylesheet in the way of nothing (media="print", made "all" by
+# its onload: review 2026-11-28 B-34), so document.fonts.ready alone can come before the fonts are even asked for (a
+# picture in the fallback letters now and then: cocotb-whole.png). Wait for every such stylesheet to be in, load the faces
+# the pages use, then fonts.ready. Offline the stylesheet never comes: 15 s, then the PLEX check says it.
+FONTS_IN = """async () => { const end = Date.now() + 15000;
+  while (document.querySelector('link[rel~="stylesheet"][media="print"]') && Date.now() < end) await new Promise(r => setTimeout(r, 50));
+  await Promise.all(['400 13px "IBM Plex Sans"', '600 13px "IBM Plex Sans"', '700 13px "IBM Plex Sans"', '400 12px "IBM Plex Mono"',
+    '600 12px "IBM Plex Mono"'].map(f => document.fonts.load(f).catch(() => null)));
+  await document.fonts.ready; }"""
+
+
+def fonts_in(page):
+    page.evaluate(FONTS_IN)
+
+
 def settle(page):
     """Two animation frames: the viewers draw in requestAnimationFrame, the shot comes after it."""
     page.evaluate('new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
@@ -43,7 +58,7 @@ def open_page(browser, path, scheme='dark', height=900, width=1280, scale=1):
     page.on('pageerror', lambda e: errors.append(f'{path.name}: {e}'))
     page.goto(path.as_uri())
     page.wait_for_load_state('networkidle')
-    page.evaluate('document.fonts.ready')
+    fonts_in(page)
     missing = page.evaluate(PLEX)
     if missing:
         sys.exit(f'shots: {", ".join(missing)} not available (offline?): the PNGs would differ from the committed ones. '
@@ -121,7 +136,7 @@ def main():
         loc.page.evaluate('document.activeElement && document.activeElement.blur()')   # no focus ring in the picture
         loc.page.mouse.move(0, 0)                                                         # no hover
         # a face the page asks for only when its text shows (a <select>'s): loaded before the picture, not half way
-        loc.page.evaluate('document.fonts.ready'); settle(loc.page)
+        fonts_in(loc.page); settle(loc.page)
         if upto:   # from the top of loc down to the top of another element (the waves without the lists under them)
             loc.scroll_into_view_if_needed()
             box, end = loc.bounding_box(), upto.bounding_box()

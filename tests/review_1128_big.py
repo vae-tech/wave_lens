@@ -323,6 +323,25 @@ def _(page):
     return ok, json.dumps(r)
 
 
+@check('the end of the file read from inside a long $comment (no $word in it): the walk gives the dump\'s last time, the guess said')   # T-04, A-05
+def _(page):
+    vcd = H + B + '#50\n$comment ' + 'w ' * 50000 + '#999999 ' + 'w ' * 1000 + '$end\n#60\n1!\n'
+    r = page.evaluate("async ([b]) => { const f = await T.I.bigVcd(T.F(b)), B = f.wlBig; await B.ready; return [B.t1, B.t1Was ?? null]; }", [b64(vcd)])
+    return r == [60, 999999], f'[the last time after the walk, the guess before it] {r}, want [60, 999999]'
+
+
+@check('a window of a few pieces makes room for them in a full cache: the window of now stays held')   # T-04
+def _(page):
+    data, _ = w_dump(2000)   # (about 20 kB: some 80 pieces, the cache holds 8)
+    r = page.evaluate("""async ([b]) => { const I = T.I, keep = I.BIG.cache; I.BIG.piece = 257; I.BIG.cache = 2048;
+      try { const f = await I.bigVcd(T.F(b)), B = f.wlBig; await B.ready; const last = B.pieces.length - 1, full = B.held;
+        // (the last piece is short: the walk may hold it; the three before it are full ones it had no room for)
+        await f.wlLoad(['!'], { from: B.pieces[last - 3].t * B.unit, to: B.t1 * B.unit, lod: 100, keep: 16384 });
+        return { pieces: B.pieces.length, full, held: B.held, last: [1, 2, 3].every(i => B.cache.has(last - i)) };
+      } finally { I.BIG.cache = keep; I.BIG.piece = 4 << 20; } }""", [b64(data)])
+    return r['last'] and r['held'] <= 2048 and r['pieces'] > 10, json.dumps(r)
+
+
 # ---- the bugs of the review (expected to fail until fixed)
 
 @check('a vector glued to its code (Questa) when a longer code ends the same way: the code of its width')  # B-01, fixed
@@ -405,10 +424,11 @@ def _(page):
     return rows_same(page, H.replace('1ns', '1as') + B, (64,))
 
 
-@check('a time that is no whole number (#1.5): read as the whole reader does, or refused at once; never "time goes back"')  # B-15, fixed
+@check('a time that is no whole number (#1.5): refused as the whole reader and the CLI refuse it; never "time goes back"')  # B-15, fixed
 def _(page):
     r = page.evaluate('([b, p]) => T.rows(b, p)', [b64(H + '#0\n0!\n#1.5\n1!\n#3\n0!\n'), 64])
-    return r['same'] is True or bool(r['berr']), f'the whole reader: {r["werr"] or "reads it"}; the walk: {r["walk"]}'
+    said = lambda x: 'is not a time' in (x or '')
+    return r['same'] is True or bool(r['berr']) or (said(r['werr']) and said(r['walk'])), f'the whole reader: {r["werr"] or "reads it"}; the walk: {r["walk"]}'
 
 
 @check('an id code that is no ASCII: its changes read')  # B-16, fixed
@@ -429,7 +449,7 @@ def _(page):
     data, _ = w_dump(600)   # (a walk of some seconds at this piece size)
     r = page.evaluate("""async ([b]) => { const I = T.I; WaveLens.configure({ lazyOpen: 0 }); I.BIG.piece = 16;
       try { let v = await WaveLens.views()[0].openDump(T.F(b, 'busy.vcd')); await v.ready;
-        const walking = v.root.wlBig && v.root.wlBig.ms == null;
+        const walking = v.dumpBig && v.dumpBig.ms == null;
         await v.openDump(new File(['no FST at all, 40 bytes of text and more'], 'bad.fst'));   // refused: the view stays
         v = WaveLens.views()[0]; await v.need(v.M.rows);
         return { walking, lazy: v.lazy, title: v.opts.title, unread: v.M.rows.filter(r => r.type === 'sig').map(r => r.unread || (r.lazy ? 'lazy' : null)) };

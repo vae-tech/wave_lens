@@ -23,7 +23,7 @@ def big_vcd(seed, steps, sigs=60):
     return '\n'.join(out) + '\n'
 ROW = """(async v => { const r = v.M.rows.find(x => x.full === 'tb.m3.s14'); await v.need([r]); const s = v.opts.dumpSrc;
   return { changes: r.tr.length, last: r.tr.length ? r.tr[r.tr.length - 1].t : null, src: [s.file.name, s.file.size, !!s.file.wlLazy], lazy: !!v.lazy,
-    pieces: v.root.wlBig ? v.root.wlBig.pieces.length : null, log: [...document.querySelectorAll('.ll')].map(e => e.textContent.slice(0, 140)).slice(-3) }; })"""
+    pieces: v.dumpBig ? v.dumpBig.pieces.length : null, log: [...document.querySelectorAll('.ll')].map(e => e.textContent.slice(0, 140)).slice(-3) }; })"""
 tmp = pathlib.Path(tempfile.mkdtemp(prefix='wl-win2-'))
 bad = 0
 try:
@@ -34,7 +34,7 @@ try:
         page.goto((ROOT / 'wavelens/viewer.html').as_uri()); page.wait_for_function('window.WaveLens && WaveLens.views().length')
         page.evaluate("WaveLens.configure({ lazyOpen: 0, modulesOpen: false }); WaveLens.internal.BIG.piece = 2000")
         page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(f))
-        page.wait_for_function(f'{V0}.root.wlBig && {V0}.lazy && {V0}.root.wlBig.ms != null', timeout=120000)
+        page.wait_for_function(f'{V0}.dumpBig && {V0}.lazy && {V0}.dumpBig.ms != null', timeout=120000)
         o = page.evaluate(f'{ROW}({V0})')
         cond = f'window.WaveLens && WaveLens.views().length && {V0}.lazy && {V0}.M.rows.length > 10'
         with ctx.expect_page() as pi: page.evaluate(f'({V0}.openWindow(), 0)')

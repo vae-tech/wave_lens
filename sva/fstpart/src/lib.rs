@@ -14,6 +14,27 @@ pub type Seed<'a> = dyn FnMut(u64, Option<&[usize]>) -> Frame + 'a;
 /// A block's start and the bytes of some signals in its frame (`frame_at`); None: none to start from.
 pub type Frame = Option<(u64, Vec<Vec<u8>>)>;
 
+/// Whether an FST's first block is the header block fst-reader takes it for (type 0, 329 bytes, the endian test e): a
+/// damaged one is an error here, said, where fst-reader asserts and panics (a trap in the page's WebAssembly: review
+/// 2026-11-28 A-04). `r` at the file's start; left at its start.
+pub fn fst_sane<R: Read + Seek>(r: &mut R) -> Result<(), String> {
+    let mut b = [0u8; 33];
+    let got = r.read(&mut b).and_then(|n| if n < b.len() { r.read_exact(&mut b[n..]).map(|_| ()) } else { Ok(()) });
+    r.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
+    let bad = |what: &str| Err(format!("not an FST the reader can read (damaged or cut short?): {what}"));
+    if got.is_err() {
+        return bad("shorter than its header");
+    }
+    if b[0] != 0 || u64::from_be_bytes(b[1..9].try_into().unwrap()) != 329 {
+        return bad("no header block first");
+    }
+    let e: [u8; 8] = b[25..33].try_into().unwrap();
+    if f64::from_le_bytes(e) != std::f64::consts::E && f64::from_be_bytes(e) != std::f64::consts::E {
+        return bad("its header's endian test is not e");
+    }
+    Ok(())
+}
+
 /// The VCD id code of signal `index` (an FST handle less one): base 94 over the printable characters `!`..`~`, as
 /// fst2vcd numbers its handles.
 pub fn code(index: usize) -> String {
@@ -801,4 +822,52 @@ pub fn frame_at<R: Read + Seek>(mut f: &mut R, len: u64, t: u64, wanted: Option<
         return None;
     }
     Some((start, wanted.iter().map(|&h| frame[place[h]..place[h] + lens[h] as usize].to_vec()).collect()))
+}
+
+#[cfg(test)]
+mod tests {
+    //! The crate's own rules (review 2026-11-28 A-04: it had no test; the CLI and the page are compared with each other
+    //! over it, so a rule wrong here is wrong on both sides alike).
+    use super::*;
+
+    #[test]
+    fn codes_are_fst2vcd_s_and_read_back() {
+        assert_eq!((code(0), code(93), code(94), code(94 + 94 * 94)), ("!".into(), "~".into(), "!!".into(), "!!!".into()));
+        for i in [0, 1, 93, 94, 95, 8835, 8836, 1 << 20, 123_456_789] {
+            assert_eq!(index_of(&code(i)), Some(i), "{i}");
+        }
+        assert_eq!(index_of(""), None);
+        assert_eq!(index_of("a b"), None);
+        assert_eq!(index_of(&"~".repeat(40)), None);   // past usize: none, no overflow
+    }
+
+    #[test]
+    fn strings_reals_and_timescales_as_fst2vcd_writes_them() {
+        assert_eq!(escape(b"go on"), "go\\040on");
+        assert_eq!(escape("é?\n".as_bytes()), "\\303\\251\\?\\n");
+        assert_eq!((real(0.0), real(-0.0), real(1.5), real(f64::NAN), real(f64::NEG_INFINITY)),
+                   ("0".into(), "-0".into(), "1.5".into(), "nan".into(), "-inf".into()));
+        assert_eq!(real(1e16), "1e+16");
+        assert_eq!((real(1e-5), real(0.1), real(1.0 / 3.0)), ("1e-05".into(), "0.1".into(), "0.3333333333333333".into()));
+        assert_eq!((fst_timescale(-12), fst_timescale(-9), fst_timescale(-8)), ("1ps".into(), "1ns".into(), "10ns".into()));
+        assert_eq!((units(1000, 1000.0), units(7, 1e-3), units(999, 1000.0)), (1, 7000, 0));
+    }
+
+    #[test]
+    fn a_damaged_start_is_said_not_read() {
+        let mut ok = vec![0u8; 338];
+        ok[1..9].copy_from_slice(&329u64.to_be_bytes());
+        ok[25..33].copy_from_slice(&std::f64::consts::E.to_le_bytes());
+        assert!(fst_sane(&mut std::io::Cursor::new(ok.clone())).is_ok());
+        let mut be = ok.clone();
+        be[25..33].copy_from_slice(&std::f64::consts::E.to_be_bytes());
+        assert!(fst_sane(&mut std::io::Cursor::new(be)).is_ok());
+        for (k, mut b) in [ok[..20].to_vec(), ok.clone(), ok.clone(), ok.clone(), b"$date x $end".to_vec()].into_iter().enumerate() {
+            if k == 1 { b[0] = 1; }
+            if k == 2 { b[8] ^= 1; }
+            if k == 3 { b[30] ^= 0x40; }
+            let e = fst_sane(&mut std::io::Cursor::new(b)).unwrap_err();
+            assert!(e.starts_with("not an FST the reader can read"), "{k}: {e}");
+        }
+    }
 }

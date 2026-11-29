@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use fst_reader::FstReader;
-use sva_fstpart::{fst_text, frame_at, index_of, Lod, Part};
+use sva_fstpart::{fst_sane, fst_text, frame_at, index_of, Lod, Part};
 
 #[cfg(target_arch = "wasm32")]
 #[link(wasm_import_module = "env")]
@@ -19,8 +19,19 @@ extern "C" {
     fn fst_read(off: f64, len: u32, dst: *mut u8) -> u32;
 }
 #[cfg(not(target_arch = "wasm32"))]
-unsafe fn fst_read(_off: f64, _len: u32, _dst: *mut u8) -> u32 {
-    0   // (a host build: nothing to read; the tests read through `Bytes`)
+thread_local! {
+    /// A host build (the tests): the bytes of the "File" that `fst_read` reads, as the page's Worker reads its File.
+    static HOST: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+#[cfg(not(target_arch = "wasm32"))]
+unsafe fn fst_read(off: f64, len: u32, dst: *mut u8) -> u32 {
+    HOST.with(|h| {
+        let h = h.borrow();
+        let a = (off as usize).min(h.len());
+        let b = a.saturating_add(len as usize).min(h.len());
+        std::ptr::copy_nonoverlapping(h[a..b].as_ptr(), dst, b - a);
+        (b - a) as u32
+    })
 }
 
 thread_local! {
@@ -89,6 +100,7 @@ fn answer(r: Result<Vec<u8>, String>) -> *const u8 {
 /// A part of an FST of `len` bytes read by `open` (a new reader at its start each time it is called) as VCD text, as the
 /// CLI's `sva vcd` writes it: opened without its table of times unless its header has no span (`open_fst` of the CLI).
 pub fn part<R: Read + Seek, F: Fn() -> R>(open: F, len: u64, part: &Part) -> Result<Vec<u8>, String> {
+    fst_sane(&mut open())?;
     let light = FstReader::open(BufReader::with_capacity(1 << 16, open())).map_err(|e| e.to_string())?;
     let h = light.get_header();
     let mut r = if h.end_time > h.start_time { light } else {
@@ -138,6 +150,8 @@ mod tests {
         let build = std::env::var("BUILD").map(std::path::PathBuf::from).unwrap_or_else(|_| root.join("out"));
         let exe = build.join("sva-target/release/sva");
         if !exe.exists() {
+            // (make check builds it first and sets WAVELENS_STRICT: there a missing CLI is a failure, not a skip)
+            assert!(std::env::var_os("WAVELENS_STRICT").is_none(), "no {}: make sva-build", exe.display());
             eprintln!("no {}: skipped", exe.display());
             return;
         }
@@ -168,9 +182,60 @@ mod tests {
         assert_eq!(part(open, len, &Part::Header).unwrap(), run(&["vcd", f, "--header"], ""));
         let codes: HashSet<usize> = ["!", "\"", "#"].iter().filter_map(|c| index_of(c)).collect();
         assert_eq!(part(open, len, &Part::Codes(codes.clone())).unwrap(), run(&["vcd", f, "--codes", "-"], "! \" #"));
-        let lod = Lod { want: codes, from: Some(5_000_000), to: Some(12_000_000), n: 64, keep: 100 };
+        let lod = Lod { want: codes.clone(), from: Some(5_000_000), to: Some(12_000_000), n: 64, keep: 100 };
         assert_eq!(part(open, len, &Part::Lod(lod)).unwrap(),
             run(&["vcd", f, "--codes", "-", "--from", "5000000", "--to", "12000000", "--lod", "64", "--keep", "100"], "! \" #"));
+        // the same through the C ABI the page calls (fst_alloc, fst_codes, fst_result_len; fst_read from HOST): the codes as
+        // text, -1 for no time, lod 0 for no window, keep 0 for the default (review 2026-11-28 A-04)
+        assert_eq!(abi(&bytes, None), run(&["vcd", f, "--header"], ""));
+        assert_eq!(abi(&bytes, Some(("! \" #", -1.0, -1.0, 0, 0))), run(&["vcd", f, "--codes", "-"], "! \" #"));
+        assert_eq!(abi(&bytes, Some(("! \" #", 5_000_000.0, 12_000_000.0, 64, 100))),
+            run(&["vcd", f, "--codes", "-", "--from", "5000000", "--to", "12000000", "--lod", "64", "--keep", "100"], "! \" #"));
+        assert_eq!(abi(&bytes, Some(("\"", -1.0, -1.0, 32, 0))),
+            run(&["vcd", f, "--codes", "-", "--lod", "32"], "\""));
+        // damaged FSTs (cut short anywhere, a byte of its header block changed): an answer or an error, never a panic (in the
+        // page panic = "abort": a trap, the Worker's reader lost). A byte changed deeper (a block of values) can still panic
+        // in fst-reader 0.17.1 (reader.rs:818, an index out of bounds): the CLI says it (catch_unwind in main), the page
+        // says a trap as a damaged FST and makes a new reader (big.js bigFstWorker); not this test's to hold.
+        let mut cases: Vec<Vec<u8>> = [0, 1, 8, 32, 100, 200, 330, bytes.len() / 4, bytes.len() / 2, bytes.len() - 1].iter()
+            .map(|&n| bytes[..n.min(bytes.len())].to_vec()).collect();
+        for i in (0..338.min(bytes.len())).step_by(3) {
+            let mut b = bytes.clone();
+            b[i] ^= 0xa5;
+            cases.push(b);
+        }
+        let mut bad = Vec::new();
+        // (each case's panic said below, not as it comes; FSTWASM_SAY=1: as it comes, where it is)
+        std::panic::set_hook(Box::new(|i| if std::env::var_os("FSTWASM_SAY").is_some() { eprintln!("{i}") }));
+        for (k, b) in cases.iter().enumerate() {
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let open = || std::io::Cursor::new(b.clone());
+                let _ = part(open, b.len() as u64, &Part::Header);
+                let _ = part(open, b.len() as u64, &Part::Codes(codes.clone()));
+            }));
+            if r.is_err() {
+                bad.push(k);
+            }
+        }
+        let _ = std::panic::take_hook();
+        assert!(bad.is_empty(), "damaged cases that panic: {bad:?} of {}", cases.len());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An answer of the C ABI over `bytes` as the File: the header (None), or the codes with from, to, lod, keep.
+    fn abi(bytes: &[u8], codes: Option<(&str, f64, f64, u32, u32)>) -> Vec<u8> {
+        HOST.with(|h| *h.borrow_mut() = bytes.to_vec());
+        let len = bytes.len() as f64;
+        let p = match codes {
+            None => fst_header(len),
+            Some((c, from, to, lod, keep)) => unsafe {
+                let q = fst_alloc(c.len());
+                std::ptr::copy_nonoverlapping(c.as_ptr(), q, c.len());
+                let r = fst_codes(len, q, c.len(), from, to, lod, keep);
+                fst_free(q, c.len());
+                r
+            },
+        };
+        unsafe { std::slice::from_raw_parts(p, fst_result_len()).to_vec() }
     }
 }

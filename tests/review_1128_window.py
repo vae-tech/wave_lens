@@ -253,23 +253,23 @@ def walk_window(t):
     the pieces walked so far are taken as the whole walk)."""
     f = t.tmp / 'walk.vcd'; f.write_text(big_vcd(3, 4000))
     page = t.viewer(lazy=0, piece=2000)
-    t.open(page, f, cond=f'{V0}.root.wlBig && {V0}.lazy')
-    at = page.evaluate(f'(B => [B.pieces.length, B.ms == null])({V0}.root.wlBig)')
+    t.open(page, f, cond=f'{V0}.dumpBig && {V0}.lazy')
+    at = page.evaluate(f'(B => [B.pieces.length, B.ms == null])({V0}.dumpBig)')
     w = t.window(page, f"(v => v.openWindow(v.M.rows.filter(r => r.full === 'tb.m3.s14')))({V0})", cond=f"window.WaveLens && WaveLens.views().length && !!{ROW}({V0})")
-    page.wait_for_function(f'{V0}.root.wlBig.ms != null', timeout=int(120000 * SCALE))
+    page.wait_for_function(f'{V0}.dumpBig.ms != null', timeout=int(120000 * SCALE))
     page.evaluate(f"(async () => {{ const v = {V0}; await v.need([v.M.rows.find(x => x.full === 'tb.m3.s14')]); }})()")
     page.wait_for_function(f'!!{ROW}({V0})'); wait(w, 800)
     a, b = page.evaluate(f'{ROW}({V0})'), w.evaluate(f'{ROW}({V0})')
-    wb = w.evaluate(f'(B => [B.pieces.length, B.ms])({V0}.root.wlBig)')
+    wb = w.evaluate(f'(B => [B.pieces.length, B.ms])({V0}.dumpBig)')
     if not at[1]:
         skip('walk_window', 'the walk had ended before the window was asked'); w.close(); page.close(); return
     check('walk_window', a == b, f'asked with {at[0]} pieces walked: tb.m3.s14 [changes, the last at] in the opener {a}, in the window {b} (its pieces, ms {wb}), nothing said')
     w.close()
     # the walk done: the window takes its notes (no second walk) and reads the same
-    n = page.evaluate(f'{V0}.root.wlBig.pieces.length')
+    n = page.evaluate(f'{V0}.dumpBig.pieces.length')
     w = t.window(page, f"(v => v.openWindow(v.M.rows.filter(r => r.full === 'tb.m3.s14')))({V0})", cond=f"window.WaveLens && WaveLens.views().length && !!{ROW}({V0})")
     b = w.evaluate(f'{ROW}({V0})')
-    check('walked_window', a == b and w.evaluate(f'{V0}.root.wlBig.pieces.length') == n, f'{a} {b}')
+    check('walked_window', a == b and w.evaluate(f'{V0}.dumpBig.pieces.length') == n, f'{a} {b}')
     w.close()
     # the file changed on disk: the window says it cannot read it (B-25: "reading …" for ever)
     time.sleep(1.1); f.write_text(big_vcd(4, 4000))
@@ -288,12 +288,12 @@ def failed_open(t):
     f = t.tmp / 'walk2.vcd'; f.write_text(big_vcd(5, 4000))
     for name, other, data in (('failed_open_keeps_walk', 'none.fst', b'not an fst at all\n' * 50), ('failed_vcd_keeps_walk', 'none.vcd', b'no header here\n' * 50)):
         page = t.viewer(lazy=0, piece=2000)
-        t.open(page, f, cond=f'{V0}.root.wlBig && {V0}.lazy')
-        page.evaluate(f'window.__B = {V0}.root.wlBig')
+        t.open(page, f, cond=f'{V0}.dumpBig && {V0}.lazy')
+        page.evaluate(f'window.__B = {V0}.dumpBig')
         early = page.evaluate('window.__B.ms == null')
         (t.tmp / other).write_bytes(data)
         page.locator(INP).first.set_input_files(str(t.tmp / other)); wait(page, 1500)
-        x = page.evaluate(f"[{V0}.opts.title, window.__B.stopped, {V0}.root.wlBig === window.__B, {V0}.root.querySelector('.bar .toast').textContent.slice(0, 60)]")
+        x = page.evaluate(f"[{V0}.opts.title, window.__B.stopped, {V0}.dumpBig === window.__B, {V0}.root.querySelector('.bar .toast').textContent.slice(0, 60)]")
         r = page.evaluate(f"""(async () => {{ const v = {V0}, rows = v.M.rows.filter(r => r.type === 'sig' && r.lazy).slice(0, 2);
           try {{ await Promise.race([v.need(rows), new Promise((_, no) => setTimeout(() => no(new Error('no answer in 15 s')), 15000))]); }} catch (e) {{ return 'need: ' + e.message; }}
           return rows.map(r => (r.lazy ? 'not read: ' + (r.unread || '') : 'read')).join(', '); }})()""")
@@ -307,11 +307,11 @@ def small_over_big(t):
     """A small VCD (read whole) opened over a large one being walked: the walk of the dump no longer shown stops (B-10)."""
     f = t.tmp / 'walk3.vcd'; f.write_text(big_vcd(6, 4000))
     page = t.viewer(lazy=0, piece=2000)
-    t.open(page, f, cond=f'{V0}.root.wlBig && {V0}.lazy')
-    page.evaluate(f'window.__B = {V0}.root.wlBig; WaveLens.configure({{ lazyOpen: 64 }})')
+    t.open(page, f, cond=f'{V0}.dumpBig && {V0}.lazy')
+    page.evaluate(f'window.__B = {V0}.dumpBig; WaveLens.configure({{ lazyOpen: 64 }})')
     early = page.evaluate('window.__B.ms == null')
     t.open(page, small_file(t)); n0 = page.evaluate('window.__B.pieces.length'); wait(page, 700)
-    x = page.evaluate(f'[window.__B.stopped, window.__B.pieces.length, window.__B.ms != null, {V0}.root.wlBig === window.__B]')
+    x = page.evaluate(f'[window.__B.stopped, window.__B.pieces.length, window.__B.ms != null, {V0}.dumpBig === window.__B]')
     if not early:
         skip('walk_stopped_by_small', 'the walk had ended before the second Open')
     else:
@@ -328,7 +328,7 @@ def fst(t):
     v.write_text(big_vcd(7, 1500))
     subprocess.run([str(exe), 'fst', str(v), '--no-types', '-q', '--out', str(f)], check=True)
     page = t.viewer(lazy=False)
-    t.open(page, f, cond=f'{V0}.lazy && !!{V0}.root.wlFst')
+    t.open(page, f, cond=f'{V0}.lazy && !!{V0}.dumpFst')
     codes = ['!', '"', '0', 'A']
     bad = []
     for win in (None, {'from': 0, 'to': 3000000, 'lod': 8, 'keep': 3}, {'from': 0, 'lod': 8, 'keep': 3}, {'to': 2000000, 'lod': 16, 'keep': 1},
@@ -351,7 +351,7 @@ def fst(t):
     w.close()
     # a small VCD opened over the FST: the FST's Worker (and the memory of its reader) goes (B-29)
     t.open(page, small_file(t)); wait(page, 300)
-    check('fst_worker_ended', len(page.workers) == 0, f'small.vcd shown over g.fst: Workers of the page {len(page.workers)}, the element\'s wlFst still set: {page.evaluate(V0 + ".root.wlFst != null")}')
+    check('fst_worker_ended', len(page.workers) == 0, f'small.vcd shown over g.fst: Workers of the page {len(page.workers)}, the element\'s wlFst still set: {page.evaluate(V0 + ".dumpFst != null")}')
     # files that are no FST: said so, the view stays; a reader that panics says more than "unreachable" (B-30)
     said, n0 = {}, len(page.workers)
     for name, data in (('text.fst', b'hello, not an fst\n' * 200), ('empty.fst', b''), ('zeros.fst', bytes(5000)), ('half.fst', f.read_bytes()[:f.stat().st_size // 2])):

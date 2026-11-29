@@ -1,0 +1,15 @@
+{
+ "signal": [
+  ["tb",
+    {"name": "st", "width": 32, "wave": "====", "data": ["0", "1", "2", "3"], "tv": [[0, "00000000"], [5000, "00000001"], [10000, "00000002"], [15000, "00000003"]], "radix": "signed", "path": "tb.st"},
+    {"name": "bit", "width": 1, "wave": "0.1.", "tv": [[0, "0"], [10000, "1"]], "path": "tb.bit"},
+    {"name": "low", "width": 1, "wave": "1..0", "tv": [[0, "1"], [15000, "0"]], "path": "tb.low"},
+    {"name": "st3", "width": 3, "wave": "x...", "tv": [[0, "x"]], "path": "tb.st3"},
+    {"name": "w31", "width": 31, "wave": "x=..", "data": ["0x00000002"], "tv": [[0, "x"], [5000, "00000002"]], "path": "tb.w31"}
+  ]
+ ],
+ "head": {"text": "glued_clash.vcd"},
+ "time": {"t0": 0, "t1": 20000, "cycle": 5000, "unit": "ps"},
+ "config": {"hscale": 1},
+ "meta": {"waves": "glued_clash.vcd", "tool": "wavelens reader", "mode": "exact", "from_ps": 0, "to_ps": 20000}
+}

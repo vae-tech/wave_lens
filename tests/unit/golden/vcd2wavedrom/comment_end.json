@@ -1,0 +1,11 @@
+{
+ "signal": [
+  ["tb",
+    {"name": "a", "width": 1, "wave": "010", "tv": [[0, "0"], [10000, "1"], [20000, "0"]], "path": "tb.a"}
+  ]
+ ],
+ "head": {"text": "comment_end.vcd"},
+ "time": {"t0": 0, "t1": 30000, "cycle": 10000, "unit": "ps"},
+ "config": {"hscale": 1},
+ "meta": {"waves": "comment_end.vcd", "tool": "wavelens reader", "mode": "exact", "from_ps": 0, "to_ps": 30000}
+}

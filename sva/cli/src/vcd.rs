@@ -74,7 +74,8 @@ fn seed_of(path: &str) -> impl FnMut(u64, Option<&[usize]>) -> sva_fstpart::Fram
 /// An FST opened for a part: without its table of times when the part needs none (a header, codes, a window: the
 /// header's first and last times), unless the header has no span (one time step, or an FST its writer did not finish:
 /// its times then from the table).
-fn open_fst(f: std::io::BufReader<std::fs::File>, path: &str, light: bool) -> Result<FstReader<std::io::BufReader<std::fs::File>>, String> {
+fn open_fst(mut f: std::io::BufReader<std::fs::File>, path: &str, light: bool) -> Result<FstReader<std::io::BufReader<std::fs::File>>, String> {
+    sva_fstpart::fst_sane(&mut f).map_err(|e| format!("{path}: {e}"))?;
     if light {
         let r = FstReader::open(f).map_err(|e| e.to_string())?;
         let h = r.get_header();

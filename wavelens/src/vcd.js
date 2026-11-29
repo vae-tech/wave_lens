@@ -19,8 +19,44 @@
 // opts.only (Compare…): the variables whose path, or the last part of it, is in this Set, the rest left out; no count of the
 // changes first (no budget: the body read once); opts.from / to: of the changes before `from` the last one kept, none
 // after `to`.
-const VCD_END = /\s\$end(?=\s|$)/g;   // the $end of a section in the body
 const VCD_UNIT = { s: 1e12, ms: 1e9, us: 1e6, ns: 1e3, ps: 1, fs: 1e-3, as: 1e-6, zs: 1e-9 };
+
+/* ---------------- the words of a VCD: one rule for the page's two readers ---------------- */
+// vcdRead's step (a text) and big.js's bigScan, bigFirstTime, bigLastTime (the bytes of a File, read as they are needed) read the body with
+// these; they had a copy each and the copies went apart (review 2026-11-28 A-01: B-01, B-14, B-15, B-17, B-35). A reader
+// gives at(k): the character code at k (a string's charCodeAt, a byte array's [k]). The rules are sva vcd's and
+// tools/dumpscan.py's (smoke readers and big_vcd compare them on every fixture).
+// a $keyword of the body that is a word of its own; any other opens a section ($comment …) that goes to its $end
+const VCD_WORDS = new Set(['$dumpvars', '$dumpall', '$dumpon', '$dumpoff', '$end']);
+const vcdOpens = kw => !VCD_WORDS.has(kw);
+// the $end of a section from i on: "$end" a word of its own (white space or the start before it, white space or the end
+// after it: not x$end, not $endmodule) -> its index, -1: none before n
+function vcdEndOf(at, i, n) {
+  for (let e = i; e + 4 <= n; e++) {
+    if (at(e) === 36 && at(e + 1) === 101 && at(e + 2) === 110 && at(e + 3) === 100 && (e === 0 || at(e - 1) <= 32) &&
+      (e + 4 === n || at(e + 4) <= 32)) return e;
+  }
+  return -1;
+}
+// a #time word -> its time in the dump's unit, NaN: no time (#1e1, #1.5, a "#" alone; a reader says it, or leaves a "#"
+// that is the file's last word out: cut off where a time begins)
+const VCD_TIME = /^#\d+$/;
+const vcdTime = w => (VCD_TIME.test(w) ? Number(w.slice(1)) : NaN);
+// $timescale's text, its white space taken out ("10ns", "1 ps") -> one step in ps, null: not understood
+const vcdUnit = t => { const m = /^(\d+)(s|ms|us|ns|ps|fs|as|zs)$/.exec(t); return m ? +m[1] * VCD_UNIT[m[2]] : null; };
+// a vector without its b, glued to its code (Questa 2023 writes an integer so: 0000…0001A& is 1 of A&): a token of n
+// characters that is no bit of a declared code -> the length of its value: the longest run of digits whose code (the rest)
+// is declared that wide, else the longest whose code is declared at all (an enum at its own width: the value cut to it);
+// 0: a bit and its code as usual. digit(k): the k-th character is one of 0 1 x z X Z; widthAt(j): the width of the code
+// that starts at j (the widest it is declared at; 0 a text), undefined: no such code. sva fst and dumpscan.py: the same.
+function vcdGlued(n, digit, widthAt) {
+  if (n < 3 || widthAt(1) !== undefined) return 0;
+  let run = 0; while (run < n - 1 && digit(run)) run++;
+  for (let j = run; j >= 2; j--) if (widthAt(j) === j) return j;
+  for (let j = run; j >= 2; j--) if (widthAt(j) !== undefined) return j;
+  return 0;
+}
+const VCD_DIGIT = c => c === 48 || c === 49 || c === 120 || c === 122 || c === 88 || c === 90;   // 0 1 x z X Z
 const VCD_TEXT = { real: 'real', realtime: 'real', shortreal: 'real', real_parameter: 'real', string: 'string' };   // -> "kind"
 // integer variables (Questa writes an int-based enum as one): signed decimal unless they have an enum table
 const VCD_INT = new Set(['integer', 'int', 'shortint', 'longint', 'byte']);
@@ -112,9 +148,9 @@ function* vcdRead(opts = {}, size = 0) {
     if (w === '$scope') { const t = []; for (let x = word(); x && x !== '$end'; x = word()) t.push(x);
       ups.push(!!t[1]); if (t[1]) { scope.push(t[1]); if (t[0] !== 'module') kinds[scope.join('.')] = t[0]; } }
     else if (w === '$upscope') { word(); if (!ups.length) note('warning', at, 'upscope', '$upscope without its $scope'); else if (ups.pop()) scope.pop(); }
-    else if (w === '$timescale') { const t = upTo().replace(/\s+/g, ''), m = /^(\d+)(s|ms|us|ns|ps|fs|as|zs)$/.exec(t);
-      unit = m ? +m[1] * VCD_UNIT[m[2]] : 1; info.timescale = m ? t : null;
-      if (!m) note('warning', at, 'timescale', `$timescale "${t}" not understood: a step of 1 ps taken`); }
+    else if (w === '$timescale') { const t = upTo().replace(/\s+/g, ''), u = vcdUnit(t);
+      unit = u ?? 1; info.timescale = u != null ? t : null;
+      if (u == null) note('warning', at, 'timescale', `$timescale "${t}" not understood: a step of 1 ps taken`); }
     else if (w === '$version' || w === '$date') info[w.slice(1)] = upTo().replace(/\s+/g, ' ') || null;
     else if (w === '$attrbegin') {   // misc 07 NAME COUNT LABEL… VALUE… HANDLE: a table; misc 07 "" HANDLE: the next $var's (dumpscan's _enum_table)
       const toks = []; for (let x = word(); x && x !== '$end'; x = word()) toks.push(x);
@@ -179,18 +215,9 @@ function* vcdRead(opts = {}, size = 0) {
   // step: the whole tokens of piece s from p (last: nothing comes after it) -> where the rest starts that waits for the
   // next piece; fn(code, t, value, kind, at) with at the offset in the text, (null, t) at a time
   const body = i;
-  // a vector without its b, glued to its code (Questa 2023 writes an integer so: 0000…0001A& is 1 of A&): when the token is
-  // no bit of a declared code, the length of the digits of a code declared that wide (the longest first), else of any
-  // declared code (an enum at its own width: the value cut to it) -> where its code starts; 0: a bit and its code as
-  // usual (sva fst glued, tools/dumpscan.py: the same)
+  // a vector without its b, glued to its code (vcdGlued) -> where its code starts; 0: a bit and its code as usual
   let gluedSaid = false;
-  const glued = t => {
-    if (t.length < 3 || codes.has(t.slice(1))) return 0;
-    let run = 0; while (run < t.length - 1 && '01xzXZ'.includes(t[run])) run++;
-    for (let j = run; j >= 2; j--) if (codes.get(t.slice(j)) === j) return j;
-    for (let j = run; j >= 2; j--) if (codes.has(t.slice(j))) return j;
-    return 0;
-  };
+  const glued = t => vcdGlued(t.length, k => VCD_DIGIT(t.charCodeAt(k)), j => codes.get(t.slice(j)));
   const step = (s, p, last, fn, notes, st, at0) => {
     const n = s.length;
     while (p < n) {
@@ -199,9 +226,15 @@ function* vcdRead(opts = {}, size = 0) {
       if (p >= n && !last) return s0;   // cut at the end of the piece, maybe
       const c = s[s0];
       if (c === '#') {
-        const tn = Number(s.slice(s0 + 1, p)) * unit;
-        if (!Number.isFinite(tn) || s0 + 1 === p) { if (notes) note('warning', at0 + s0, 'time', `"${s.slice(s0, p).slice(0, 40)}" is not a time: left out`);
-          continue; }
+        // a time is its digits (sva vcd, dumpscan.py: #1e1, #1.5 are no time of a VCD); a "#" alone as the file's last word: cut
+        // off where a time begins (still being written), left out
+        const tw = vcdTime(s.slice(s0, p));
+        if (Number.isNaN(tw)) {
+          if (s0 + 1 === p && last && !/\S/.test(s.slice(p))) { if (notes) note('warning', at0 + s0, 'cut', '"#" at the end of the file (cut off: ' +
+            'still being written? vcd flush, or quit vsim): left out'); continue; }
+          fail(at0 + s0, `"${s.slice(s0, p).slice(0, 40)}" is not a time`);
+        }
+        const tn = tw * unit;
         if (!st.first && tn < st.t) {
           if (last && !/\S/.test(s.slice(p))) {   // the last word of the file: a time cut short (still being written), left out
             if (notes) note('warning', at0 + s0, 'cut', `#${s.slice(s0 + 1, p)} after #${st.t / unit} at the end of the file (cut off: still being ` +
@@ -215,7 +248,7 @@ function* vcdRead(opts = {}, size = 0) {
       else if (c === '$') {   // $dumpvars $dumpall $dumpon $dumpoff $end: nothing; $comment and the like: to their $end
         const kw = s.slice(s0, p);
         // (its $end a word of its own, as the CLI and big.js have it: not $endmodule, nor x$end; at the end of a piece: the next first)
-        if (!/^\$(dumpvars|dumpall|dumpon|dumpoff|end)$/.test(kw)) { VCD_END.lastIndex = p - 1; const m = VCD_END.exec(s), e = m ? m.index + 1 : -1;
+        if (vcdOpens(kw)) { const e = vcdEndOf(k => s.charCodeAt(k), p, n);
           if ((e < 0 || e + 4 >= n) && !last) return s0;
           p = e < 0 ? n : e + 4;
           if (notes && e < 0) note('warning', at0 + s0, 'comment', `${kw} without its $end: the rest of the dump skipped`); }

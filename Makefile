@@ -91,11 +91,13 @@ help:
 	@echo 'make smoke      headless Chromium checks of docs/index.html, tests/conformance.html and the built pages (needs'
 	@echo '                make examples demo demo-fst sva-build sva-spike html first; what is missing is reported as SKIPPED);'
 	@echo '                STRICT=1: a skip fails; ONLY=sec1,sec2: those sections only (smoke.py --list)'
+	@echo 'make browsers   wavelens/viewer.html in Firefox and WebKit (tests/other_browsers.py; not in check): a VCD whole and read'
+	@echo '                as it is needed, an FST, a window; a browser not installed is SKIPPED (python3 -m playwright install firefox webkit)'
 	@echo 'make unit       the Python unit tests of the tools (tests/unit: unittest, standard library; ~5.5 min on /mnt/c, the slowest and the skips said)'
 	@echo '                STRICT=1: a skip fails (but one of another program than the gate builds)'
 	@echo 'make unit-shuffle the unit tests one by one in the order of a seed (SEED=n: that order again): a test that needs another first fails'
 	@echo 'make unit-bless the goldens of tests/unit/golden (the bytes of wavejson.py, vcd2wavedrom.py over the fixtures) written anew: read the diff'
-	@echo 'make check      the gate before a commit: sva.wasm.js the build of sva/, the pages smoke needs, sva-test and unit (no skips), sva-verify, mcp-bench, smoke STRICT=1, shots-check'
+	@echo 'make check      the gate before a commit: sva.wasm.js the build of sva/, the pages smoke needs, sva-test and unit (no skips), sva-verify, mcp-bench, smoke STRICT=1, shots-check, guide-shots-check'
 	@echo 'make fmt        verible-verilog-format of the project SystemVerilog (docs/SV_STYLE.md), when installed'
 	@echo 'make lint       verilator --lint-only -Wall on the example testbenches'
 	@echo 'make clean      remove the build products under $$(BUILD) (the cargo target stays: make clean-all)'
@@ -421,6 +423,10 @@ mcp-bench:
 smoke:
 	$(PW) tests/smoke.py --build $(B) --out $(B)/shots $(if $(STRICT),--strict) $(if $(ONLY),--only $(ONLY))
 
+# the page in the browsers other than Chromium (Firefox, WebKit): asked by hand, not in check (the gate installs Chromium only)
+browsers:
+	$(PW) tests/smoke.py --build $(B) --out $(B)/shots --only browsers
+
 # wavelens/wavelens.js is the concatenation of wavelens/src/*.js (committed: a page needs one file and no build step)
 WAVELENS_SRC := $(addprefix wavelens/src/,model.js vcd.js paint.js bar.js names.js view.js menu.js look.js arrange.js warp.js edit.js diff.js modules.js fsm.js runs.js log.js svg.js boot.js)
 wavelens: wavelens/wavelens.js
@@ -463,6 +469,7 @@ check:
 	$(MAKE) sva-verify mcp-bench
 	$(MAKE) smoke STRICT=1
 	$(MAKE) shots-check
+	$(MAKE) guide-shots-check   # (the guides' pictures too: review 2026-11-28 T-14, twelve of them were stale)
 
 # SystemVerilog of the project (docs/SV_STYLE.md); tests/sva/third_party is other people's code and stays as it is
 SV_OWN := $(wildcard examples/*/*.sv examples/*/*.sva sva/bench/*.sva sva/spike/*.sva) $(filter-out tests/sva/err_%,$(wildcard tests/sva/*.sv))
@@ -489,4 +496,4 @@ clean-all:
 	$(if $(filter $(B),/ $(CURDIR) $(HOME) $(abspath $(HOME)/..)),$(error clean-all: BUILD=$(B) is not a build directory))
 	rm -rf $(B)
 
-.PHONY: fsm-stats diff-results cocotb pageshot unit-bless unit-shuffle vsix dist-vsix vscode-e2e wavelens help demo demo-fst fst diff example examples questa types-fixture missing-fixture shots guide-shots html config sva-build dist dist-linux dist-sva-linux dist-windows mingw-local sva-test sva-bless sva-examples sva-verify sva-eval sva-spike mcp-bench smoke shots-check guide-shots-check unit check fmt lint clean clean-all
+.PHONY: browsers fsm-stats diff-results cocotb pageshot unit-bless unit-shuffle vsix dist-vsix vscode-e2e wavelens help demo demo-fst fst diff example examples questa types-fixture missing-fixture shots guide-shots html config sva-build dist dist-linux dist-sva-linux dist-windows mingw-local sva-test sva-bless sva-examples sva-verify sva-eval sva-spike mcp-bench smoke shots-check guide-shots-check unit check fmt lint clean clean-all

@@ -1,0 +1,17 @@
+$comment
+	A $end closes a section when it is a word of its own: "x$end" and "$endmodule" do not (sva vcd, dumpscan, the
+	page's two readers alike; review 2026-11-28 B-17, B-35). The comment of #10 goes on to the $end alone.
+$end
+$timescale 1ns $end
+$scope module tb $end
+$var wire 1 ! a $end
+$upscope $end
+$enddefinitions $end
+#0
+0!
+#10
+1!
+$comment see x$end 0! #11 1! and $endmodule, still a comment $end
+#20
+0!
+#30

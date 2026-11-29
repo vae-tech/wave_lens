@@ -5,6 +5,23 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.71 — 29 November 2026
+
+The large dumps of the page tested in the gate and their structure made one: the review of 2026-11-28's tests and
+architecture.
+
+- One set of VCD rules for the page's two readers (the whole one and the one that reads a large dump as it is needed):
+  the copies had gone apart seven times. The page refuses `#1e1` / `#1.5` as the tools do. The first and last time of a
+  large dump are guessed cheaply and set by the walk, the axis moved and said when a guess was wrong.
+- An opened dump is one object on its viewer (its File, its walk, its FST reader), handed to the next viewer of the same
+  dump and released when another replaces it; the window of the waves says when the window it came from shows another
+  dump or was closed (Follow then off).
+- `sva vcd` of a VCD reads through an FST of it what wellen reads otherwise: a `$var port`, a shortreal, escaped UTF-8
+  strings. A damaged FST header is an error in the CLI and the page, not a panic.
+- Tests: the review's checks are smoke sections; new fixtures; `dump_picker` (Open… with a handle, a dump changed on
+  disk); the guides' pictures in `make check` (twelve were stale: made again); `make browsers` runs the page in Firefox
+  and WebKit (Firefox passes; not in the gate); the pictures wait for the fonts.
+
 ## 0.70 — 29 November 2026
 
 Large dumps in the browser: a VCD and an FST opened in a page are read as they are needed, by the page itself; the Modules

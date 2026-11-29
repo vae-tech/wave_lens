@@ -238,7 +238,7 @@ def gaps(S, ex, build):
                     f'<div id="pic" style="display:inline-block;padding:10px"><script type="WaveDrom">{wd2}</script></div>'
                     '<script>WaveDrom.ProcessAll()</script>')
     page = S.b.new_page(viewport={'width': 1280, 'height': 900}, device_scale_factor=1)
-    page.goto(html.as_uri()); page.wait_for_load_state('networkidle'); shots.settle(page)
+    page.goto(html.as_uri()); page.wait_for_load_state('networkidle'); shots.fonts_in(page); shots.settle(page)
     S.save('gaps-stock', page.locator('#pic'))
     page.close()
 
@@ -776,7 +776,7 @@ def sva_large(S, ex, build):
 # ---------------------------------------------------------------- the WaveDrom guide
 def wavedrom(S, ex, build):
     page = S.b.new_page(color_scheme='light', viewport={'width': 1280, 'height': 1000}, device_scale_factor=1)   # no IBM Plex there
-    page.goto((ROOT / 'tests' / 'conformance.html').as_uri()); page.wait_for_load_state('networkidle'); shots.settle(page)
+    page.goto((ROOT / 'tests' / 'conformance.html').as_uri()); page.wait_for_load_state('networkidle'); shots.fonts_in(page); shots.settle(page)
     S.quiet(page)
     S.save('wavedrom-conformance', page.locator('body'), clip={'x': 0, 'y': 0, 'width': 1280, 'height': 900}, page=page)
     page.close()
@@ -800,7 +800,7 @@ def wavedrom(S, ex, build):
                     f'<div id="pic" style="display:inline-block;padding:10px"><script type="WaveDrom">{wd}</script></div>'
                     '<script>WaveDrom.ProcessAll()</script>')
     page = S.b.new_page(viewport={'width': 1280, 'height': 900}, device_scale_factor=1)
-    page.goto(html.as_uri()); page.wait_for_load_state('networkidle'); shots.settle(page)
+    page.goto(html.as_uri()); page.wait_for_load_state('networkidle'); shots.fonts_in(page); shots.settle(page)
     S.save('wavedrom-stock', page.locator('#pic'))
     page.close()
 
@@ -1016,7 +1016,7 @@ class Tab:
         self.page = page
         page.goto(VSC + '/')
         self.until("window.__sent.includes('ready')", 60000)
-        page.evaluate('document.fonts.ready')
+        shots.fonts_in(page)
         page.add_style_tag(content='.wv-tip { display: none !important; } .wv .bar .ver { display: none !important; }')
         shots.settle(page)
 

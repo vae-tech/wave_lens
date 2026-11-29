@@ -1398,8 +1398,44 @@ function groupNorm(list) {
 // opts.only (Compare…): the variables whose path, or the last part of it, is in this Set, the rest left out; no count of the
 // changes first (no budget: the body read once); opts.from / to: of the changes before `from` the last one kept, none
 // after `to`.
-const VCD_END = /\s\$end(?=\s|$)/g;   // the $end of a section in the body
 const VCD_UNIT = { s: 1e12, ms: 1e9, us: 1e6, ns: 1e3, ps: 1, fs: 1e-3, as: 1e-6, zs: 1e-9 };
+
+/* ---------------- the words of a VCD: one rule for the page's two readers ---------------- */
+// vcdRead's step (a text) and big.js's bigScan, bigFirstTime, bigLastTime (the bytes of a File, read as they are needed) read the body with
+// these; they had a copy each and the copies went apart (review 2026-11-28 A-01: B-01, B-14, B-15, B-17, B-35). A reader
+// gives at(k): the character code at k (a string's charCodeAt, a byte array's [k]). The rules are sva vcd's and
+// tools/dumpscan.py's (smoke readers and big_vcd compare them on every fixture).
+// a $keyword of the body that is a word of its own; any other opens a section ($comment …) that goes to its $end
+const VCD_WORDS = new Set(['$dumpvars', '$dumpall', '$dumpon', '$dumpoff', '$end']);
+const vcdOpens = kw => !VCD_WORDS.has(kw);
+// the $end of a section from i on: "$end" a word of its own (white space or the start before it, white space or the end
+// after it: not x$end, not $endmodule) -> its index, -1: none before n
+function vcdEndOf(at, i, n) {
+  for (let e = i; e + 4 <= n; e++) {
+    if (at(e) === 36 && at(e + 1) === 101 && at(e + 2) === 110 && at(e + 3) === 100 && (e === 0 || at(e - 1) <= 32) &&
+      (e + 4 === n || at(e + 4) <= 32)) return e;
+  }
+  return -1;
+}
+// a #time word -> its time in the dump's unit, NaN: no time (#1e1, #1.5, a "#" alone; a reader says it, or leaves a "#"
+// that is the file's last word out: cut off where a time begins)
+const VCD_TIME = /^#\d+$/;
+const vcdTime = w => (VCD_TIME.test(w) ? Number(w.slice(1)) : NaN);
+// $timescale's text, its white space taken out ("10ns", "1 ps") -> one step in ps, null: not understood
+const vcdUnit = t => { const m = /^(\d+)(s|ms|us|ns|ps|fs|as|zs)$/.exec(t); return m ? +m[1] * VCD_UNIT[m[2]] : null; };
+// a vector without its b, glued to its code (Questa 2023 writes an integer so: 0000…0001A& is 1 of A&): a token of n
+// characters that is no bit of a declared code -> the length of its value: the longest run of digits whose code (the rest)
+// is declared that wide, else the longest whose code is declared at all (an enum at its own width: the value cut to it);
+// 0: a bit and its code as usual. digit(k): the k-th character is one of 0 1 x z X Z; widthAt(j): the width of the code
+// that starts at j (the widest it is declared at; 0 a text), undefined: no such code. sva fst and dumpscan.py: the same.
+function vcdGlued(n, digit, widthAt) {
+  if (n < 3 || widthAt(1) !== undefined) return 0;
+  let run = 0; while (run < n - 1 && digit(run)) run++;
+  for (let j = run; j >= 2; j--) if (widthAt(j) === j) return j;
+  for (let j = run; j >= 2; j--) if (widthAt(j) !== undefined) return j;
+  return 0;
+}
+const VCD_DIGIT = c => c === 48 || c === 49 || c === 120 || c === 122 || c === 88 || c === 90;   // 0 1 x z X Z
 const VCD_TEXT = { real: 'real', realtime: 'real', shortreal: 'real', real_parameter: 'real', string: 'string' };   // -> "kind"
 // integer variables (Questa writes an int-based enum as one): signed decimal unless they have an enum table
 const VCD_INT = new Set(['integer', 'int', 'shortint', 'longint', 'byte']);
@@ -1491,9 +1527,9 @@ function* vcdRead(opts = {}, size = 0) {
     if (w === '$scope') { const t = []; for (let x = word(); x && x !== '$end'; x = word()) t.push(x);
       ups.push(!!t[1]); if (t[1]) { scope.push(t[1]); if (t[0] !== 'module') kinds[scope.join('.')] = t[0]; } }
     else if (w === '$upscope') { word(); if (!ups.length) note('warning', at, 'upscope', '$upscope without its $scope'); else if (ups.pop()) scope.pop(); }
-    else if (w === '$timescale') { const t = upTo().replace(/\s+/g, ''), m = /^(\d+)(s|ms|us|ns|ps|fs|as|zs)$/.exec(t);
-      unit = m ? +m[1] * VCD_UNIT[m[2]] : 1; info.timescale = m ? t : null;
-      if (!m) note('warning', at, 'timescale', `$timescale "${t}" not understood: a step of 1 ps taken`); }
+    else if (w === '$timescale') { const t = upTo().replace(/\s+/g, ''), u = vcdUnit(t);
+      unit = u ?? 1; info.timescale = u != null ? t : null;
+      if (u == null) note('warning', at, 'timescale', `$timescale "${t}" not understood: a step of 1 ps taken`); }
     else if (w === '$version' || w === '$date') info[w.slice(1)] = upTo().replace(/\s+/g, ' ') || null;
     else if (w === '$attrbegin') {   // misc 07 NAME COUNT LABEL… VALUE… HANDLE: a table; misc 07 "" HANDLE: the next $var's (dumpscan's _enum_table)
       const toks = []; for (let x = word(); x && x !== '$end'; x = word()) toks.push(x);
@@ -1558,18 +1594,9 @@ function* vcdRead(opts = {}, size = 0) {
   // step: the whole tokens of piece s from p (last: nothing comes after it) -> where the rest starts that waits for the
   // next piece; fn(code, t, value, kind, at) with at the offset in the text, (null, t) at a time
   const body = i;
-  // a vector without its b, glued to its code (Questa 2023 writes an integer so: 0000…0001A& is 1 of A&): when the token is
-  // no bit of a declared code, the length of the digits of a code declared that wide (the longest first), else of any
-  // declared code (an enum at its own width: the value cut to it) -> where its code starts; 0: a bit and its code as
-  // usual (sva fst glued, tools/dumpscan.py: the same)
+  // a vector without its b, glued to its code (vcdGlued) -> where its code starts; 0: a bit and its code as usual
   let gluedSaid = false;
-  const glued = t => {
-    if (t.length < 3 || codes.has(t.slice(1))) return 0;
-    let run = 0; while (run < t.length - 1 && '01xzXZ'.includes(t[run])) run++;
-    for (let j = run; j >= 2; j--) if (codes.get(t.slice(j)) === j) return j;
-    for (let j = run; j >= 2; j--) if (codes.has(t.slice(j))) return j;
-    return 0;
-  };
+  const glued = t => vcdGlued(t.length, k => VCD_DIGIT(t.charCodeAt(k)), j => codes.get(t.slice(j)));
   const step = (s, p, last, fn, notes, st, at0) => {
     const n = s.length;
     while (p < n) {
@@ -1578,9 +1605,15 @@ function* vcdRead(opts = {}, size = 0) {
       if (p >= n && !last) return s0;   // cut at the end of the piece, maybe
       const c = s[s0];
       if (c === '#') {
-        const tn = Number(s.slice(s0 + 1, p)) * unit;
-        if (!Number.isFinite(tn) || s0 + 1 === p) { if (notes) note('warning', at0 + s0, 'time', `"${s.slice(s0, p).slice(0, 40)}" is not a time: left out`);
-          continue; }
+        // a time is its digits (sva vcd, dumpscan.py: #1e1, #1.5 are no time of a VCD); a "#" alone as the file's last word: cut
+        // off where a time begins (still being written), left out
+        const tw = vcdTime(s.slice(s0, p));
+        if (Number.isNaN(tw)) {
+          if (s0 + 1 === p && last && !/\S/.test(s.slice(p))) { if (notes) note('warning', at0 + s0, 'cut', '"#" at the end of the file (cut off: ' +
+            'still being written? vcd flush, or quit vsim): left out'); continue; }
+          fail(at0 + s0, `"${s.slice(s0, p).slice(0, 40)}" is not a time`);
+        }
+        const tn = tw * unit;
         if (!st.first && tn < st.t) {
           if (last && !/\S/.test(s.slice(p))) {   // the last word of the file: a time cut short (still being written), left out
             if (notes) note('warning', at0 + s0, 'cut', `#${s.slice(s0 + 1, p)} after #${st.t / unit} at the end of the file (cut off: still being ` +
@@ -1594,7 +1627,7 @@ function* vcdRead(opts = {}, size = 0) {
       else if (c === '$') {   // $dumpvars $dumpall $dumpon $dumpoff $end: nothing; $comment and the like: to their $end
         const kw = s.slice(s0, p);
         // (its $end a word of its own, as the CLI and big.js have it: not $endmodule, nor x$end; at the end of a piece: the next first)
-        if (!/^\$(dumpvars|dumpall|dumpon|dumpoff|end)$/.test(kw)) { VCD_END.lastIndex = p - 1; const m = VCD_END.exec(s), e = m ? m.index + 1 : -1;
+        if (vcdOpens(kw)) { const e = vcdEndOf(k => s.charCodeAt(k), p, n);
           if ((e < 0 || e + 4 >= n) && !last) return s0;
           p = e < 0 ? n : e + 4;
           if (notes && e < 0) note('warning', at0 + s0, 'comment', `${kw} without its $end: the rest of the dump skipped`); }
@@ -2177,10 +2210,8 @@ const BIG = { piece: 4 << 20,    // bytes of a piece (more for a dump of more th
 const BIG_PIECES = 1024;        // the pieces of a dump at most: their notes stay small whatever its size
 const BIG_DENSE = 1 << 22;      // id codes numbered below this: a table, above: a Map
 const BIG_LEN = 7;              // an id code of more characters than this: by its text (a number would lose digits)
-const BIG_TS = { s: 1e12, ms: 1e9, us: 1e6, ns: 1e3, ps: 1, fs: 1e-3, as: 1e-6, zs: 1e-9 };   // (vcd.js VCD_UNIT)
 const bigWord = (u, p, n) => { while (p < n && u[p] > 32) p++; return p; };
 const bigText = (u, a, b) => { let s = ''; for (let i = a; i < b; i++) s += String.fromCharCode(u[i]); return s; };
-const bigDigit = c => c === 48 || c === 49 || c === 120 || c === 122 || c === 88 || c === 90;   // 0 1 x z X Z
 const BIG_UTF8 = new TextDecoder();
 // bytes as the text they are (UTF-8: a string value, an id code of other than ASCII), as the whole reader has them
 const bigUtf8 = (u, a, b) => { for (let i = a; i < b; i++) if (u[i] > 127) return BIG_UTF8.decode(u.subarray(a, b)); return bigText(u, a, b); };
@@ -2191,11 +2222,11 @@ function bigKey(u, a, b) {
   for (let i = b - 1; i >= a; i--) { if (u[i] > 126) return -1; n = n * 94 + u[i] - 32; }
   return n - 1;
 }
-// The words of the body from a to b: a time (#t) sets st.t (dump units) and calls on(-1); a value change calls on(slot, v0,
-// v1, c) with the slot of its variable (-1: a code no $var declares), its value's bytes [v0, v1) and its kind c ('b' a
-// vector, 'r' a real, 's' a string, '1' a scalar: v0 its digit, 'g' a vector glued to its code); $comment and the like are
-// skipped to their $end. -> the
-// byte where the walk stopped: b, or the start of a word cut at b when more follows (last false: it waits for the next).
+// The words of the body from a to b, by the rules of vcd.js (vcdOpens, vcdEndOf, vcdTime, vcdGlued: the whole reader's):
+// a time (#t) sets st.t (dump units) and calls on(-1); a value change calls on(slot, v0, v1, c) with the slot of its
+// variable (-1: a code no $var declares), its value's bytes [v0, v1) and its kind c ('b' a vector, 'r' a real, 's' a
+// string, '1' a scalar: v0 its digit, 'g' a vector glued to its code); $comment and the like are skipped to their $end.
+// -> the byte where the walk stopped: b, or the start of a word cut at b when more follows (last false: it waits for the next).
 function bigScan(B, u, a, b, last, st, on) {
   const slot = B.slotAt;
   let p = a;
@@ -2204,21 +2235,22 @@ function bigScan(B, u, a, b, last, st, on) {
     if (c <= 32) { p++; continue; }
     const w0 = p; p = bigWord(u, p, b);
     if (p >= b && !last) return w0;
-    if (c === 35) {   // #time (digits; else as the whole reader reads it, vcd.js: #1.5, #1e2 a number, no number left out)
+    if (c === 35) {   // #time (vcdTime): its digits read here; another word (#1e1, more than 15 digits) by the rule's text
       let t = 0, i = w0 + 1; for (; i < p && u[i] >= 48 && u[i] <= 57; i++) t = t * 10 + u[i] - 48;
-      if (i < p || i === w0 + 1) { t = i === w0 + 1 && i === p ? NaN : Number(bigText(u, w0 + 1, p)); if (!Number.isFinite(t)) continue; }
+      if (i < p || i === w0 + 1 || p - w0 > 16) {
+        t = vcdTime(bigText(u, w0, p));
+        if (Number.isNaN(t)) {
+          if (p === w0 + 1 && last) { let e = p; while (e < b && u[e] <= 32) e++; if (e >= b) continue; }   // a "#" alone at the end: cut off
+          throw new Error(`"${bigText(u, w0, p).slice(0, 40)}" is not a time`);
+        }
+      }
       st.t = t; on(-1); continue;
     }
-    if (c === 36) {   // $dumpvars $dumpall $dumpon $dumpoff $end: words; $comment and the like: to their $end
-      const kw = bigText(u, w0 + 1, p);
-      if (kw === 'dumpvars' || kw === 'dumpall' || kw === 'dumpon' || kw === 'dumpoff' || kw === 'end') continue;
-      let e = p;
-      for (;;) {
-        while (e < b && u[e] !== 36) e++;
-        if (e + 4 > b) { if (!last) return w0; p = b; break; }
-        if (u[e - 1] <= 32 && u[e + 1] === 101 && u[e + 2] === 110 && u[e + 3] === 100 && (e + 4 === b || u[e + 4] <= 32)) { p = e + 4; break; }
-        e++;
-      }
+    if (c === 36) {   // $dumpvars $dumpall $dumpon $dumpoff $end: words; $comment and the like: to their $end (vcdOpens, vcdEndOf)
+      if (!vcdOpens(bigText(u, w0, p))) continue;
+      const e = vcdEndOf(k => u[k], p, b);
+      if ((e < 0 || e + 4 >= b) && !last) return w0;
+      p = e < 0 ? b : e + 4;
       continue;
     }
     if (c === 98 || c === 66 || c === 114 || c === 82 || c === 115 || c === 83) {   // b… r… s…, then its code
@@ -2229,13 +2261,11 @@ function bigScan(B, u, a, b, last, st, on) {
       on(slot(u, k0, k1), w0 + 1, v1, c === 98 || c === 66 ? 'b' : c === 114 || c === 82 ? 'r' : 's');
       continue;
     }
-    // a scalar: its digit, then its code; a vector glued to its code without its b (Questa's integers): as vcd.js glued, the
-    // longest run of digits whose code is declared that wide, else the longest whose code is declared at all
+    // a scalar: its digit, then its code; a vector glued to its code without its b (Questa's integers): vcdGlued
     let s = slot(u, w0 + 1, p), j = 1;
-    if (s < 0 && p - w0 >= 3) {
-      let run = 0; while (run < p - w0 - 1 && bigDigit(u[w0 + run])) run++;
-      for (let i = run; i >= 2 && j === 1; i--) { const k = slot(u, w0 + i, p); if (k >= 0 && B.width[k] === i) { s = k; j = i; } }
-      for (let i = run; i >= 2 && j === 1; i--) { const k = slot(u, w0 + i, p); if (k >= 0) { s = k; j = i; } }
+    if (s < 0) {
+      const g = vcdGlued(p - w0, k => VCD_DIGIT(u[w0 + k]), q => { const k = slot(u, w0 + q, p); return k < 0 ? undefined : B.gw[k]; });
+      if (g) { j = g; s = slot(u, w0 + g, p); }
     }
     on(s, w0, w0 + j, j === 1 ? '1' : 'g');
   }
@@ -2243,9 +2273,10 @@ function bigScan(B, u, a, b, last, st, on) {
 }
 
 // The header of a VCD (its bytes up to "$enddefinitions $end") -> what a read needs of it: the slot of every id code, each
-// slot's width and kind, the scopes and $var lines to write the declarations of some of them, the time unit.
+// slot's width and kind, gw: the width vcdGlued knows it by (the widest it is declared at, 0 a text or an event: vcd.js's
+// codes), the scopes and $var lines to write the declarations of some of them, the time unit.
 function bigHeader(text) {
-  const toks = text.split(/\s+/), items = [], codes = new Map(), width = [], kind = [];
+  const toks = text.split(/\s+/), items = [], codes = new Map(), width = [], kind = [], gw = [];
   let ts = '1ps', unit = 1;
   for (let i = 0; i < toks.length; i++) {
     const k = toks[i];
@@ -2253,17 +2284,19 @@ function bigHeader(text) {
     else if (k === '$upscope') { items.push({ close: true }); i = toks.indexOf('$end', i); }
     else if (k === '$var') {
       const j = toks.indexOf('$end', i), code = toks[i + 3];
-      if (!codes.has(code)) { codes.set(code, width.length); width.push(+toks[i + 2] || 1);
+      if (!codes.has(code)) { codes.set(code, width.length); width.push(+toks[i + 2] || 1); gw.push(0);
         kind.push(/^(real|realtime|shortreal|real_parameter)$/.test(toks[i + 1]) ? 'r' : toks[i + 1] === 'string' ? 's' : 'b'); }
+      const sl = codes.get(code), n = /^(real|realtime|shortreal|real_parameter|string|event)$/.test(toks[i + 1]) ? 0 : +toks[i + 2] || 1;
+      gw[sl] = Math.max(gw[sl], n);
       items.push({ line: toks.slice(i, j + 1).join(' '), slot: codes.get(code) }); i = j;
     }
     else if (k === '$timescale') {
       const j = toks.indexOf('$end', i); ts = toks.slice(i + 1, j).join(''); i = j;
-      const m = /^(\d+)(s|ms|us|ns|ps|fs|as|zs)$/.exec(ts); if (m) unit = +m[1] * BIG_TS[m[2]];
+      const un = vcdUnit(ts); if (un != null) unit = un;
     }
     else if (k.startsWith('$') && k !== '$end' && k !== '$enddefinitions') { const j = toks.indexOf('$end', i); if (j > i) i = j; }
   }
-  return { items, codes, width, kind, ts, unit };
+  return { items, codes, width, kind, gw, ts, unit };
 }
 
 // the byte after the header's "$enddefinitions $end" (its words, a section such as $comment … $end skipped whole) in the
@@ -2284,20 +2317,32 @@ function bigHeadEnd(u, n = u.length, st = { p: 0, sec: false, defs: false }) {
 const BIG_HEAD = 256 << 20;   // a header longer than this (no $enddefinitions in it): not a VCD
 // a stop of the walk; the pieces it holds given back
 function bigStop(B) { if (!B) return; B.stopped = true; B.cache.clear(); B.held = 0; }
-// The first time of a text from its start (last false; 0 when a value comes first), or the largest of its times (last true: the end of the file; mid:
-// read from a place that may be inside a section, what comes before a $end that no section opened is left out); the words
-// of a section ($comment … $end) are not times. null: none.
-function bigTime(s, last, mid = false) {
-  const ws = s.split(/\s+/); let i = 0, t = null, sec = false;
-  if (mid) { const e = ws.indexOf('$end'), o = ws.findIndex(w => /^\$./.test(w) && w !== '$end');   // ($dumpoff … $end too)
-    if (e >= 0 && (o < 0 || e < o)) i = e + 1; }
-  for (; i < ws.length; i++) {
+// The first time and the last of a dump, guessed before the walk so that the viewer opens at once; the walk learns both
+// (bigIndex) and corrects what was guessed (bigEnd: review 2026-11-28 A-05, one source of truth, not rules of their own).
+// The first: the first #time of the body (0 when a value comes before it), a section ($comment … $end) and a value's
+// code (b1 #5: #5 a code) not taken for one; null: none in this text.
+function bigFirstTime(s) {
+  const ws = s.split(/\s+/); let sec = false;
+  for (let i = 0; i < ws.length; i++) {
+    const w = ws[i]; if (!w) continue;
+    if (sec) { if (w === '$end') sec = false; continue; }
+    if ('bBrRsS'.includes(w[0])) return 0;
+    if (w[0] === '$') { if (vcdOpens(w)) sec = true; continue; }
+    const t = vcdTime(w); return Number.isNaN(t) ? 0 : t;   // (a value before the first time: the dump starts at 0, as the reader has it)
+  }
+  return null;
+}
+// The last: the largest #time of the file's tail (a time cut short at the end, earlier than the one before it, is not
+// it), its sections and a value's code not taken for one; the tail's first word may be cut (cut). A tail that starts inside
+// a section may show a time of that section: the walk corrects it (no rule of its own for it). null: none there.
+function bigLastTime(s, cut) {
+  const ws = s.split(/\s+/).filter(Boolean); let t = null, sec = false;
+  for (let i = cut ? 1 : 0; i < ws.length; i++) {
     const w = ws[i];
     if (sec) { if (w === '$end') sec = false; continue; }
-    if ('bBrRsS'.includes(w[0])) { if (!last) return 0; i++; continue; }   // a value, then its code (a code may start with $)
-    if (w[0] === '$') { if (!/^\$(end|dumpvars|dumpall|dumpon|dumpoff)$/.test(w)) sec = true; continue; }
-    if (w[0] === '#' && /^#\d+$/.test(w)) { if (!last) return +w.slice(1); t = Math.max(t ?? 0, +w.slice(1)); }
-    else if (!last && w) return 0;   // a value before the first time (a $dumpvars block): the dump starts at 0, as the reader has it
+    if ('bBrRsS'.includes(w[0])) { i++; continue; }   // a value, then its code (a code may start with # or $)
+    if (w[0] === '$') { if (vcdOpens(w)) sec = true; continue; }
+    const x = vcdTime(w); if (!Number.isNaN(x)) t = Math.max(t ?? 0, x);
   }
   return t;
 }
@@ -2331,13 +2376,13 @@ async function bigVcd(file, prior = null) {
   for (const [c, s] of H.codes) { const k = keyOf(c); if (k < 0) byText.set(c, s); else if (dense) dense[k] = s; else byKey.set(k, s); }
   B.slotAt = (u, a, b) => { const k = bigKey(u, a, b); if (k < 0) { const s = byText.get(bigUtf8(u, a, b)); return s === undefined ? -1 : s; }
     if (dense) return k < dense.length ? dense[k] : -1; const s = byKey.get(k); return s === undefined ? -1 : s; };
-  // the first time after the header and the last one of the file (its end read backwards; bigTime)
-  let t0 = null, t1 = null;
-  for (let n = 64 << 10; ; n *= 4) {
-    const u = new Uint8Array(await file.slice(end, end + n).arrayBuffer()); t0 = bigTime(bigText(u, 0, u.length), false);
+  // the first time after the header and the last one of the file guessed (bigFirstTime: at most 1 MB read, bigLastTime: the
+  // last 64 KB); the walk corrects them (bigEnd)
+  let t0 = null;
+  for (let n = 64 << 10; n <= 1 << 20; n *= 4) {
+    const u = new Uint8Array(await file.slice(end, end + n).arrayBuffer()); t0 = bigFirstTime(bigText(u, 0, u.length));
     if (t0 != null || end + n >= file.size) break; }
-  for (let n = 64 << 10; ; n *= 4) { const a = Math.max(end, file.size - n), u = new Uint8Array(await file.slice(a).arrayBuffer());
-    t1 = bigTime(bigText(u, 0, u.length), true, a > end); if (t1 != null || a === end) break; }
+  const a = Math.max(end, file.size - (64 << 10)), ut = new Uint8Array(await file.slice(a).arrayBuffer()), t1 = bigLastTime(bigText(ut, 0, ut.length), a > end);
   B.t0 = t0 ?? 0; B.t1 = Math.max(t1 ?? B.t0, B.t0);
   if (prior && prior.pieces && prior.ms != null) {
     Object.assign(B, { pieces: prior.pieces, n: prior.n, ms: prior.ms }, prior.t1 != null ? { t1: Math.max(prior.t1, B.t0) } : {});
@@ -2354,10 +2399,11 @@ async function bigVcd(file, prior = null) {
 async function bigIndex(B) {
   const piece = Math.max(BIG.piece, Math.ceil((B.size - B.body) / BIG_PIECES)), n = B.width.length, seen = new Int32Array(n).fill(-1);
   const st = { t: 0 }, t00 = performance.now();
-  let pos = B.body, want = piece, prev = 0, back = null;
+  let pos = B.body, want = piece, prev = 0, back = null, first = null;
   // a time before the one before it: an error, as the reader says it, unless it is the last word of the file (cut short)
   const on = (s, list, k) => {
     if (back) throw new Error(`time goes back: #${back[0]} after #${back[1]} (a VCD lists its times in order)`);
+    if (first == null) first = s < 0 ? st.t : 0;   // (a value before the first time: the dump starts at 0)
     if (s < 0) { if (st.t < prev) back = [st.t, prev]; else prev = st.t; return; }
     B.n++; if (seen[s] !== k) { seen[s] = k; list.push(s); }
   };
@@ -2378,9 +2424,11 @@ async function bigIndex(B) {
     await new Promise(ok => setTimeout(ok, 0));   // the page goes on between pieces
   }
   if (back) st.t = prev;
-  // the last time as the walk found it: the guess from the file's tail (bigTime) can be wrong when the tail starts inside a
-  // long $comment (review 2026-11-28 B-12); the walk's is the dump's (t1Was: the guess, said by bigWatch)
-  const tEnd = Math.max(B.t0, prev);
+  // the first and the last time as the walk found them: what bigFirstTime / bigLastTime guessed is wrong when the tail starts
+  // inside a long $comment (B-12) or the first time is past 1 MB of the body; the walk's are the dump's (t0Was, t1Was: the
+  // guesses, bigEnd moves the viewer and says it)
+  const tStart = first ?? 0, tEnd = Math.max(tStart, prev);
+  if (tStart !== B.t0) { B.t0Was = B.t0; B.t0 = tStart; }
   if (tEnd !== B.t1) { B.t1Was = B.t1; B.t1 = tEnd; }
   B.ms = Math.round(performance.now() - t00);
   return B;
@@ -2509,6 +2557,26 @@ async function bigLoad(B, codes, win, ask) {
 
 // the File a lazy one was made of (the dump as it was picked: what ⟳ and a window read again), or the File itself
 const bigOrig = f => (f && ((f.wlBig && f.wlBig.file) || (f.wlFst && f.wlFst.file))) || f;
+
+/* ---------------- a dump opened in a viewer: one object ---------------- */
+// What a viewer's dump is and what reads it (review 2026-11-28 A-02), kept on the viewer (opts.dumpSrc) for its life and
+// handed to the next one of the same dump (⟳, Sources…): not on its element (which outlives viewers), not on a File (whose
+// own properties a postMessage drops). The lazy File (bigVcd, bigFst, the VS Code tab's host.js) still brings wlLoad /
+// wlBig / wlFst / wlEval: they are read here once.
+// -> { name, handle, file: the File as picked (what ⟳ and a window read again), lazy: the File the viewer reads (its
+//      header) or null, load(codes, win), eval(req), big: the walk of a VCD (bigIndex's B) or null, fst: the FST reader
+//      ({file, worker}) or null, notes(): what a window takes of the walk (plain data; null while it runs), release(): the
+//      walk stopped and its pieces let go, the reader's Worker ended }
+function dumpSource(file, handle = null, orig = null) {
+  const lazy = file && file.wlLazy ? file : null, big = (lazy && lazy.wlBig) || null, fst = (lazy && lazy.wlFst) || null;
+  return { name: file.name, handle, file: orig || bigOrig(file), lazy, load: (lazy && lazy.wlLoad) || null, eval: (lazy && lazy.wlEval) || null,
+    big, fst,
+    notes: () => (big && big.ms != null ? { pieces: big.pieces, n: big.n, ms: big.ms, t1: big.t1 } : null),
+    release() { if (big) bigStop(big); if (fst) fst.worker.terminate(); } };
+}
+// whether two sources share what reads them (a viewer made again of the same dump: its walk goes on)
+const dumpSame = (a, b) => !!a && !!b && ((!!a.big && a.big === b.big) || (!!a.fst && a.fst === b.fst));
+
 // a read of a File the browser no longer reads (rewritten, grown or removed on disk since it was picked: Chrome's
 // NotReadableError, "permission problems") -> what the user can do about it; another error: its own text
 const bigChanged = e => !!e && (e.name === 'NotReadableError' || e.name === 'NotFoundError');
@@ -2517,14 +2585,17 @@ function dumpErr(e, file, handle) {
   return `${(file && file.name) || 'the dump'} changed on disk since it was opened: ${handle ? '⟳ reads it again' : 'Open… it again'}`;
 }
 
-// the walk found the dump's last time other than its tail seemed: the viewer's end moved to it, said in the log
+// the walk found the dump's first or last time other than they were guessed (bigFirstTime, bigLastTime): the viewer's time
+// axis moved to them, said in the log
 function bigEnd(v, B) {
-  const M = v.M, t1 = Math.max(B.t1 * B.unit, M.t0 + 1);
-  if (t1 === M.t1) return;
-  M.t1 = t1; if (M.src && M.src.time) M.src.time.t1 = t1;
-  v.span = Math.min(v.span, M.t1 - M.t0); v.t0 = v.clamp(v.t0); if (v.cursor > M.t1) v.cursor = M.t1;
+  const M = v.M, t0 = B.t0 * B.unit, t1 = Math.max(B.t1 * B.unit, t0 + 1), said = [];
+  if (t0 === M.t0 && t1 === M.t1) return;
+  if (B.t0Was != null && t0 !== M.t0) said.push(`its first time is #${B.t0}, not #${B.t0Was}`);
+  if (B.t1Was != null && t1 !== M.t1) said.push(`its last time is #${B.t1}, not #${B.t1Was} as the end of the file seemed (a $comment there?)`);
+  M.t0 = t0; M.t1 = t1; if (M.src && M.src.time) Object.assign(M.src.time, { t0, t1 });
+  v.span = Math.min(v.span, M.t1 - M.t0); v.t0 = v.clamp(v.t0); v.cursor = Math.min(Math.max(v.cursor, M.t0), M.t1);
   v.draw();
-  v.log('warning', `${B.file.name}: its last time is #${B.t1}, not #${B.t1Was} as the end of the file seemed (a $comment there): the time axis ends there now`);
+  if (said.length) v.log('warning', `${B.file.name}: ${said.join('; ')}: the time axis is the walk's now`);
 }
 
 // the setting lazyOpen (MB): a VCD of this size or more is read as it is needed; 0: every one, false / null: none
@@ -2536,7 +2607,7 @@ function bigWatch(v, B) {
     const now = performance.now(); if (now - said < 500 || !VIEWS.has(v)) return;
     said = now; v.toast(`${name}: finding where its signals change, ${Math.floor((100 * done) / Math.max(1, all))} %`);
   };
-  B.ready.then(() => { if (VIEWS.has(v) && B.t1Was != null) bigEnd(v, B); }, () => {});
+  B.ready.then(() => { if (VIEWS.has(v) && (B.t0Was != null || B.t1Was != null)) bigEnd(v, B); }, () => {});
   B.ready.then(() => { if (VIEWS.has(v)) v.log('ok', `${name}: ${B.n.toLocaleString('en')} value changes in ${B.pieces.length} pieces of the file, ` +
     `walked in ${(B.ms / 1000).toFixed(1)} s: each signal is read from the pieces that hold it`); },
   e => { if (VIEWS.has(v) && !e.stopped) v.log('error', `${name}: cannot be read as it is needed: ` +
@@ -5412,7 +5483,7 @@ class WaveView {
         if (!G.WAVELENS_FST_WASM || !pieces) { const m = 'an FST is binary: open it in wavelens/viewer.html (it reads FST), or sva vcd x.fst --out ' +
           'x.vcd (or fst2vcd), or make html WAVES=x.fst';
           this.toast(m); this.log('warning', `${file.name}: not read: ${m}`); return this; }
-        try { orig = file; file = made = await bigFst(file); }
+        try { orig = file; file = await bigFst(file); made = dumpSource(file, handle, orig); }
         catch (e) { this.toast(`${orig.name}: ${e.message}`); this.log('error', `${orig.name}: not read: ${e.message}`); return this; }
         if (gen !== this.root.wlOpen) return this;
       }
@@ -5430,7 +5501,7 @@ class WaveView {
         // a large VCD opened here (lazyOpen MB or more): read as it is needed, by the page itself (big.js), as the VS Code tab
         // reads one through the sva CLI; the one before on this element stops its walk when these waves replace it
         if (pieces && !file.wlLazy && bigOpen(this.S.lazyOpen, file.size)) {
-          try { orig = file; file = made = await bigVcd(file); }
+          try { orig = file; file = await bigVcd(file); made = dumpSource(file, handle, orig); }
           catch (e) {
             if (e.notVcd) { const m = `${file.name}: ${e.message}`; this.toast(m); this.log('error', m); return this; }
             this.log('warning', `${file.name}: read whole, not as it is needed: ${e.message}`); }
@@ -5457,21 +5528,20 @@ class WaveView {
       // a compare that is not picked again over the new waves (a result given whole: a saved view's, a tool's): its going said (B-02)
       const cmpGone = keep && this.cmp && !cmpAgain && this.runCur == null && !this.cmpRedo() ? this.cmp.name : null;
       this.runsTo = keep && typeof keep === 'object' ? keep.runs : undefined;   // a run shown (runsShow): the A asked, with this open
+      const src = made || dumpSource(file, handle, orig);   // (a lazy File given made elsewhere: the VS Code tab, a window)
       const st = keep ? this.runsKeep() : null, root = this.root, opts = Object.assign({}, this.opts,
-        { title: file.name, dumpSrc: { name: file.name, handle, file: orig || bigOrig(file) }, dumpDate: r.info.date, svWhy: why, svRun: run,
-          loadCodes: file.wlLoad || null,
+        { title: file.name, dumpSrc: src, dumpDate: r.info.date, svWhy: why, svRun: run,
+          loadCodes: src.load,
           modsAgain: keep && !this.modsAsSet ? { open: !!this.mods, sq: this.mods ? this.mods.sq : '', sub: this.mods ? this.mods.sub : false } : null,
-          evalSva: file.wlEval || null }),
+          evalSva: src.eval }),
         panel = keep && this.fsmPanelOf(), runs = keep && this.runsOf();
       this.runsTo = undefined;
       if (this.runsP) this.runsP.close(true);   // its listeners go with it (the root is emptied)
       if (keep) this.undoTick();   // what was done last, on the history that goes on
-      // the walk and the FST reader of the waves before go (unless these waves are theirs), these waves' stay with the element
-      // (a window of them takes their notes: detach.js)
+      // the walk and the FST reader of the waves before go (unless these waves are theirs: dumpSame), these waves' go with
+      // the viewer (opts.dumpSrc; a window of them takes the File and the walk's notes: detach.js)
       if (made) made.taken = true;
-      if (root.wlBig && root.wlBig !== file.wlBig) bigStop(root.wlBig);
-      if (root.wlFst && root.wlFst !== file.wlFst) root.wlFst.worker.terminate();
-      root.wlBig = file.wlBig || null; root.wlFst = file.wlFst || null;
+      if (this.opts.dumpSrc && this.opts.dumpSrc.release && !dumpSame(this.opts.dumpSrc, src)) this.opts.dumpSrc.release();
       this.destroy(); root.innerHTML = '';
       const v = new WaveView(root, r.doc, opts); v.panelBox = this.panelBox;   // the panels open where they were
       if (st) { await v.ready;   // its own undo base first (the page's edits), then the state kept, then the history of before: ctrl+Z
@@ -5487,7 +5557,7 @@ class WaveView {
           `signals${r.shown < r.total ? ` (dumpBudget ${this.S.dumpBudget} changes: the levels nearest the top)` : ''}`) +
           (bad ? ` · ${bad} warning${bad === 1 ? '' : 's'} (the browser's console)` : '') + (v.runsNote ? ` · ${v.runsNote}` : ''));
       v.dumpLog = r.log;
-      if (file.wlBig) bigWatch(v, file.wlBig);
+      if (src.big) bigWatch(v, src.big);
       const ms = Math.round(performance.now() - t0), notes = r.log.filter(x => x.level !== 'info');
       v.log('ok', (file.wlLazy ? `${file.name}: ${r.total} signals in ${r.info.scopes} modules (read as you open them)` : `${file.name}: ${r.shown} of ` +
         `${r.total} signals`) + `${r.info.timescale ? ', ' + r.info.timescale : ''} · ${ms} ms`,
@@ -5499,7 +5569,7 @@ class WaveView {
       return v;
     } catch (e) { if (e && e.name !== 'AbortError') { const m = dumpErr(e, file); this.toast('cannot open: ' + m);
       this.logError(e, `cannot open ${(file && file.name) || 'the dump'}${e.line ? ` (line ${e.line})` : ''}: ${m}`); } return this; }
-    finally { if (made && !made.taken) { if (made.wlBig) bigStop(made.wlBig); if (made.wlFst) made.wlFst.worker.terminate(); } }
+    finally { if (made && !made.taken) made.release(); }
   }
   // SystemVerilog sources (Files or texts: Sources… in the bar, the VS Code tab's wavelens.sources): the names of their enums
   // and the fields of their packed structs onto the signals that have none (by name, svApply), kept in opts.sv for the next
@@ -11601,11 +11671,14 @@ class Mods {
 const WIN_SRC = /(^|\/)(wavelens\.config|wavelens|sva\.wasm|fst\.wasm|bus|sva)\.js([?#]|$)/;
 const WIN_TEXT = new RegExp('^\\s*(/\\*\\s*(wavelens/)?(wavelens\\.config|wavelens|sva\\.wasm|fst\\.wasm|bus|sva)\\.js\\b|' +
   'window\\.(WAVELENS_CONFIG|WAVELENS_BUILD|SVA|WAVELENS_FST_WASM)\\s*=)');
+// the walk and the FST reader of a viewer's dump (dumpSource: opts.dumpSrc), null when its dump has none (the window, the tests)
+Object.defineProperty(WaveView.prototype, 'dumpBig', { get() { const s = this.opts.dumpSrc; return (s && s.big) || null; } });
+Object.defineProperty(WaveView.prototype, 'dumpFst', { get() { const s = this.opts.dumpSrc; return (s && s.fst) || null; } });
 Object.assign(WaveView.prototype, {
   // -> the window, or null (said: no window of this view, or the browser blocked it). Called in the click that asks for it:
   // a browser opens a window only then.
   openWindow(rows = null) {
-    const big = this.root.wlBig && this.opts.loadCodes ? this.root.wlBig : null, fst = this.root.wlFst && this.opts.loadCodes ? this.root.wlFst : null;
+    const src = this.opts.dumpSrc, big = this.dumpBig, fst = this.dumpFst;
     if (this.lazy && !big && !fst) { this.toast('a large dump read by VS Code: no window of it here (open the dump in a page)'); return null; }
     const w = G.open('', '_blank');
     if (!w) { this.toast('the browser blocked the new window: allow pop-ups for this page'); return null; }
@@ -11634,10 +11707,8 @@ Object.assign(WaveView.prototype, {
     const st = this.state(), msg = { wavelens: 'window', title, state: st, pick, key: `${this.storeId}#window`, settings: winSettings(this) };
     // the File as it was picked (not the header the viewer reads: a window of a window reads the dump itself); the walk's
     // notes only once the walk is done (while it runs, the window walks the File itself: its notes so far are not the dump)
-    const f = this.opts.dumpSrc && this.opts.dumpSrc.file;
-    if (big) { msg.file = (f && f.wlBig && f.wlBig.file) || f || big.file;
-      if (big.ms != null) msg.big = { pieces: big.pieces, n: big.n, ms: big.ms, t1: big.t1 }; }
-    else if (fst) msg.fst = fst.file;
+    if (big) { msg.file = src.file; const notes = src.notes(); if (notes) msg.big = notes; }
+    else if (fst) msg.fst = src.file;
     else msg.doc = this.M.src;
     const root = this.root, ready = e => {
       if (e.source !== w || !e.data || e.data.wavelens !== 'window-ready') return;
@@ -11680,7 +11751,7 @@ async function windowTake(el, m, other) {
     let f;
     try { f = m.fst ? await bigFst(m.fst) : await bigVcd(m.file, m.big); } catch (e) { return fail(v, dumpErr(e, src, null)); }
     const nv = await v.openDump(f);
-    if (nv === v) { if (f.wlBig) bigStop(f.wlBig); if (f.wlFst) f.wlFst.worker.terminate(); return fail(v, 'the log (☰) says why'); }
+    if (nv === v) { dumpSource(f).release(); return fail(v, 'the log (☰) says why'); }
     v = nv;
   } else v = new WaveView(el, m.doc, o);
   await v.ready;
@@ -11692,30 +11763,36 @@ async function windowTake(el, m, other) {
     if (ug) { v.collapsed.delete(ug.id); v.foldTouched = true; v.renderNamesNow(); v.centerRow(ug); }
   }
   document.title = `${m.title} · WaveLens`;
-  const link = windowLink(el, other), box = document.querySelector('.wl-follow');
+  const box = document.querySelector('.wl-follow');
+  // its top line says how the link stands: the other window showing another dump, or closed (review 2026-11-28 A-03)
+  const link = windowLink(el, other, t => { if (said) said.textContent = t; }, () => { if (box) { box.checked = false; box.disabled = true; } });
   if (box) box.addEventListener('change', () => { link.on = box.checked; other.postMessage({ wavelens: 'follow', k: 'on', on: box.checked }, '*'); });
   return v;
 }
 // Two windows' viewers linked: the window moved or zoomed and the cursor moved, told to the other (wavelens:view, :cursor);
 // what the other tells taken while Follow is on. A link of two elements, not of two viewers: the viewer an element shows
 // now (⟳, Open…, Sources… make a new one) is the one that follows. One link per window (a view with two windows: two, each
-// with its own Follow). What was taken from the other is not told back to it: no echo, two moves in flight settle.
-function windowLink(root, other) {
+// with its own Follow). What was taken from the other is not told back to it: no echo, two moves in flight settle. say(text):
+// how the link stands ('' all well: the other window showing another dump; closed), gone(): the other window closed.
+function windowLink(root, other, say = null, gone = null) {
   const link = { on: true, got: {} };
   const view = () => { const v = root.waveView; return v && VIEWS.has(v) ? v : null; };
+  const dump = () => { const v = view(); return v ? (v.opts.dumpSrc && v.opts.dumpSrc.name) || v.opts.title || '' : ''; };
   const same = (a, b) => a && Object.keys(b).every(k => a[k] === b[k]);
   const send = (k, d) => {
     if (other.closed) { off(); return; }
     if (!link.on || !view()) return;
     if (same(link.got[k], d)) { link.got[k] = null; return; }   // the other's own move, taken here
-    other.postMessage(Object.assign({ wavelens: 'follow', k }, d), '*');
+    other.postMessage(Object.assign({ wavelens: 'follow', k, dump: dump() }, d), '*');
   };
   const onView = e => send('view', { t0: e.detail.t0, span: e.detail.span }), onCursor = e => send('cursor', { t: e.detail.t });
   const take = e => {
     const d = e.data;
     if (e.source !== other || !d || d.wavelens !== 'follow') return;
     if (d.k === 'on') { link.on = !!d.on; return; }
-    const v = view(); if (!link.on || !v) return;
+    const v = view(); if (!v) return;
+    if (say && d.dump != null) say(d.dump !== dump() ? `the other window shows ${d.dump}, this one ${dump()}: their times may not match` : '');
+    if (!link.on) return;
     if (d.k === 'view' && (v.t0 !== d.t0 || v.span !== d.span)) {
       v.span = Math.min(Math.max(d.span, v.minSpan), v.M.t1 - v.M.t0); v.t0 = v.clamp(d.t0);
       link.got.view = { t0: v.t0, span: v.span }; v.draw();
@@ -11727,6 +11804,12 @@ function windowLink(root, other) {
     G.removeEventListener('message', take); };
   root.addEventListener('wavelens:view', onView); root.addEventListener('wavelens:cursor', onCursor);
   G.addEventListener('message', take);
+  if (gone) {
+    const iv = setInterval(() => {
+      if (!other.closed) return;
+      clearInterval(iv); off(); if (say) say('the window it came from is closed: nothing to follow'); gone();
+    }, 1000);
+  }
   return link;
 }
 /* ======================== src/fsm.js ======================== */
@@ -13579,7 +13662,7 @@ const tips = { add: map => Object.assign(TIPS, map), of: tipOf };
 const plugin = fn => { PLUGINS.push(fn); VIEWS.forEach(v => { if (v.root.isConnected) try { fn(v); } catch (e) { console.error('wavelens plugin:', e); } }); };
 // static SVGs: fn(model, settings, opts) -> extraRows functions; the SVGs already drawn are drawn again
 const svgPlugin = fn => { SVG_PLUGINS.push(fn); redrawSvgs(); };
-G.WaveLens = { version: '0.70',   // the project's version: VERSION (make check compares them)
+G.WaveLens = { version: '0.71',   // the project's version: VERSION (make check compares them)
   rowId: () => ++XID, parse, fromTV, vcdToWave, vcdToWaveFile, svTables, svApply, svTypes, WaveView, WaveSVG, upgrade, redrawAll, redrawSvgs, setTheme,
   setColors,
   configure, savePage, pageText,

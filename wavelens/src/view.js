@@ -1136,7 +1136,7 @@ class WaveView {
         if (!G.WAVELENS_FST_WASM || !pieces) { const m = 'an FST is binary: open it in wavelens/viewer.html (it reads FST), or sva vcd x.fst --out ' +
           'x.vcd (or fst2vcd), or make html WAVES=x.fst';
           this.toast(m); this.log('warning', `${file.name}: not read: ${m}`); return this; }
-        try { orig = file; file = made = await bigFst(file); }
+        try { orig = file; file = await bigFst(file); made = dumpSource(file, handle, orig); }
         catch (e) { this.toast(`${orig.name}: ${e.message}`); this.log('error', `${orig.name}: not read: ${e.message}`); return this; }
         if (gen !== this.root.wlOpen) return this;
       }
@@ -1154,7 +1154,7 @@ class WaveView {
         // a large VCD opened here (lazyOpen MB or more): read as it is needed, by the page itself (big.js), as the VS Code tab
         // reads one through the sva CLI; the one before on this element stops its walk when these waves replace it
         if (pieces && !file.wlLazy && bigOpen(this.S.lazyOpen, file.size)) {
-          try { orig = file; file = made = await bigVcd(file); }
+          try { orig = file; file = await bigVcd(file); made = dumpSource(file, handle, orig); }
           catch (e) {
             if (e.notVcd) { const m = `${file.name}: ${e.message}`; this.toast(m); this.log('error', m); return this; }
             this.log('warning', `${file.name}: read whole, not as it is needed: ${e.message}`); }
@@ -1181,21 +1181,20 @@ class WaveView {
       // a compare that is not picked again over the new waves (a result given whole: a saved view's, a tool's): its going said (B-02)
       const cmpGone = keep && this.cmp && !cmpAgain && this.runCur == null && !this.cmpRedo() ? this.cmp.name : null;
       this.runsTo = keep && typeof keep === 'object' ? keep.runs : undefined;   // a run shown (runsShow): the A asked, with this open
+      const src = made || dumpSource(file, handle, orig);   // (a lazy File given made elsewhere: the VS Code tab, a window)
       const st = keep ? this.runsKeep() : null, root = this.root, opts = Object.assign({}, this.opts,
-        { title: file.name, dumpSrc: { name: file.name, handle, file: orig || bigOrig(file) }, dumpDate: r.info.date, svWhy: why, svRun: run,
-          loadCodes: file.wlLoad || null,
+        { title: file.name, dumpSrc: src, dumpDate: r.info.date, svWhy: why, svRun: run,
+          loadCodes: src.load,
           modsAgain: keep && !this.modsAsSet ? { open: !!this.mods, sq: this.mods ? this.mods.sq : '', sub: this.mods ? this.mods.sub : false } : null,
-          evalSva: file.wlEval || null }),
+          evalSva: src.eval }),
         panel = keep && this.fsmPanelOf(), runs = keep && this.runsOf();
       this.runsTo = undefined;
       if (this.runsP) this.runsP.close(true);   // its listeners go with it (the root is emptied)
       if (keep) this.undoTick();   // what was done last, on the history that goes on
-      // the walk and the FST reader of the waves before go (unless these waves are theirs), these waves' stay with the element
-      // (a window of them takes their notes: detach.js)
+      // the walk and the FST reader of the waves before go (unless these waves are theirs: dumpSame), these waves' go with
+      // the viewer (opts.dumpSrc; a window of them takes the File and the walk's notes: detach.js)
       if (made) made.taken = true;
-      if (root.wlBig && root.wlBig !== file.wlBig) bigStop(root.wlBig);
-      if (root.wlFst && root.wlFst !== file.wlFst) root.wlFst.worker.terminate();
-      root.wlBig = file.wlBig || null; root.wlFst = file.wlFst || null;
+      if (this.opts.dumpSrc && this.opts.dumpSrc.release && !dumpSame(this.opts.dumpSrc, src)) this.opts.dumpSrc.release();
       this.destroy(); root.innerHTML = '';
       const v = new WaveView(root, r.doc, opts); v.panelBox = this.panelBox;   // the panels open where they were
       if (st) { await v.ready;   // its own undo base first (the page's edits), then the state kept, then the history of before: ctrl+Z
@@ -1211,7 +1210,7 @@ class WaveView {
           `signals${r.shown < r.total ? ` (dumpBudget ${this.S.dumpBudget} changes: the levels nearest the top)` : ''}`) +
           (bad ? ` · ${bad} warning${bad === 1 ? '' : 's'} (the browser's console)` : '') + (v.runsNote ? ` · ${v.runsNote}` : ''));
       v.dumpLog = r.log;
-      if (file.wlBig) bigWatch(v, file.wlBig);
+      if (src.big) bigWatch(v, src.big);
       const ms = Math.round(performance.now() - t0), notes = r.log.filter(x => x.level !== 'info');
       v.log('ok', (file.wlLazy ? `${file.name}: ${r.total} signals in ${r.info.scopes} modules (read as you open them)` : `${file.name}: ${r.shown} of ` +
         `${r.total} signals`) + `${r.info.timescale ? ', ' + r.info.timescale : ''} · ${ms} ms`,
@@ -1223,7 +1222,7 @@ class WaveView {
       return v;
     } catch (e) { if (e && e.name !== 'AbortError') { const m = dumpErr(e, file); this.toast('cannot open: ' + m);
       this.logError(e, `cannot open ${(file && file.name) || 'the dump'}${e.line ? ` (line ${e.line})` : ''}: ${m}`); } return this; }
-    finally { if (made && !made.taken) { if (made.wlBig) bigStop(made.wlBig); if (made.wlFst) made.wlFst.worker.terminate(); } }
+    finally { if (made && !made.taken) made.release(); }
   }
   // SystemVerilog sources (Files or texts: Sources… in the bar, the VS Code tab's wavelens.sources): the names of their enums
   // and the fields of their packed structs onto the signals that have none (by name, svApply), kept in opts.sv for the next

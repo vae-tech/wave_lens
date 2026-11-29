@@ -10,11 +10,14 @@
 const WIN_SRC = /(^|\/)(wavelens\.config|wavelens|sva\.wasm|fst\.wasm|bus|sva)\.js([?#]|$)/;
 const WIN_TEXT = new RegExp('^\\s*(/\\*\\s*(wavelens/)?(wavelens\\.config|wavelens|sva\\.wasm|fst\\.wasm|bus|sva)\\.js\\b|' +
   'window\\.(WAVELENS_CONFIG|WAVELENS_BUILD|SVA|WAVELENS_FST_WASM)\\s*=)');
+// the walk and the FST reader of a viewer's dump (dumpSource: opts.dumpSrc), null when its dump has none (the window, the tests)
+Object.defineProperty(WaveView.prototype, 'dumpBig', { get() { const s = this.opts.dumpSrc; return (s && s.big) || null; } });
+Object.defineProperty(WaveView.prototype, 'dumpFst', { get() { const s = this.opts.dumpSrc; return (s && s.fst) || null; } });
 Object.assign(WaveView.prototype, {
   // -> the window, or null (said: no window of this view, or the browser blocked it). Called in the click that asks for it:
   // a browser opens a window only then.
   openWindow(rows = null) {
-    const big = this.root.wlBig && this.opts.loadCodes ? this.root.wlBig : null, fst = this.root.wlFst && this.opts.loadCodes ? this.root.wlFst : null;
+    const src = this.opts.dumpSrc, big = this.dumpBig, fst = this.dumpFst;
     if (this.lazy && !big && !fst) { this.toast('a large dump read by VS Code: no window of it here (open the dump in a page)'); return null; }
     const w = G.open('', '_blank');
     if (!w) { this.toast('the browser blocked the new window: allow pop-ups for this page'); return null; }
@@ -43,10 +46,8 @@ Object.assign(WaveView.prototype, {
     const st = this.state(), msg = { wavelens: 'window', title, state: st, pick, key: `${this.storeId}#window`, settings: winSettings(this) };
     // the File as it was picked (not the header the viewer reads: a window of a window reads the dump itself); the walk's
     // notes only once the walk is done (while it runs, the window walks the File itself: its notes so far are not the dump)
-    const f = this.opts.dumpSrc && this.opts.dumpSrc.file;
-    if (big) { msg.file = (f && f.wlBig && f.wlBig.file) || f || big.file;
-      if (big.ms != null) msg.big = { pieces: big.pieces, n: big.n, ms: big.ms, t1: big.t1 }; }
-    else if (fst) msg.fst = fst.file;
+    if (big) { msg.file = src.file; const notes = src.notes(); if (notes) msg.big = notes; }
+    else if (fst) msg.fst = src.file;
     else msg.doc = this.M.src;
     const root = this.root, ready = e => {
       if (e.source !== w || !e.data || e.data.wavelens !== 'window-ready') return;
@@ -89,7 +90,7 @@ async function windowTake(el, m, other) {
     let f;
     try { f = m.fst ? await bigFst(m.fst) : await bigVcd(m.file, m.big); } catch (e) { return fail(v, dumpErr(e, src, null)); }
     const nv = await v.openDump(f);
-    if (nv === v) { if (f.wlBig) bigStop(f.wlBig); if (f.wlFst) f.wlFst.worker.terminate(); return fail(v, 'the log (☰) says why'); }
+    if (nv === v) { dumpSource(f).release(); return fail(v, 'the log (☰) says why'); }
     v = nv;
   } else v = new WaveView(el, m.doc, o);
   await v.ready;
@@ -101,30 +102,36 @@ async function windowTake(el, m, other) {
     if (ug) { v.collapsed.delete(ug.id); v.foldTouched = true; v.renderNamesNow(); v.centerRow(ug); }
   }
   document.title = `${m.title} · WaveLens`;
-  const link = windowLink(el, other), box = document.querySelector('.wl-follow');
+  const box = document.querySelector('.wl-follow');
+  // its top line says how the link stands: the other window showing another dump, or closed (review 2026-11-28 A-03)
+  const link = windowLink(el, other, t => { if (said) said.textContent = t; }, () => { if (box) { box.checked = false; box.disabled = true; } });
   if (box) box.addEventListener('change', () => { link.on = box.checked; other.postMessage({ wavelens: 'follow', k: 'on', on: box.checked }, '*'); });
   return v;
 }
 // Two windows' viewers linked: the window moved or zoomed and the cursor moved, told to the other (wavelens:view, :cursor);
 // what the other tells taken while Follow is on. A link of two elements, not of two viewers: the viewer an element shows
 // now (⟳, Open…, Sources… make a new one) is the one that follows. One link per window (a view with two windows: two, each
-// with its own Follow). What was taken from the other is not told back to it: no echo, two moves in flight settle.
-function windowLink(root, other) {
+// with its own Follow). What was taken from the other is not told back to it: no echo, two moves in flight settle. say(text):
+// how the link stands ('' all well: the other window showing another dump; closed), gone(): the other window closed.
+function windowLink(root, other, say = null, gone = null) {
   const link = { on: true, got: {} };
   const view = () => { const v = root.waveView; return v && VIEWS.has(v) ? v : null; };
+  const dump = () => { const v = view(); return v ? (v.opts.dumpSrc && v.opts.dumpSrc.name) || v.opts.title || '' : ''; };
   const same = (a, b) => a && Object.keys(b).every(k => a[k] === b[k]);
   const send = (k, d) => {
     if (other.closed) { off(); return; }
     if (!link.on || !view()) return;
     if (same(link.got[k], d)) { link.got[k] = null; return; }   // the other's own move, taken here
-    other.postMessage(Object.assign({ wavelens: 'follow', k }, d), '*');
+    other.postMessage(Object.assign({ wavelens: 'follow', k, dump: dump() }, d), '*');
   };
   const onView = e => send('view', { t0: e.detail.t0, span: e.detail.span }), onCursor = e => send('cursor', { t: e.detail.t });
   const take = e => {
     const d = e.data;
     if (e.source !== other || !d || d.wavelens !== 'follow') return;
     if (d.k === 'on') { link.on = !!d.on; return; }
-    const v = view(); if (!link.on || !v) return;
+    const v = view(); if (!v) return;
+    if (say && d.dump != null) say(d.dump !== dump() ? `the other window shows ${d.dump}, this one ${dump()}: their times may not match` : '');
+    if (!link.on) return;
     if (d.k === 'view' && (v.t0 !== d.t0 || v.span !== d.span)) {
       v.span = Math.min(Math.max(d.span, v.minSpan), v.M.t1 - v.M.t0); v.t0 = v.clamp(d.t0);
       link.got.view = { t0: v.t0, span: v.span }; v.draw();
@@ -136,5 +143,11 @@ function windowLink(root, other) {
     G.removeEventListener('message', take); };
   root.addEventListener('wavelens:view', onView); root.addEventListener('wavelens:cursor', onCursor);
   G.addEventListener('message', take);
+  if (gone) {
+    const iv = setInterval(() => {
+      if (!other.closed) return;
+      clearInterval(iv); off(); if (say) say('the window it came from is closed: nothing to follow'); gone();
+    }, 1000);
+  }
   return link;
 }

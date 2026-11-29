@@ -22,6 +22,8 @@ DIFFERS = {
     'backwards': 'a time that goes back (an error here, merged by vcd2fst)',
     'unsorted': 'a time that goes back (an error here, merged by vcd2fst)',
     'noend': 'a header cut off (an error here)',
+    'glued_clash': 'glued.vcd where a longer code ends the same way (vcd2fst reads a bit of a code it does not know)',
+    'time_words': 'a time that is no whole number, #1e1 (an error here, as in every reader of WaveLens)',
 }
 
 

@@ -464,7 +464,7 @@ class Convert(unittest.TestCase):
                     vcd, fst = os.path.join(d, f), os.path.join(d, name + '.fst')
                     shutil.copy(os.path.join(H.VCD, f), vcd)
                     p = subprocess.run([exe, 'fst', vcd, '--no-types', '-q'], capture_output=True, text=True)
-                    if name in ('backwards', 'unsorted', 'noend'):
+                    if name in ('backwards', 'unsorted', 'noend', 'time_words'):
                         self.assertEqual(p.returncode, 2, p.stderr)
                         self.assertRegex(p.stderr, rf'{name}\.vcd:\d+: ')
                         self.assertFalse(os.path.exists(fst))

@@ -1186,7 +1186,7 @@ file itself; a window of a window reads the same file). The window takes the vie
 options, `WaveLens.configure()`), keeps its bookmarks and view under a name of its own (what is done there does not change
 the page it came from) and has no Save page (Save it from the page). Each window has its own Follow box: two windows of
 one view, one followed and one not; ⟳ in either keeps the link. A window whose dump cannot be read says why on its top
-line. The window is written by the page, its scripts the page's own, so a page built by `mkhtml.py`, `docs/axi4.html` and
+line; so does one whose window of origin shows another dump now, or was closed (Follow is then off). The window is written by the page, its scripts the page's own, so a page built by `mkhtml.py`, `docs/axi4.html` and
 `wavelens/viewer.html` alike; a browser that blocks pop-ups says so (allow them for the page); a large dump of the VS Code
 tab is read by the extension, so it has no window of its own here.
 
@@ -2173,8 +2173,8 @@ the dump, the end after the last change too (`#10` after a change at 5). Not wri
 values of the gap are). Every reader gives a string's text with those escapes taken back (`\040` is a space), so a VCD and its FST
 show one text; a `$scope` without a name is no level of the paths. A VCD cut off at its end (the simulation still writes it, or was
 killed) is read up to the cut by `sva vcd`, `eval`, `diff` and `--info` too, with a note; what wellen refuses or misreads (a
-`$timezero`, a code declared at two widths, upper-case `B` / `R`, a value longer than its variable) it reads through an FST made of
-the VCD, and says it. `sva vcd` of a VCD reads it with wellen: the adjacent bit selects of a vector are merged (`d
+`$timezero`, a code declared at two widths, upper-case `B` / `R`, a value longer than its variable, a `$var port`, a real of
+other than 64 bits, a string with UTF-8 bytes escaped such as `\303\251`) it reads through an FST made of the VCD, and says it. `sva vcd` of a VCD reads it with wellen: the adjacent bit selects of a vector are merged (`d
 [7:4]`), a lone one is glued, the times are those of the changes. Of an FST also a part, for a viewer that reads a
 large dump as it is needed (the VS Code tab): `--header` every declaration and the dump's first and last times, no
 value (313 kB and 0.01 s of a 127 MB FST of 10 000 signals); `--codes FILE` (`-`: stdin) the variables of those id

@@ -139,7 +139,7 @@ class Ctx:
         p.locator(INP).first.set_input_files(str(path))
         p.wait_for_function(f'{V0} && {V0} !== window.__before && {V0}.M.rows.length > 3', timeout=int(60000 * SCALE))
         if lazy and wait_walk:
-            p.wait_for_function(f'{V0}.root.wlBig && {V0}.root.wlBig.ms != null', timeout=int(60000 * SCALE))
+            p.wait_for_function(f'{V0}.dumpBig && {V0}.dumpBig.ms != null', timeout=int(60000 * SCALE))
         wait(p, 200)
 
 
@@ -266,25 +266,25 @@ def walk(C, vcd, tmp):
     small = tmp / 'small.vcd'
     small.write_text('$timescale 1ns $end $scope module t $end $var wire 1 ! a $end $upscope $end $enddefinitions $end\n#0\n0!\n#5\n1!\n#9\n0!\n')
     p = C.page(slow=120); C.open(p, vcd, wait_walk=False); wait(p, 400)
-    r = p.evaluate(f"""(async () => {{ const v = {V0}, B = v.root.wlBig, t = performance.now();
+    r = p.evaluate(f"""(async () => {{ const v = {V0}, B = v.dumpBig, t = performance.now();
       const x = await Promise.race([v.run([{{ op: 'cursor', t: 5000000 }}]), new Promise(ok => setTimeout(() => ok('late'), 2000))]);
       return [B.ms == null, x !== 'late', Math.round(performance.now() - t), window.__toasts.some(m => /finding where its signals change/.test(m))]; }})()""")
     check('midwalk_page_answers', r[0] and r[1] and r[2] < 1000 and r[3], r)
     # ⟳ while the walk runs: a new viewer, the old walk stopped, and no error of it in the log
-    p.evaluate(f"window.__v1 = {V0}; window.__B1 = {V0}.root.wlBig; {V0}.reloadAll()")
+    p.evaluate(f"window.__v1 = {V0}; window.__B1 = {V0}.dumpBig; {V0}.reloadAll()")
     p.wait_for_function(f"{V0} !== window.__v1", timeout=int(30000 * SCALE)); wait(p, 600)
     r = p.evaluate(f"[window.__B1.stopped, {V0}.logList().filter(x => x.level === 'error').map(x => x.text)]")
     check('reload_midwalk_stops_walk', r[0] is True, r)
     check('reload_midwalk_no_error', not r[1], r[1])
     # a small dump (read whole) opened while the large one is walked: its walk stopped, its notes and its pieces let go
-    p.evaluate(f"window.__B2 = {V0}.root.wlBig; window.__v1 = {V0}; WaveLens.configure({{ lazyOpen: 64 }})")
+    p.evaluate(f"window.__B2 = {V0}.dumpBig; window.__v1 = {V0}; WaveLens.configure({{ lazyOpen: 64 }})")
     mid = p.evaluate("window.__B2.ms == null")
     p.locator(INP).first.set_input_files(str(small))
     p.wait_for_function(f"{V0} !== window.__v1", timeout=int(30000 * SCALE)); wait(p, 300)
     n1 = p.evaluate("window.__B2.pieces.length"); wait(p, 1000)
-    r = p.evaluate(f"[window.__B2.stopped, window.__B2.pieces.length, {V0}.root.wlBig === window.__B2, {V0}.opts.title]")
+    r = p.evaluate(f"[window.__B2.stopped, window.__B2.pieces.length, {V0}.dumpBig === window.__B2, {V0}.opts.title]")
     check('small_dump_stops_walk', mid and r[0] is True and r[1] == n1, {'mid': mid, 'stopped': r[0], 'pieces': [n1, r[1]]})
-    check('small_dump_frees_cache', r[2] is False, 'root.wlBig is still the large dump\'s (its pieces held)')
+    check('small_dump_frees_cache', r[2] is False, 'the viewer still holds the large dump\'s walk (its pieces held)')
     p.context.close()
     # a time that goes back in the middle of the file: the header shows, the walk's error is in the log and on the rows
     bad = tmp / 'back.vcd'; t = vcd.read_text(); i = t.index('#10005\n'); bad.write_text(t[:i] + '#7\n' + t[i:])
@@ -295,7 +295,7 @@ def walk(C, vcd, tmp):
     # the file written again after it was opened (a simulation still running): a read of it fails; is it said for what it is?
     live = tmp / 'live.vcd'; shutil.copy(vcd, live)
     p = C.page(); C.open(p, live)
-    p.evaluate(f"(() => {{ const B = {V0}.root.wlBig; B.cache.clear(); B.held = 0; window.__toasts.length = 0; }})()")   # (a dump above the 256 MB held)
+    p.evaluate(f"(() => {{ const B = {V0}.dumpBig; B.cache.clear(); B.held = 0; window.__toasts.length = 0; }})()")   # (a dump above the 256 MB held)
     with open(live, 'a') as fh: fh.write('#30005\n1!\n')
     p.evaluate(f"(() => {{ const v = {V0}; v.expandAll(); v.draw(); }})()"); wait(p, 1500)
     r = p.evaluate(f"[{V0}.logList().filter(x => x.level === 'error').map(x => x.text), window.__toasts.slice(-2)]")
@@ -305,7 +305,7 @@ def walk(C, vcd, tmp):
     p.evaluate("""() => { const i = document.createElement('input'); i.type = 'file'; i.id = 'fresh'; document.body.append(i); }""")
     p.locator('#fresh').set_input_files(str(live))
     p.evaluate(f"""(() => {{ const v = {V0}; v.opts.dumpSrc.handle = {{ name: 'live.vcd', getFile: async () => document.getElementById('fresh').files[0] }}; window.__v1 = v; v.reloadAll(); }})()""")
-    p.wait_for_function(f"{V0} !== window.__v1 && {V0}.root.wlBig && {V0}.root.wlBig.ms != null", timeout=int(30000 * SCALE)); wait(p, 1200)
+    p.wait_for_function(f"{V0} !== window.__v1 && {V0}.dumpBig && {V0}.dumpBig.ms != null", timeout=int(30000 * SCALE)); wait(p, 1200)
     r = p.evaluate(f"(() => {{ const v = {V0}; return [v.M.t1, v.M.rows.filter(r => r.unread).length]; }})()")
     check('changed_file_reload', r == [30005000, 0], r)
     # a file that is no VCD (a .wlf, a .vcd.gz of lazyOpen MB or more): given up on after its start, not read whole in search of a header
