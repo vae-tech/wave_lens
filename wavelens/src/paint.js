@@ -102,11 +102,14 @@ function analogValue(s, o, radix) {
   return Number(BigInt('0x' + (o.raw || '0')));
 }
 // analog: a step plot between the signal's smallest and largest value (over the whole dump), the area under it shaded,
-// x / z as a gap with an x mark; its range at the left
+// x / z as a gap with an x mark; its range at the left. A row of a large dump held as a window of it: over the window and
+// the summary of the whole dump (s.sum) together, so the scale is the dump's, not the window's (review 2026-11-28 B-18)
 function paintAnalog(P, s, y, h, X, tA, tB, xL, xR, tEnd, sk) {
-  const a = s.tr, S = P.S, r = s.radix || S.radix || 'auto';
-  if (!s.an || s.an.r !== r || s.an.tr !== a) { let lo = Infinity, hi = -Infinity; for (const o of a) { const v = analogValue(s, o, S.radix);
-    if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } } s.an = { r, lo, hi, tr: a }; }
+  const a = s.tr, S = P.S, r = s.radix || S.radix || 'auto', w = s.sum && s.sum.tr !== a ? s.sum.tr : null;
+  if (!s.an || s.an.r !== r || s.an.tr !== a || s.an.w !== w) { let lo = Infinity, hi = -Infinity;
+    for (const t of w ? [a, w] : [a]) for (const o of t) {
+      const v = analogValue(s, o, S.radix); if (isFinite(v)) { lo = Math.min(lo, v); hi = Math.max(hi, v); } }
+    s.an = { r, lo, hi, tr: a, w }; }
   const { lo, hi } = s.an, yh = y + 6, yl = y + h - 6, span = hi > lo ? hi - lo : 1, Y = v => (hi > lo ? yl - (v - lo) / span * (yl - yh) : (yh + yl) / 2);
   const cl = x => Math.min(Math.max(x, xL - 8), xR + 8), col = sk || 'bus', line = [], fill = [];
   let pv = null;

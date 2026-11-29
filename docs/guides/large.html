@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Large dumps in VS Code · WaveLens guides</title>
+<title>Large dumps in VS Code and in a browser · WaveLens guides</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="guide.css">
 </head>
 <body>
@@ -19,7 +19,7 @@
 </nav></header>
 <div class="page toc-side">
 <main>
-<header class="hero"><div class="kicker">Guide</div><h1>Large dumps in VS Code</h1>
+<header class="hero"><div class="kicker">Guide</div><h1>Large dumps in VS Code and in a browser</h1>
 <p class="lead">A dump of hundreds of megabytes or of gigabytes is not read whole in the VS Code tab. It opens with every module
   and signal at once, and the values of the signals you look at are read from its FST on the host, for the time in sight. This guide
   says what that changes: what you see at first, what is drawn as a summary, what needs a signal whole, and what to do when the
@@ -182,6 +182,30 @@ sva diff golden.fst soc.fst --from 2ms --to 3ms  # two large dumps compared as s
 <p>A piece cut with <code>sva vcd --from --to</code> is small enough to open whole, on a page or in a browser
   (<a href="pages.html">From a dump to a page</a>).</p>
 
+<h2 id="browser">In a browser, without VS Code</h2>
+<p>A page reads a large VCD the same way by itself: open one of 64 MB or more (the setting <code>lazyOpen</code>) with
+  <span class="ui">File ▾ → Open dump…</span> or drop it on a viewer — <code>wavelens/viewer.html</code>, a page you built, the
+  project's site — and its modules and signals show at once, folded, nothing read. Then the page walks the file once in the
+  background (a toast says how far: <i>finding where its signals change, 40 %</i>) and notes, for each piece of about 4 MB, the
+  time it starts at and the signals that change in it. A signal shown is read from the pieces that hold it only; a busy one is a
+  summary that turns exact as you zoom in, as above. The file never leaves the machine: nothing is uploaded, the page reads it
+  where it is. If the simulation writes the file again while it is open, the browser can no longer read it: the page says
+  <i>changed on disk since it was opened</i> and ⟳ (or Open… again) reads the new one.</p>
+<table>
+  <tr><th>A 390 MB VCD, 2001 signals, 35 M changes</th><th>In the page</th></tr>
+  <tr><td>its modules and signals shown</td><td>0.2 s</td></tr>
+  <tr><td>the walk over the file</td><td>2 s</td></tr>
+  <tr><td>a module of 30 busy signals opened</td><td>2.6 s</td></tr>
+  <tr><td>a 20 µs window of its clock</td><td>0.07 s</td></tr>
+</table>
+<p>What a browser has not got: the sva CLI. Assertions and expressions read their signals whole (up to <code>lazyWhole</code>
+  changes each); one busier than that is refused with its name, where VS Code evaluates it by the CLI.
+  <code>lazyOpen: false</code> reads every VCD whole, cut to <code>dumpBudget</code>.</p>
+<p><b>An FST</b> opens the same way in <code>wavelens/viewer.html</code> (and the site's viewer): the page holds
+  <code>fst.wasm.js</code>, the FST reader of <code>sva vcd</code> built as WebAssembly, which reads the blocks of the file it
+  needs in a worker of its own. Its answers are the CLI's to the byte, and it is quick: a 62 MB FST of the dump above shows its
+  modules in 0.2 s, a window of its clock in 0.5 s.</p>
+
 <h2 id="agent">An AI agent on a large dump</h2>
 <p>The MCP server (<a href="mcp.html">AI agents</a>) reads an FST by its parts as the tab does: <code>sva vcd --counts</code> for the
   signals and their counts, then <code>--codes</code> for the signals a tool asks. A VCD has to be read as text, whole: past 64 MB
@@ -190,7 +214,7 @@ sva diff golden.fst soc.fst --from 2ms --to 3ms  # two large dumps compared as s
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.69 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.70 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

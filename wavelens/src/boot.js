@@ -33,6 +33,7 @@ function configure(cfg = {}) {
   if (theme !== undefined) applyLook(html, theme || 'auto', null);
   if (colors) applyLook(html, undefined, colors);
   VIEWS.forEach(v => { if (v.root.isConnected) v.restyle(); else v.destroy(); });
+  if ('modulesOpen' in rest) VIEWS.forEach(v => { v.modsAsSet = true; });   // the next ⟳: the Modules panel as now set, not as it was
   redrawSvgs();
   return Object.assign({}, GLOBAL);
 }
@@ -194,7 +195,7 @@ const tips = { add: map => Object.assign(TIPS, map), of: tipOf };
 const plugin = fn => { PLUGINS.push(fn); VIEWS.forEach(v => { if (v.root.isConnected) try { fn(v); } catch (e) { console.error('wavelens plugin:', e); } }); };
 // static SVGs: fn(model, settings, opts) -> extraRows functions; the SVGs already drawn are drawn again
 const svgPlugin = fn => { SVG_PLUGINS.push(fn); redrawSvgs(); };
-G.WaveLens = { version: '0.69',   // the project's version: VERSION (make check compares them)
+G.WaveLens = { version: '0.70',   // the project's version: VERSION (make check compares them)
   rowId: () => ++XID, parse, fromTV, vcdToWave, vcdToWaveFile, svTables, svApply, svTypes, WaveView, WaveSVG, upgrade, redrawAll, redrawSvgs, setTheme,
   setColors,
   configure, savePage, pageText,
@@ -210,7 +211,7 @@ G.WaveLens = { version: '0.69',   // the project's version: VERSION (make check 
     cycMarks, enumColor, analogValue, niceStep, cycMap, parseWave, paintTimeMarks,
     idleCuts, keepCuts, gapKeeps, gapLen, keepPair,
     gapText, gapRefs, warpOf, warpV, warpT, warpFit, clipCuts, fmtFreq, gfmt, toFloat, fieldRow, bitRows, widthTag,
-    stripPfx, trimNum, parseHash, hashOf, hashGo, cursorDiff, sliceRow, sliceOf, keymapOf, settings, PIECE_KEYS,
+    stripPfx, trimNum, parseHash, hashOf, hashGo, cursorDiff, sliceRow, sliceOf, keymapOf, settings, PIECE_KEYS, BIG, bigVcd, bigFst, windowTake,
     peek: v => ({ get lay() { return v.lay; }, get oy() { return v.oy; }, get vis() { return v.vis; }, get collapsed() { return v.collapsed; },
       get bmGeo() { return v.bmGeo; }, get rowEls() { return v.rowEls; }, get namesEl() { return v.namesEl; } }) } };
 G.WaveView = WaveView; G.WaveSVG = WaveSVG;

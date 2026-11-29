@@ -54,7 +54,8 @@ bus is busy. The guides' index, [`docs/guides/index.html`](docs/guides/index.htm
 
 Clone or download the repository; the commands run from its root.
 
-1. **Nothing to install**: open [`wavelens/viewer.html`](wavelens/viewer.html) in a browser and drop a `.vcd` on it.
+1. **Nothing to install**: open [`wavelens/viewer.html`](wavelens/viewer.html) in a browser and drop a `.vcd` or an `.fst`
+   on it (a large one is read as it is needed).
 2. **A page to keep or send** (Python ≥ 3.9, standard library only):
 
    ```sh
@@ -107,7 +108,7 @@ and an agent live in the tab: [the VS Code guide](docs/guides/vscode.html).
 
 | To | You need |
 |---|---|
-| open a page, or a VCD in `wavelens/viewer.html` | a browser from 2023 on (Chrome / Edge 111, Firefox 113, Safari 16.2) |
+| open a page, or a VCD / FST in `wavelens/viewer.html` | a browser from 2023 on (Chrome / Edge 111, Firefox 113, Safari 16.2) |
 | make pages from dumps (`tools/*.py`) | Python ≥ 3.9, standard library only |
 | read an FST with the tools | the `sva` CLI committed in `bin/linux-x86_64/` (static, any Linux x86-64; the tools find it; it reads the FST's parts, the signals asked), or GTKWave's `fst2vcd` (the whole text) |
 | turn a VCD into an FST (FSM states kept) | the `sva` CLI: `sva fst tb.vcd` writes `tb.fst`; in VS Code *Convert to FST* on a `.vcd` |
@@ -135,7 +136,7 @@ and an agent live in the tab: [the VS Code guide](docs/guides/vscode.html).
 | [WaveDrom](docs/guides/wavedrom.html) | diagrams in your own page, the supported subset and the extensions |
 | [VS Code](docs/guides/vscode.html) | the extension over Remote-SSH or WSL |
 | [Runs](docs/guides/runs.html) | VS Code's Runs panel: runs kept by hand, shown in the tab, compared over a window, slices |
-| [Large dumps in VS Code](docs/guides/large.html) | a dump of gigabytes read by the window: summaries, exact windows, assertions by the CLI, the sva program |
+| [Large dumps in VS Code and in a browser](docs/guides/large.html) | a dump of gigabytes read by the window, in the VS Code tab or by a page itself: summaries, exact windows, assertions by the CLI, the sva program |
 | [Keys, menus and the bar](docs/guides/keys.html) | where the keys go, the boxes after g z y [ ], the right button's menu, the bar, your own keys, VS Code, all the keys |
 | [Commands and scripts](docs/guides/commands.html) | the viewer's commands from the console, a script or a live page |
 | [cocotb tests](docs/guides/cocotb.html) | a test marks up its own waves on Verilator or Questa, each test apart, PASS or FAIL with the expected value |
@@ -167,7 +168,7 @@ stream-video dump, which is not in git: with your `test_stream_video.fst` next t
 
 ```sh
 make wavelens        # wavelens/wavelens.js from wavelens/src/*.js (after editing them)
-make sva-build       # the SVA engine: the native CLI and wavelens/sva.wasm.js
+make sva-build       # the SVA engine: the native CLI, wavelens/sva.wasm.js and wavelens/fst.wasm.js
 make vsix            # the VS Code extension: out/wavelens.vsix and wavelens-<version>.vsix (no node / npm needed)
 make check           # the gate before a commit: the engine's tests, the unit tests, every page in a browser
 ```

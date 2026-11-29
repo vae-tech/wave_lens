@@ -19,6 +19,7 @@
 // opts.only (Compare…): the variables whose path, or the last part of it, is in this Set, the rest left out; no count of the
 // changes first (no budget: the body read once); opts.from / to: of the changes before `from` the last one kept, none
 // after `to`.
+const VCD_END = /\s\$end(?=\s|$)/g;   // the $end of a section in the body
 const VCD_UNIT = { s: 1e12, ms: 1e9, us: 1e6, ns: 1e3, ps: 1, fs: 1e-3, as: 1e-6, zs: 1e-9 };
 const VCD_TEXT = { real: 'real', realtime: 'real', shortreal: 'real', real_parameter: 'real', string: 'string' };   // -> "kind"
 // integer variables (Questa writes an int-based enum as one): signed decimal unless they have an enum table
@@ -213,8 +214,9 @@ function* vcdRead(opts = {}, size = 0) {
       }
       else if (c === '$') {   // $dumpvars $dumpall $dumpon $dumpoff $end: nothing; $comment and the like: to their $end
         const kw = s.slice(s0, p);
-        if (!/^\$(dumpvars|dumpall|dumpon|dumpoff|end)$/.test(kw)) { const e = s.indexOf('$end', p);
-          if (e < 0 && !last) return s0;
+        // (its $end a word of its own, as the CLI and big.js have it: not $endmodule, nor x$end; at the end of a piece: the next first)
+        if (!/^\$(dumpvars|dumpall|dumpon|dumpoff|end)$/.test(kw)) { VCD_END.lastIndex = p - 1; const m = VCD_END.exec(s), e = m ? m.index + 1 : -1;
+          if ((e < 0 || e + 4 >= n) && !last) return s0;
           p = e < 0 ? n : e + 4;
           if (notes && e < 0) note('warning', at0 + s0, 'comment', `${kw} without its $end: the rest of the dump skipped`); }
       }

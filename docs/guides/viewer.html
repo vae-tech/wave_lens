@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>The viewer · WaveLens guides</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="guide.css">
 </head>
 <body>
@@ -117,7 +117,7 @@
     <span class="ui">Sources…</span>, <span class="ui">Runs…</span> (VS Code), <span class="ui">Save view…</span>,
     <span class="ui">Load view…</span>, <span class="ui">Reload view</span>, <span class="ui">Forget the kept view…</span> (asked first: what the
     browser keeps of this view and the last state go), <span class="ui">Save page</span>,
-    <span class="ui">Load assertions…</span>, each with its <kbd>g</kbd> key (<a href="#state">Save and Load</a>,
+    <span class="ui">Open in a new window</span> (<a href="#window">A window of its own</a>), <span class="ui">Load assertions…</span>, each with its <kbd>g</kbd> key (<a href="#state">Save and Load</a>,
     <a href="#open">Opening waves</a>, <a href="compare.html">Compare two runs</a>, <a href="types.html">State names</a>);
     <span class="ui">⟳</span> (<kbd>R</kbd>) reads everything again from its file, changed or not: a dump opened in the page (the view kept), then the
     assertion files of <span class="ui">Load file…</span>; <span class="ui">Copy image</span> (the range, else the window, as
@@ -638,6 +638,18 @@
   text field ctrl+Z is the field's own. On another keyboard layout the keys go by their place (<kbd>ctrl+Я</kbd> is ctrl+Z; every key on the waves too: <kbd>ш</kbd> is <kbd>i</kbd>). The history starts when the page opens (with
   the page's edits in) and keeps 100 steps; a new change after an undo drops what could be redone.</p>
 
+<h2 id="window">A window of its own</h2>
+<p><span class="ui">File ▾ → Open in a new window</span> opens these waves in a second window, as they are now: the window of
+  time, the cursor, the folding, your groups. On the names, the right button's <span class="ui">Export ▸ Open in a new window</span> (and
+  <span class="ui">Window</span> in the <a href="modules.html#signals">Modules panel's signals</a>) opens one with just those signals
+  at its top, in your group <b>Picked</b>. Put it on the second screen: the bus in one window, the state machine in the other.</p>
+<p>The two windows keep the same time while <span class="ui">Follow the other window</span> is ticked in the new one: zoom or move
+  either, move either cursor, and the other follows. A large VCD read as it is needed (<a href="large.html#browser">Large dumps</a>)
+  goes with its file and the notes of its walk, so the new window reads its signals from the same file at once. The window
+  takes this viewer's settings and keeps what you do in it to itself: its bookmarks and hidden rows do not change the page it
+  came from, and Save page is in that page, not in the window. Each window has its own Follow box. A browser that
+  blocks pop-ups says so: allow them for the page.</p>
+
 <h2 id="themes">Themes</h2>
 <p>Three themes: <b>light</b> (warm paper), <b>white</b> (black traces, for print and slides) and <b>dark</b>. They follow the system
   (<code>prefers-color-scheme</code>) unless set: the theme button in a generated page's header, ⚙ ▾ → Theme ▸ in the bar of <code>wavelens/viewer.html</code> (<code>themeButton</code>), <code>&lt;html data-theme="white"&gt;</code>,
@@ -736,7 +748,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.69 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.70 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

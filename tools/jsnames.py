@@ -249,7 +249,7 @@ def names(text):
 BROWSER = set('''AbortController Array ArrayBuffer BigInt Blob Boolean CSS ClipboardItem CustomEvent DOMParser DataTransfer DataView
 Date DecompressionStream Error Event EventSource EventTarget File Float64Array Function HTMLAnchorElement HTMLInputElement Image
 Int32Array Intl JSON KeyboardEvent Map Math MessageEvent MouseEvent MutationObserver Node Number Object Promise RegExp ResizeObserver
-Response Set String TextDecoder TextEncoder TypeError URL Uint8Array WeakMap WeakRef WebAssembly Worker atob btoa
+Response Set String TextDecoder TextEncoder TypeError URL Uint32Array Uint8Array FileReaderSync WeakMap WeakRef WebAssembly Worker atob btoa
 cancelAnimationFrame clearInterval clearTimeout console decodeURIComponent document encodeURIComponent fetch getComputedStyle
 getSelection indexedDB innerHeight innerWidth isFinite isNaN localStorage location matchMedia navigator parseFloat parseInt
 performance queueMicrotask requestAnimationFrame self setInterval setTimeout structuredClone window'''.split())

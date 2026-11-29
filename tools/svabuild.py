@@ -225,6 +225,8 @@ def evaluate(binds, files, waves, exe, t_from=None, t_to=None, parsed=(), quiet=
             if o.get('missing') and scope and not _has_scope(waves, scope):   # a typo in the scope: an error, not a note in the page
                 raise WaveError(f"svabuild: bind {b['assert']}@{scope}: the dump has no scope {scope} "
                                 f"(missing {', '.join(o['missing'])})")
+            if o.get('file'):   # its name only, as the page's own evaluation gives it (sva.js): no path of this machine in a page
+                o['file'] = os.path.basename(o['file'])
             b['results'] = {'clock': o.pop('clock', None) or doc['clock'], 'unit': doc['unit'], 'cycles': o.pop('cycles', None) or doc['cycles'], 'assertions': [o]}
             s = o['stats']
             if not quiet:

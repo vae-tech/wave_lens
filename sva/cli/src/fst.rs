@@ -1229,108 +1229,11 @@ impl Drop for TempFst {
 
 // ------------------------------------------------------------------------------------------------- a block's frame
 
-/// A varint (LEB128, as `varint` writes it) at the reader's place.
-fn read_varint(r: &mut impl Read) -> Option<u64> {
-    let mut v = 0u64;
-    for k in 0..10 {
-        let mut b = [0u8];
-        r.read_exact(&mut b).ok()?;
-        v |= u64::from(b[0] & 0x7f) << (7 * k);
-        if b[0] & 0x80 == 0 {
-            return Some(v);
-        }
-    }
-    None
-}
-
-fn read_u64be(r: &mut impl Read) -> Option<u64> {
-    let mut b = [0u8; 8];
-    r.read_exact(&mut b).ok()?;
-    Some(u64::from_be_bytes(b))
-}
-
-/// Bytes of a block, zlib packed unless the two lengths are one.
-fn unpacked(r: &mut impl Read, raw: u64, packed: u64) -> Option<Vec<u8>> {
-    let mut b = vec![0u8; usize::try_from(packed).ok()?];
-    r.read_exact(&mut b).ok()?;
-    if raw == packed {
-        return Some(b);
-    }
-    miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&b, usize::try_from(raw).ok()?).ok().filter(|v| v.len() as u64 == raw)
-}
-
-/// The values at the start of the FST's block of changes holding time `t` (the dump's unit), of the signals `wanted`
-/// (handles from 0; None: every one), each its bytes as the frame has them (a bit a character): the block's start and the values, for a reader that goes on
-/// from that block (fst-reader reads a block's frame only when no change is at its start: the block a writer begins at the
-/// time before, as fstapi and `sva fst`, has none). None: not an FST (or one packed whole), `t` in its first block (read
-/// it from the start), a signal wanted that is a real or a string (no frame of its own here) or not in the file.
+/// The values at the start of the FST's block holding time `t` (`sva_fstpart::frame_at` of the file at `path`).
 pub(crate) fn frame_at(path: &str, t: u64, wanted: Option<&[usize]>) -> Option<(u64, Vec<Vec<u8>>)> {
     let mut f = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let len = f.get_ref().metadata().ok()?.len();
-    let (mut off, mut block, mut blocks, mut geom) = (0u64, None, 0usize, None);
-    while off + 9 <= len {
-        f.seek(SeekFrom::Start(off)).ok()?;
-        let mut kind = [0u8];
-        f.read_exact(&mut kind).ok()?;
-        let size = read_u64be(&mut f)?;
-        match kind[0] {
-            1 | 5 | 8 => {
-                let start = read_u64be(&mut f)?;
-                blocks += 1;
-                if start <= t {
-                    block = Some((off + 1, start, blocks));
-                }
-            }
-            3 => geom = Some(off + 1),
-            254 => return None,   // the whole file packed: fst-reader unpacks it apart
-            _ => {}
-        }
-        if size < 8 {
-            return None;
-        }
-        off += 1 + size;
-    }
-    let (at, start, n) = block?;
-    if n == 1 {
-        return None;
-    }
-    // each signal's bytes in a frame: the geometry (0 a real's 8, u32::MAX a string's none, else its bits)
-    f.seek(SeekFrom::Start(geom?)).ok()?;
-    let size = read_u64be(&mut f)?;
-    let raw = read_u64be(&mut f)?;
-    let count = read_u64be(&mut f)?;
-    let g = unpacked(&mut f, raw, size.checked_sub(24)?)?;
-    let mut gr: &[u8] = &g;
-    let mut lens = Vec::with_capacity(usize::try_from(count).ok()?);
-    for _ in 0..count {
-        lens.push(read_varint(&mut gr)?);
-    }
-    let every: Vec<usize> = (0..lens.len()).collect();
-    let wanted = wanted.unwrap_or(&every);
-    if wanted.iter().any(|&h| lens.get(h).is_none_or(|&l| l == 0 || l >= u64::from(u32::MAX))) {
-        return None;
-    }
-    f.seek(SeekFrom::Start(at + 32)).ok()?;
-    let raw = read_varint(&mut f)?;
-    let packed = read_varint(&mut f)?;
-    if read_varint(&mut f)? != count {
-        return None;
-    }
-    let frame = unpacked(&mut f, raw, packed)?;
-    let mut place = Vec::with_capacity(lens.len());
-    let mut p = 0usize;
-    for &l in &lens {
-        place.push(p);
-        p += match l {
-            0 => 8,
-            l if l >= u64::from(u32::MAX) => 0,
-            l => usize::try_from(l).ok()?,
-        };
-    }
-    if p > frame.len() {
-        return None;
-    }
-    Some((start, wanted.iter().map(|&h| frame[place[h]..place[h] + lens[h] as usize].to_vec()).collect()))
+    sva_fstpart::frame_at(&mut f, len, t, wanted)
 }
 
 /// A VCD with a vector glued to its code in its first PROBE tokens (`glued`: Questa 2023's integers), or another thing wellen

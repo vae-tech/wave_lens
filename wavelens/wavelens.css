@@ -868,3 +868,21 @@
 .wv .sva.svfl .fb1 { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; padding-top: 4px; border-top: 1px dashed var(--line); }
 .wv .sva.svfl .flbs > .ab { justify-self: start; }
 .wv .sva ol.asv > li.flash { outline: 2px solid var(--accent); outline-offset: -2px; }
+/* the Modules panel's signals pane (modules.js renderSigs): the signals of the module picked in the tree */
+.wv .wv-mods .msg { display: flex; flex-direction: column; flex: 0 1 45%; min-height: 110px; border-top: 2px solid var(--line); }
+.wv .wv-mods .msh { display: flex; align-items: center; gap: 8px; padding: 4px 8px 2px; }
+.wv .wv-mods .msh .msm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; direction: rtl; text-align: left; }
+.wv .wv-mods .msh label { display: flex; align-items: center; gap: 3px; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.wv .wv-mods .msq { margin: 2px 6px 4px; font: inherit; padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--fg); }
+.wv .wv-mods .msl { flex: 1; overflow: auto; border-top: 1px solid var(--line); outline: none; user-select: none; }
+.wv .wv-mods .msl:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+.wv .wv-mods .msr { display: flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; white-space: nowrap; cursor: default; }
+.wv .wv-mods .msr:hover { background: var(--panel-2); }
+.wv .wv-mods .msr.on { background: var(--accent-soft); }
+.wv .wv-mods .msr .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 11.5px; }
+.wv .wv-mods .msr .ct { color: var(--muted); font-size: 11px; font-family: var(--font-mono); }
+.wv .wv-mods .msr.hid .nm { opacity: 0.5; text-decoration: line-through; }
+.wv .wv-mods .msr.lz .nm { color: var(--muted); }
+.wv .wv-mods .msx { padding: 4px 8px; color: var(--muted); font-size: 11.5px; }
+.wv .wv-mods .msb { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-top: 1px solid var(--line); }
+.wv .wv-mods .msb .msn { flex: 1; text-align: right; color: var(--muted); font-size: 11.5px; }

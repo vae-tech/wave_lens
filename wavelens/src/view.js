@@ -156,6 +156,15 @@ class WaveView {
     for (const p of PLUGINS) try { p(this); } catch (e) { console.error('wavelens plugin:', e); }
     // the page's edits (tools/viewedit.py), then undo starts from the page as it opens; a live page: the agent hears of this viewer
     this.ready = this.applyEdits().finally(() => this.undoTick(true)); liveHello(); liveShow();   // (a link to a moment goes after it)
+    // the Modules panel open at once: a dump read as it is needed (its modules folded, nothing read: where to start), or always
+    // (⟳ of these waves, opts.modsAgain: open or closed as it was, its filter, B-21)
+    const mo = this.S.modulesOpen, ma = this.opts.modsAgain; if (ma) this.opts.modsAgain = null;   // (once: not the next viewer's)
+    if (ma ? ma.open : mo === true || (mo === 'large' && this.lazy)) this.ready.then(() => {
+      if (!VIEWS.has(this) || this.mods || !this.scopes().length) return;
+      this.modules(true);
+      const p = this.mods; if (!ma || !p) return;
+      p.sub = !!ma.sub; p.subEl.checked = p.sub; p.sq = ma.sq || ''; p.sqEl.value = p.sq; p.render();
+    });
     const ds = M.src && M.src.meta && M.src.meta.stats;   // the dump's statistics (mkhtml.py): a line of the log, the busiest under it
     if (ds) this.log('info', `the dump: ${ds.signals} signals, ${ds.changing} change, ${ds.dead} never change` + (ds.busiest && ds.busiest[0] ?
       ` · the busiest ${ds.busiest[0][0]} (${ds.busiest[0][1]})` : ''), { items: (ds.busiest || []).map(([p, n]) => `${n} changes  ${p}`)
@@ -1102,10 +1111,14 @@ class WaveView {
   // (handle: a Promise of its handle) -> this viewer's waves replaced (a new viewer on the same element: the plugins
   // take it as any other); keep: the view of these waves stays (⟳; {runs: id}: a run's waves, A that run — runsShow)
   async openDump(file, handle = null, keep = false) {
+    // a dump made lazy here (its walk, its FST reader): given back on every way out but the one that shows it (made.taken);
+    // the one this element shows now goes on until the new view replaces it (a refused Open… leaves it as it was)
+    let made = null;
     if (!VIEWS.has(this) && this.root.waveView && this.root.waveView !== this) return this.root.waveView.openDump(file, handle, keep);   // replaced meanwhile
     try {
       if (!file && G.showOpenFilePicker) { const [h] = await G.showOpenFilePicker({ id: 'wavelens-dump',
-        types: [{ description: 'VCD dump, WaveLens waves', accept: { 'text/plain': ['.vcd'], 'application/json': ['.json'] } }] });
+        types: [{ description: 'VCD or FST dump, WaveLens waves', accept: { 'text/plain': ['.vcd'], 'application/octet-stream': ['.fst'],
+          'application/json': ['.json'] } }] });
         handle = h; file = await h.getFile(); }
       else if (!file) { this.dfile.click(); return this; }
       const gen = this.root.wlOpen = (this.root.wlOpen || 0) + 1;   // the latest Open… on this element wins, whichever reads first
@@ -1117,9 +1130,16 @@ class WaveView {
       const head = pieces ? await file.slice(0, 64).text() : text.slice(0, 64);   // an FST named so but given as VCD text (VS Code converts it): read
       if (gen !== this.root.wlOpen) { this.log('info', `${file.name}: replaced by a later Open…`, { quiet: true }); return this; }
       if (!VIEWS.has(this)) return this.root.waveView && this.root.waveView !== this ? this.root.waveView.openDump(file, handle, keep) : this;   // Sources…
-      if (/\.fst$/i.test(file.name) && !/^\s*\$/.test(head)) { const m = 'an FST is binary: sva vcd x.fst --out x.vcd (or fst2vcd), or make html WAVES=x.fst';
-        this.toast(m); this.log('warning', `${file.name}: not read: ${m}`); return this; }
-      let r, piece = null; const t0 = performance.now();
+      let r, piece = null, orig = null; const t0 = performance.now();
+      // an FST: read as it is needed by the FST reader of sva vcd as WebAssembly (big.js, wavelens/fst.wasm.js on the page)
+      if (/\.fst$/i.test(file.name) && !/^\s*\$/.test(head) && !file.wlLazy) {
+        if (!G.WAVELENS_FST_WASM || !pieces) { const m = 'an FST is binary: open it in wavelens/viewer.html (it reads FST), or sva vcd x.fst --out ' +
+          'x.vcd (or fst2vcd), or make html WAVES=x.fst';
+          this.toast(m); this.log('warning', `${file.name}: not read: ${m}`); return this; }
+        try { orig = file; file = made = await bigFst(file); }
+        catch (e) { this.toast(`${orig.name}: ${e.message}`); this.log('error', `${orig.name}: not read: ${e.message}`); return this; }
+        if (gen !== this.root.wlOpen) return this;
+      }
       // a piece of waves saved here (Save as WaveLens: x.wavelens.json): its WaveJSON as it is, its view (state) after
       if (/^\s*\{/.test(head)) {
         let doc; try { doc = JSON.parse(pieces ? await file.text() : text); } catch (e) { doc = null; }
@@ -1131,11 +1151,22 @@ class WaveView {
         r = { doc, shown: n, total: n, log: [], info: { t0: doc.time && doc.time.t0, t1: doc.time && doc.time.t1, date: null, timescale: '',
           scopes: new Set(vcdSignals(doc.signal).map(x => String(x.path || x.name).split('.').slice(0, -1).join('.'))).size } };
       } else {
-        // a large dump given lazy (the VS Code tab): its header, every signal read later through file.wlLoad (need, lazyAsk)
+        // a large VCD opened here (lazyOpen MB or more): read as it is needed, by the page itself (big.js), as the VS Code tab
+        // reads one through the sva CLI; the one before on this element stops its walk when these waves replace it
+        if (pieces && !file.wlLazy && bigOpen(this.S.lazyOpen, file.size)) {
+          try { orig = file; file = made = await bigVcd(file); }
+          catch (e) {
+            if (e.notVcd) { const m = `${file.name}: ${e.message}`; this.toast(m); this.log('error', m); return this; }
+            this.log('warning', `${file.name}: read whole, not as it is needed: ${e.message}`); }
+          if (gen !== this.root.wlOpen) return this;
+        }
+        // a large dump given lazy (the VS Code tab, big.js): its header, every signal read later through file.wlLoad (need, lazyAsk)
         try { const o = { name: file.name, budget: this.S.dumpBudget, lazy: !!file.wlLazy }; r = pieces ? await vcdToWaveFile(file, o) : vcdToWave(text, o); }
         catch (e) { this.dumpSaid(file.name, { error: e.message, line: e.line }); throw e; }
       }
       if (gen !== this.root.wlOpen || !VIEWS.has(this)) return this;
+      const far = timeTooFar(r.info.t0 ?? 0, r.info.t1 ?? 0);   // (before these waves go: the view stays as it was)
+      if (far) { this.toast(`${file.name}: ${far}`); this.log('error', `${file.name}: not shown: ${far}`); return this; }
       const said = [], why = new Map(), nsv = svApply(r.doc, this.opts.sv, said, why);   // the sources' labels (Sources…, the VS Code tab's wavelens.sources)
       const run = this.opts.sv && this.opts.sv.paths ? svFingerprint(this.opts.sv, r.info.date, svScopes(r.doc)).concat(svMissSaid(this.opts.sv, r.doc)) :
         [];   // the types of this run? what of them the dump has not got
@@ -1151,12 +1182,20 @@ class WaveView {
       const cmpGone = keep && this.cmp && !cmpAgain && this.runCur == null && !this.cmpRedo() ? this.cmp.name : null;
       this.runsTo = keep && typeof keep === 'object' ? keep.runs : undefined;   // a run shown (runsShow): the A asked, with this open
       const st = keep ? this.runsKeep() : null, root = this.root, opts = Object.assign({}, this.opts,
-        { title: file.name, dumpSrc: { name: file.name, handle, file }, dumpDate: r.info.date, svWhy: why, svRun: run, loadCodes: file.wlLoad || null,
+        { title: file.name, dumpSrc: { name: file.name, handle, file: orig || bigOrig(file) }, dumpDate: r.info.date, svWhy: why, svRun: run,
+          loadCodes: file.wlLoad || null,
+          modsAgain: keep && !this.modsAsSet ? { open: !!this.mods, sq: this.mods ? this.mods.sq : '', sub: this.mods ? this.mods.sub : false } : null,
           evalSva: file.wlEval || null }),
         panel = keep && this.fsmPanelOf(), runs = keep && this.runsOf();
       this.runsTo = undefined;
       if (this.runsP) this.runsP.close(true);   // its listeners go with it (the root is emptied)
       if (keep) this.undoTick();   // what was done last, on the history that goes on
+      // the walk and the FST reader of the waves before go (unless these waves are theirs), these waves' stay with the element
+      // (a window of them takes their notes: detach.js)
+      if (made) made.taken = true;
+      if (root.wlBig && root.wlBig !== file.wlBig) bigStop(root.wlBig);
+      if (root.wlFst && root.wlFst !== file.wlFst) root.wlFst.worker.terminate();
+      root.wlBig = file.wlBig || null; root.wlFst = file.wlFst || null;
       this.destroy(); root.innerHTML = '';
       const v = new WaveView(root, r.doc, opts); v.panelBox = this.panelBox;   // the panels open where they were
       if (st) { await v.ready;   // its own undo base first (the page's edits), then the state kept, then the history of before: ctrl+Z
@@ -1172,6 +1211,7 @@ class WaveView {
           `signals${r.shown < r.total ? ` (dumpBudget ${this.S.dumpBudget} changes: the levels nearest the top)` : ''}`) +
           (bad ? ` · ${bad} warning${bad === 1 ? '' : 's'} (the browser's console)` : '') + (v.runsNote ? ` · ${v.runsNote}` : ''));
       v.dumpLog = r.log;
+      if (file.wlBig) bigWatch(v, file.wlBig);
       const ms = Math.round(performance.now() - t0), notes = r.log.filter(x => x.level !== 'info');
       v.log('ok', (file.wlLazy ? `${file.name}: ${r.total} signals in ${r.info.scopes} modules (read as you open them)` : `${file.name}: ${r.shown} of ` +
         `${r.total} signals`) + `${r.info.timescale ? ', ' + r.info.timescale : ''} · ${ms} ms`,
@@ -1181,8 +1221,9 @@ class WaveView {
       for (const x of r.log) (x.level === 'info' ? console.info : console.warn)(`${file.name}${x.line ? ':' + x.line : ''}: ${x.level}: ${x.text}`);
       root.dispatchEvent(new CustomEvent('wavelens:dump', { detail: { name: file.name, shown: r.shown, total: r.total, log: r.log, info: r.info } }));
       return v;
-    } catch (e) { if (e && e.name !== 'AbortError') { this.toast('cannot open: ' + e.message);
-      this.logError(e, `cannot open ${(file && file.name) || 'the dump'}${e.line ? ` (line ${e.line})` : ''}: ${e.message}`); } return this; }
+    } catch (e) { if (e && e.name !== 'AbortError') { const m = dumpErr(e, file); this.toast('cannot open: ' + m);
+      this.logError(e, `cannot open ${(file && file.name) || 'the dump'}${e.line ? ` (line ${e.line})` : ''}: ${m}`); } return this; }
+    finally { if (made && !made.taken) { if (made.wlBig) bigStop(made.wlBig); if (made.wlFst) made.wlFst.worker.terminate(); } }
   }
   // SystemVerilog sources (Files or texts: Sources… in the bar, the VS Code tab's wavelens.sources): the names of their enums
   // and the fields of their packed structs onto the signals that have none (by name, svApply), kept in opts.sv for the next
@@ -2202,9 +2243,9 @@ class WaveView {
       const win = { from: Math.max(0, Math.floor(M.t0)), to: Math.ceil(M.t1), lod: 1, keep: S.lazyWhole };
       const job = (async () => {
         for (let i = 0; i < mine.length; i += 4) {   // a few at a time: each up to lazyWhole changes
-          const some = mine.slice(i, i + 4), text = await this.opts.loadCodes([...new Set(some.flatMap(r => r.src.lazy || []))], win);
+          const some = mine.slice(i, i + 4), codes = new Set(some.flatMap(r => r.src.lazy || [])), text = await this.opts.loadCodes([...codes], win);
           if (!VIEWS.has(this) || this.root.waveView !== this) return;
-          const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text), new Set(some));
+          const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text), new Set(some), codes);
           for (const r of got) { r.an = null; if (this.partRows) this.partRows.delete(r); }
           if (got.length) { this.cmpTake(got); this.dataChanged(); this.invalidate(); }
         }
@@ -2265,11 +2306,11 @@ class WaveView {
     if (!list.length || !this.opts.loadCodes) return;
     const win = { from: Math.max(0, Math.floor(a)), to: Math.ceil(b), lod: S.lazyBuckets, keep: S.lazyKeep };
     for (let i = 0; i < list.length; i += CODES_PORTION) {
-      const some = list.slice(i, i + CODES_PORTION), text = await this.opts.loadCodes([...new Set(some.flatMap(r => r.src.lazy || []))], win);
+      const some = list.slice(i, i + CODES_PORTION), codes = new Set(some.flatMap(r => r.src.lazy || [])), text = await this.opts.loadCodes([...codes], win);
       if (!VIEWS.has(this) || this.root.waveView !== this) return;
       // a row read whole meanwhile (needWhole: no summary left) is not made a window again
       const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text),
-        new Set(some.filter(r => r.sum)));
+        new Set(some.filter(r => r.sum)), codes);
       const now = performance.now();
       for (const r of got) { r.an = null; if (r.part && !r.part.whole) this.partRows.set(r, now); else this.partRows.delete(r); }
       if (got.length) { this.cmpTake(got); this.dataChanged(); }
@@ -2291,14 +2332,14 @@ class WaveView {
     if (!list.length) return;
     const a = Math.max(Math.floor(M.t0), Math.floor(t0 - span / 2)), b = Math.min(Math.ceil(M.t1), Math.ceil(t0 + span * 3 / 2));   // whole ps
     const win = { from: Math.max(0, a), to: b, lod: S.lazyBuckets, keep: S.lazyKeep };
-    const p = this.opts.loadCodes([...new Set(list.flatMap(r => r.src.lazy || []))], win);
+    const codes = new Set(list.flatMap(r => r.src.lazy || [])), p = this.opts.loadCodes([...codes], win);
     const ask = this.winAsk = { a, b, step: (b - a) / S.lazyBuckets, p };
     p.then(text => {
       if (this.winAsk !== ask || !VIEWS.has(this) || this.root.waveView !== this) return;
       this.winAsk = null; this.winNo = null;
       // a row read whole meanwhile (needWhole: its summary dropped) stays whole, not a window again (a race of 0.58)
       const only = new Set(list.filter(r => r.sum));
-      const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text), only);
+      const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text), only, codes);
       const now = performance.now();
       for (const r of got) { r.an = null; if (r.part && !r.part.whole) this.partRows.set(r, now); else this.partRows.delete(r); }
       // the windows held at most lazyHeld changes: the oldest back to their summary
@@ -2310,8 +2351,17 @@ class WaveView {
       if (this.winAsk === ask) this.winAsk = null;
       if (e && e.stopped || !VIEWS.has(this)) return;
       this.winNo = { a, b, step: ask.step };
-      this.logError(e, 'reading a window of the signals: ' + e.message);
+      this.readSaid(e, 'reading a window of the signals: ', false);
     });
+  }
+  // a read of the dump that failed said (the toast too unless toast false) -> its text; the dump changed on disk: what to
+  // do about it, said once (every read after it fails the same way)
+  readSaid(e, what, toast = true) {
+    const src = this.opts.dumpSrc, m = dumpErr(e, src || { name: this.opts.title }, src && src.handle);
+    if (bigChanged(e)) { if (this.changedSaid) return m; this.changedSaid = true; toast = true; }
+    if (toast) this.toast(what + m);
+    this.logError(e, what + m);
+    return m;
   }
   // the changes of these rows read (the ones not read yet; a row asked for already: that read) -> a promise, when they are
   // there; the assertions, the FSM panel and the commands ask for theirs this way. A read that failed is not run again on
@@ -2342,17 +2392,18 @@ class WaveView {
     if (gone()) return [];
     const win = { from: Math.max(0, Math.floor(M.t0)), to: Math.ceil(M.t1), lod: S.lazyBuckets, keep: S.lazyKeep };
     try {
-      const text = await this.opts.loadCodes([...new Set(rows.flatMap(r => r.src.lazy || []))], win);
+      const codes = new Set(rows.flatMap(r => r.src.lazy || [])), text = await this.opts.loadCodes([...codes], win);
       if (gone()) return [];
-      const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text));
+      const got = fillRows(M, vcdSignals(vcdToWave(text, { name: this.opts.title, budget: Infinity }).doc.signal), codesWin(text), null, codes);
       for (const r of rows) if (r.lazy) r.unread = LEFT_OUT;
       if (got.length) { this.cmpTake(got); this.dataChanged(); }
       this.warpMemo = null; this.invalidate();   // (the gaps waiting for them: no more, B-13)
       return got;
     } catch (e) {
       if (gone() || e.stopped) return [];
-      for (const r of rows) if (r.lazy) r.unread = e.message;
-      this.warpMemo = null; this.toast('reading the signals: ' + e.message); this.logError(e, 'reading the signals: ' + e.message); this.invalidate();
+      const m = this.readSaid(e, 'reading the signals: ');
+      for (const r of rows) if (r.lazy) r.unread = m;
+      this.warpMemo = null; this.invalidate();
       return [];
     }
   }

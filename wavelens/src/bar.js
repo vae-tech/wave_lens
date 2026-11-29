@@ -49,6 +49,8 @@ const TIPS = {
   'act:mlist': ['The markers and bookmarks in a list: ↑ ↓ go through them, the waves follow', ['gm']],
   'act:ssave': ['Save the view to a file (.view.json)', ['gs']], 'act:sload': ['Load a saved view', ['gL']],
   'act:sreload': ['The state loaded last, read again', ['r']],
+  'act:dwin': ['These waves in a window of their own (the second screen): its time and cursor follow this one\'s, and the other way, ' +
+    'while its Follow box is ticked'],
   'act:sforget': ['Forget what is kept of this view (rows, paint, marks, look, edits, assertions bound) and the last state; ' +
     'asked first'], 'act:svload': ['Load SystemVerilog assertion files (.sv, .sva)'],
   'act:spage': ['This page as a file (.view.html) with your view in it — bookmarks, groups, colours, cursor, window, assertions: whoever opens ' +
@@ -412,6 +414,7 @@ class Bar {
       mItem('dopen', 'Open dump…', 'g O') + mItem('dcmp', 'Compare with…', 'g C') + mItem('dsrc', 'Sources…') +
         mItem('druns', 'Runs…', 'g u', v.runsHost() ? '' : ' hidden') + '<hr>' + mItem('ssave', 'Save view…', 'g s') + mItem('sload', 'Load view…', 'g L') +
         mItem('sreload', 'Reload view', 'r', ' hidden') + mItem('sforget', 'Forget the kept view…') + mItem('spage', 'Save page', 'g p', ' class="spage"') +
+        mItem('dwin', 'Open in a new window') +
         mItem('svload', 'Load assertions…', '', ' hidden')),
       btn('dreload', '⟳', ' aria-label="read the dump and the assertion files again" hidden'),
       more(seg(btn('copyimg', 'Copy image'), popHead('img', '▾', 'pimg', 'more of the picture')),
@@ -615,6 +618,7 @@ class Bar {
     else if (a === 'fselect') v.selectFound(e.ctrlKey || e.metaKey);
     else if (a === 'fcopy') v.copyRows(v.allRows().filter(r => v.found.has(r)));
     else if (a === 'ssave') v.saveState();
+    else if (a === 'dwin') v.openWindow();
     else if (a === 'spage') { try { const n = savePage(); v.toast('saved ' + n); v.log('ok', 'saved the page: ' + n); }
       catch (err) { v.toast(err.message); v.logError(err, 'cannot save the page: ' + err.message); } }
     else if (a === 'undo' || a === 'redo') { v.undo(a === 'undo' ? -1 : 1); v.refocus(); }   // the button may go disabled: the keys stay on the waves (T-08)

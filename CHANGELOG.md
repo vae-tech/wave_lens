@@ -5,6 +5,29 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.70 — 29 November 2026
+
+Large dumps in the browser: a VCD and an FST opened in a page are read as they are needed, by the page itself; the Modules
+panel lists the signals of a module; the waves open in a window of their own. Then a review of all three (38 bugs), fixed.
+
+- A VCD of `lazyOpen` (64) MB or more opened in a page — Open…, dropped, `wavelens/viewer.html`, the site — shows every module
+  and signal at once; one walk in the background cuts it into pieces and notes which signals change in each; a signal is read
+  from its pieces only, a busy one as a summary that turns exact as you zoom in (the answers the VS Code tab gets from the
+  CLI). An FST the same way in `wavelens/viewer.html`: the CLI's FST reader as WebAssembly (`sva/fstwasm` over `sva/fstpart`)
+  in a Worker, reading the blocks it needs.
+- The Modules panel: the signals of the module picked, a filter, Add to waves (your group Picked), Show / Hide, Window; the
+  setting `modulesOpen` (`large`: open for a dump read as it is needed).
+- File ▾ / Export ▸ **Open in a new window**: the waves in a second window, their time and cursor following both ways (its
+  Follow box); a large dump goes with its File and the notes of its walk. The window takes the viewer's settings, keeps its
+  bookmarks and view to itself, has no Save page; each window its own Follow; a window of a window reads the same file.
+- The review's fixes: Questa's vectors glued to their code read by the rule of the whole reader (they went to the wrong
+  signal); a window asked during the walk walks the file itself (it showed the waves cut short); a refused Open… leaves the
+  dump on the screen and its walk as they were; a dump opened over a large one stops its walk and frees its pieces; a file
+  that is no VCD is said at once; a file changed on disk is said with what to do; UTF-8 strings; `$dumpoff … $end` at the
+  end; a long `$comment` at the end; `as` / `zs`; `#1.5`; a `$end` glued to a word; a dump far past 2^53 ps said (the tab hung);
+  the analog scale over the whole dump; Follow without echo; a damaged FST said, not "unreachable", and no abort of the CLI;
+  `.fst` in Chrome's picker; the site's links to `.md` files go to GitHub; the fonts' stylesheet holds no page.
+
 ## 0.69 — 28 November 2026
 
 A demo for the project's site: an AXI4 system, live in the page, and the guides open with it.

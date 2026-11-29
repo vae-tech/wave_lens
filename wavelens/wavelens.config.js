@@ -46,7 +46,9 @@ window.WAVELENS_CONFIG = {
   findRegex: false,             //   the query is a regular expression (grep -E, JavaScript RegExp; \< \> as in vim)
   wheel: 'scroll',              // the wheel scrolls the rows, ctrl+wheel zooms (as in Questa); 'zoom': the wheel zooms
   dumpBudget: 3000000,          // a VCD opened in the page (Open…, dropped): the signals nearest the top up to this many value changes
-  lazyBuckets: 2048,            // a large dump read by the window (the VS Code tab): a busy signal read as this many buckets of the window
+  modulesOpen: 'large',         // the Modules panel open with the waves: 'large' a dump read as it is needed (lazyOpen, the VS Code tab), true always
+  lazyOpen: 64,                 // a VCD of this many MB or more opened in the page: read as it is needed (0: every one, false: none, read whole)
+  lazyBuckets: 2048,            // a large dump read by the window (the VS Code tab, a lazyOpen VCD): a busy signal read as this many buckets of the window
   lazyKeep: 16384,              //   a signal with at most this many changes in a window read exactly (more: reduced to the buckets)
   lazyWhole: 1000000,           //   the most changes of one signal read whole for a feature that needs all of it (the FSM panel, gaps)
   lazyHeld: 2000000,            //   the changes held at most in the windows of the busy signals shown (the rest: their summary)

@@ -1,0 +1,11 @@
+[package]
+name = "sva-fstpart"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "the FST parts of sva vcd (header, counts, codes and their window, a cut) over any reader: the CLI and the page"
+
+[dependencies]
+fst-reader = "0.17"
+miniz_oxide = "0.9"   # a block's frame (zlib), as fst-reader reads it

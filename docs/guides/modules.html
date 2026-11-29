@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Modules · WaveLens guides</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="guide.css">
 </head>
 <body>
@@ -20,9 +20,9 @@
 <div class="page toc-side">
 <main>
 <header class="hero"><div class="kicker">Guide</div><h1>Modules</h1>
-<p class="lead">A dump of a whole design has hundreds of instances. The <b>Modules</b> panel shows them as a tree, without the
-  signals, next to the waves. A click on a module goes to its signals; a box drawn over a few modules keeps <b>Only</b> those on
-  the waves, with the hierarchy around them as it is built. The pictures are of the AXI-Lite example's whole dump
+<p class="lead">A dump of a whole design has hundreds of instances. The <b>Modules</b> panel shows them as a tree next to the
+  waves, and under it the signals of the module you pick. A click on a module goes to its signals; a box drawn over a few modules
+  keeps <b>Only</b> those on the waves, with the hierarchy around them as it is built; picked signals go to the top of the waves. The pictures are of the AXI-Lite example's whole dump
   (<code>make examples</code>, <code>out/examples/axi_lite/axi_lite_all.html</code>).</p></header>
 
 <h2 id="open">Opening the panel</h2>
@@ -52,6 +52,25 @@
 <figure><img src="img/modules-goto.png" alt="u_master opened in the names, its first signal selected, the other modules folded" loading="lazy">
   <figcaption><b>Go to <code>u_master</code>.</b> Everything else was folded; the click opened the way to it and selected its
   first signal.</figcaption></figure>
+
+<h2 id="signals">The signals of a module</h2>
+<p>Under the tree, <span class="ui">Signals</span> lists the signals of the module the tree's focus is on — with
+  <span class="ui">submodules</span> ticked, theirs too — with a filter of its own that reads names as the find does
+  (<code>core1.s3</code>: <code>s3</code> of a module like <code>core1</code>). A click picks a signal, <kbd>ctrl</kbd>+click one
+  more, <kbd>shift</kbd>+click a run; a double click or <kbd>Enter</kbd> goes to it on the waves.</p>
+<ul>
+  <li><span class="ui">Add to waves</span> (<kbd>a</kbd>) puts the picked signals into your group <b>Picked</b> at the top of the
+    waves, the way GTKWave adds a signal to its wave list. On a dump of hundreds of thousands of signals this is how you build the
+    view you want: pick a few in each module, they gather at the top, and each is read only when it is shown.</li>
+  <li><span class="ui">Show</span> and <span class="ui">Hide</span> take the picked ones into the view and out of it (the bar's
+    <span class="ui">Hidden: N ✕</span> brings them back).</li>
+</ul>
+<figure><img src="img/modules-signals.png" alt="the Modules panel: u_master picked in the tree, its write channel's signals picked in the list under it and added to the waves: your group Picked at the top" loading="lazy">
+  <figcaption><b>Signals of <code>u_master</code>.</b> Its write channel picked under the tree and added: they stand in
+  <b>Picked</b> at the top of the waves, the modules below folded.</figcaption></figure>
+<p>A dump read as it is needed — a large VCD in a page, a large dump in VS Code (<a href="large.html">Large dumps</a>) — opens with
+  this panel open, its modules folded and nothing read: pick a module, pick its signals, add them. The setting
+  <code>modulesOpen</code> (<code>"large"</code>, <code>true</code>, <code>false</code>) decides.</p>
 
 <h2 id="only">Only the modules you pick</h2>
 <p>Drag a box over one or more names in the tree (4 px is enough to start one): from then on the waves show <b>only those modules</b>,
@@ -116,7 +135,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.69 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.70 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

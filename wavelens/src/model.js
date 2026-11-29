@@ -74,8 +74,8 @@ const DEFAULTS = { rowHeight: 26, groupHeight: 22, spaceHeight: 14, headerHeight
   toolsCompact: 'auto', toolLayout: null, stripGroups: ['find', 'marks', 'cursor', 'edges'], toolAt: null, cursorStrip: true, cursorStripAt: 1,
   groupOrder: 'file', onlyGroups: true, moduleShading: true, findHighlight: true, findOpen: true, findMask: false, findCase: false, findWord: false,
   findRegex: false, cursorSnap: 8, keyHints: 200, showWidth: true, exprLibrary: [], sharedMarkers: false, keys: {},
-    wheel: 'scroll', contextMenu: true, enumColors: null, dumpBudget: 3000000, lazyBuckets: 2048, lazyKeep: 16384, lazyWhole: 1000000,
-    lazyHeld: 2000000, gaps: false, gapIdle: 16, gapKeep: 2,
+    wheel: 'scroll', contextMenu: true, enumColors: null, dumpBudget: 3000000, modulesOpen: 'large', lazyOpen: 64, lazyBuckets: 2048, lazyKeep: 16384,
+    lazyWhole: 1000000, lazyHeld: 2000000, gaps: false, gapIdle: 16, gapKeep: 2,
     gapSignals: null, gapClock: null, gapAux: null, gapOnly: false, gapCount: 'clock', gapLine: 'dashdot', gapView: false, menuTipDelay: 2000, cycles: false,
     cycleClock: null, cycleZero: null, savePage: true, themeButton: 'auto', version: true, keysLeft: [], log: 'auto' };
 // a plugin's settings with their defaults (bus.js: busDetect, buses; sva.js: svaOpen, svaShow, svaSignals): in every
@@ -153,6 +153,14 @@ function keymapOf(keys) {
   }
   return { map, bad };
 }
+// a dump whose span is a few steps of a number of its size (times far past 2^53 ps that start late, e.g. #9007199254740993 in
+// ns: neighbouring times one number): no step of its axis or of a cycle moves time, the viewer hung its tab (review
+// 2026-11-28 B-38) -> what to say, else ''. Times past 2^53 ps are rounded (dumpscan warns), that alone is no reason.
+const timeTooFar = (t0, t1) => {
+  const m = Math.max(Math.abs(t0), Math.abs(t1)), ulp = m > Number.MAX_SAFE_INTEGER ? 2 ** (Math.floor(Math.log2(m)) - 52) : 0;
+  return ulp && t1 - t0 < 4096 * ulp ? `times ${t0} … ${t1} ps: so late and so close that the viewer cannot tell them apart ` +
+    '(a part of the dump, its times from 0: sva vcd --from --to)' : '';
+};
 function settings(...layers) {
   const S = Object.assign({}, DEFAULTS);
   for (const l of layers) for (const [k, v] of Object.entries(l || {})) if (v != null && k !== 'theme' && k !== 'colors') S[k] = v;
@@ -822,6 +830,9 @@ function parse(src) {
   M.t0 = Math.min(C(0), tmin); // like stock WaveDrom, a positive phase is clipped at cycle 0
   M.t1 = Math.max(C(cyc), tm && tm.t1 != null ? num(tm.t1) : -Infinity, isFinite(tmax) ? tmax : -Infinity);
   if (!(M.t1 > M.t0)) M.t1 = M.t0 + (tm ? num(tm.cycle) || 1 : 1);
+  // times past 2^53 ps (about 2.5 hours, or a dump that starts late): no longer whole numbers here, so a step of the axis
+  // or a cycle no longer moves time and the viewer hung its tab (review 2026-11-28 B-38): said, not drawn
+  if (!(M.t1 > M.t0) || timeTooFar(M.t0, M.t1)) throw new Error(timeTooFar(M.t0, M.t1));
   M.cycle = tm ? num(tm.cycle) || (M.t1 - M.t0) / 40 : 1;
   // the markers, jumps and cursor of the document: one that is no time left out, said in M.dropped (the viewer's log, B-71, B-72)
   M.dropped = [];
@@ -842,13 +853,16 @@ function parse(src) {
 // win (codesWin): the answer was a window of the dump; a row reduced in it, or of a window that is not the whole dump,
 // holds its changes in part (r.part, partOf): r.tr then has the value at part.a, the changes up to part.b, and of each
 // dense span (more changes than the reader kept) only its last change; the summary over the whole dump kept as r.sum
-function fillRows(M, sigs, win = null, only = null) {   // only: rows read again (a detail window of part rows), lazy or not
+// only: rows read again (a detail window of part rows), lazy or not; asked: the id codes read (a row with a code not among
+// them is not filled: an answer holds every $var of a code asked, a bus declared bit by bit one of whose bits is an alias of
+// a signal asked holds that bit only, review 2026-11-28 B-05)
+function fillRows(M, sigs, win = null, only = null, asked = null) {
   const by = new Map(sigs.filter(s => s && s.path && s.tv).map(s => [s.path, s])), got = new Set();
   // a packed struct of the types (.sv, the config): its signal is its group's, not a row of the list (review 2026-11-13 B-03)
   const own = Object.values(M.groups).filter(g => g.kind === 'struct' && g.sig && !g.sig.struct && g.sig.src).map(g => g.sig);
   for (const r of M.rows.concat(own)) {
     if (r.type !== 'sig' || r.field || !(r.lazy || (only && only.has(r)))) continue;
-    const s = by.get(r.path); if (!s) continue;
+    const s = by.get(r.path); if (!s || (asked && r.src.lazy && r.src.lazy.some(c => !asked.has(c)))) continue;
     const w = r.width; r.src.tv = s.tv; r.tr = parseTV(r.src, r).tr; r.width = w; r.lazy = false; r.unread = null; got.add(r);
     r.part = win ? winPart(win, r.src.lazy || [], M) : null;
     if (!r.part) r.sum = null;   // the whole dump read whole: a row as any other

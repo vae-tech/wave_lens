@@ -264,6 +264,7 @@ dependencies = [
  "miniz_oxide",
  "serde_json",
  "sva-core",
+ "sva-fstpart",
  "wellen",
 ]
 
@@ -273,6 +274,22 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "sva-fstpart"
+version = "0.1.0"
+dependencies = [
+ "fst-reader",
+ "miniz_oxide",
+]
+
+[[package]]
+name = "sva-fstwasm"
+version = "0.1.0"
+dependencies = [
+ "fst-reader",
+ "sva-fstpart",
 ]
 
 [[package]]

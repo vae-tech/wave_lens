@@ -15,12 +15,14 @@ Contents: [Use cases](#use-cases) · [Assertions (SVA)](#assertions-sva) · [The
 
 Open `wavelens/viewer.html` from the repository (`file://`, no build) and drop a VCD on it, or **File ▾ → Open dump…**
 (`gO`; every viewer has it, a built page too). The VCD is read in the page: its signals by
-scope (struct / union / interface scopes marked), exact transitions; a big one is cut to the `dumpBudget` setting (3 M
+scope (struct / union / interface scopes marked), exact transitions; one of `lazyOpen` (64) MB or more is read as it is
+needed (*A large VCD in the browser* below), a smaller one whole, cut to the `dumpBudget` setting (3 M
 value changes: the scope levels nearest the top first, in a level the signals that change least; one too busy for it alone is left
 out and named; the toast says how many signals). **⟳** reads the file again
 after a new simulation and keeps the view (window, cursor, folding, highlight, bookmarks): in Chromium the file is
-picked through the File System Access API, so ⟳ reads what is on the disk now. An FST is binary: `sva vcd x.fst --out
-x.vcd` (or GTKWave's `fst2vcd x.fst > x.vcd`), or a page with `make html WAVES=x.fst`. A saved state (`.view.json`) dropped on a viewer is loaded;
+picked through the File System Access API, so ⟳ reads what is on the disk now. An FST is read where the page has
+`wavelens/fst.wasm.js` (`wavelens/viewer.html`, the project's site): as it is needed, *A large VCD in the browser* below; in a
+page without it, `sva vcd x.fst --out x.vcd` (or GTKWave's `fst2vcd x.fst > x.vcd`), or a page with `make html WAVES=x.fst`. A saved state (`.view.json`) dropped on a viewer is loaded;
 dropped together with its VCD, the dump first, then the state. A state whose marks lie past the end of the waves says so.
 
 **The log** under the viewer says what the page did and what went wrong: a dump read (its signals, timescale, the time it
@@ -33,6 +35,37 @@ a click opens it), sticks to the foot of the window while the viewer is in sight
 open, **Problems** keeps the errors and warnings, **Copy** puts all of it on the clipboard as text, **Clear** empties
 it. It shows up with the first thing done in the page (the setting `log`: `true` always, `false` never); a dump opened
 again or **Sources…** keep it. In VS Code its errors go to *WaveLens: Show the log* too.
+
+### A large VCD in the browser
+
+A VCD of `lazyOpen` MB or more (64; `0` every one, `false` none) opened in a page — Open…, dropped on a viewer,
+`wavelens/viewer.html` or the project's site — is read as it is needed by the page itself (`wavelens/src/big.js`), as the VS
+Code tab reads one through the sva CLI (*In VS Code* below): its header first, so every module and every signal shows at
+once, the top level open and its modules folded, nothing read yet; then one walk over the file in the background (a toast
+says how far it is) cuts it into pieces of about 4 MB and notes the time each starts at and the signals that change in it.
+A signal is read when it comes in sight (a module opened, Find, a command that needs it), from the pieces that hold it only:
+a quiet signal of a gigabyte dump is a few pieces read. A signal that changes more than `lazyKeep` times is a summary of
+`lazyBuckets` buckets, exact again as you zoom in (the window of the view read), as in VS Code; the pieces read last are
+kept (256 MB) so the next window of the same time costs no reading. The log says when the walk is done: *big.vcd:
+35,001,997 value changes in 93 pieces of the file, walked in 1.9 s*. A 390 MB VCD of 2001 signals: its modules in 0.2 s, the
+walk in 2 s, a module of 30 busy signals in 2.6 s. Assertions and expressions read the signals they need whole (up to
+`lazyWhole` changes each), there is no CLI in a browser to evaluate one busier than that.
+
+What the walk meets: a file that does not start with a `$keyword` is no VCD and is said so at once, not read whole; a
+file refused (Open… of a wrong file, a small dump) leaves the large dump on the screen as it was, its walk going on, and
+a dump opened over it stops its walk and gives its pieces back; a dump rewritten or grown on disk since it was picked
+cannot be read again by the browser: *x.vcd changed on disk since it was opened: ⟳ reads it again* (Open… it again where
+the browser gives the page no handle of the file, Firefox), said once. The end of the time axis is the file's last time as
+its last 64 kB show it, corrected by the walk when a long `$comment` at the end misled it. Times past 2^53 ps (about 2.5
+hours) are rounded in a browser; a dump that starts so late that its whole span is a few of those steps (neighbouring
+times one number) is refused with a word, not drawn: a part of it from 0 (`sva vcd --from --to`) opens.
+
+An FST is read the same way where the page has `wavelens/fst.wasm.js` (`wavelens/viewer.html` has it, so has the site's viewer):
+the FST reader of `sva vcd` built as WebAssembly (`sva/fstwasm` over `sva/fstpart`, the code the CLI runs) in a Web Worker
+of its own, which reads the blocks of the File it needs, never the whole of it; its header and every answer are the CLI's
+to the byte, so the page reads it as the VS Code tab reads an FST. The 390 MB VCD above as an FST of 62 MB: its modules in
+0.2 s, a 20 µs window of its clock in 0.5 s, a busy signal's summary in 0.25 s. The module is a script of its own (130 kB),
+not inlined into the pages `mkhtml.py` builds (their waves are in them).
 
 ### In VS Code over Remote-SSH or WSL
 
@@ -408,7 +441,9 @@ add theirs (`WaveLens.registerDefaults`).
 | `svaOpen` | false | the assertion list (`sva.js`) open when the page opens; folded: ▸ Assertions opens it |
 | `exprsOpen` | false | the list of expressions (`sva.js`) open when the page opens and it has some; folded: ▸ Expressions opens it |
 | `dumpBudget` | 3000000 | a VCD opened in the page (Open…, dropped on a viewer): the signals nearest the top up to this many value changes (in a level the ones that change least first) |
-| `lazyBuckets`, `lazyKeep` | 2048, 16384 | a large dump read by the window (the VS Code tab): a signal with more than `lazyKeep` changes in a window is read as `lazyBuckets` buckets of it (a bar where it is dense) |
+| `modulesOpen` | `large` | the Modules panel (the tree of the modules, the signals of the one picked) open when the waves open: `large` for a dump read as it is needed (`lazyOpen`, the VS Code tab), `true` always, `false` never |
+| `lazyOpen` | 64 | a VCD of this many MB or more opened in the page (Open…, dropped) is read as it is needed, by the page itself: every module and signal at once, each read when it is shown (§ A large VCD in the browser); `0` every VCD, `false` none (read whole, within `dumpBudget`) |
+| `lazyBuckets`, `lazyKeep` | 2048, 16384 | a large dump read by the window (the VS Code tab, a `lazyOpen` VCD): a signal with more than `lazyKeep` changes in a window is read as `lazyBuckets` buckets of it (a bar where it is dense) |
 | `lazyWhole`, `lazyHeld` | 1000000, 2000000 | the most changes of one signal read whole for a feature that needs all of it; the changes held at most in the windows of the busy signals shown |
 | `busDetect`, `buses` | true, none | bus transactions (`bus.js`): the ports found by their names; ports of your own `[{protocol, scope, prefix, map, clock, name}]` |
 | `contextMenu` | true | the right button on the waves (a range and the viewer's menu), an alt+drag box and the Menu key there, and on the names (the menu of that row); false: the browser's (the box keeps its range) |
@@ -477,7 +512,8 @@ changing signal (1526 signals, all 9 scope levels) in 25 s and 6.3 MB; it opens 
 canvas only covers the visible rows (the names column up to 4000 rows is one element per row, above that it holds the rows near the view: tens of thousands of rows make
 folding and searching slower). Above `select.budget` value changes
 (6 M) `mkconfig.py` hides the deepest levels first and says which depth it kept. A VCD opened in a page (Open…) is cut to
-`dumpBudget` (3 M changes: the levels nearest the top, the rest named by the find); the VS Code tab reads a large one
+`dumpBudget` (3 M changes: the levels nearest the top, the rest named by the find) unless it is `lazyOpen` MB or more
+(read as it is needed by the page: *A large VCD in the browser*); the VS Code tab reads a large one
 as it is needed instead (*VS Code* above: every module at once, the signals you open read then; a VCD of 643 MB and 10 000
 signals: an FST in 9 s once, then its modules in 0.3 s, a module opened in a moment).
 
@@ -763,7 +799,8 @@ selecting another signal with a range never moves the waves.
 **File ▾** holds the files: **Open dump…** (`gO`), **Compare with…** (`gC`), **Sources…**, **Runs…** (`gu`, VS Code), **Save view…**
 (`gs`), **Load view…** (`gL`), **Reload view** (`r`, once one was loaded), **Forget the kept view…** (asked first: what this browser keeps of
 the view — rows hidden and grouped, paint, bookmarks and markers, look, page's edits, assertions bound — and the state loaded last go, the
-waves come back as they came; the bar's tools shown and folded stay), **Save page** (`gp`), **Load assertions…** (`sva.js`). **⚙ ▾**
+waves come back as they came; the bar's tools shown and folded stay), **Save page** (`gp`), **Open in a new window** (*A window of the waves*),
+**Load assertions…** (`sva.js`). **⚙ ▾**
 (the right button on the bar opens the same): **Theme ▸** (when the page has no theme button of its own, the `themeButton`
 setting), **Scroll in the window** (a tick: where the rows scroll, below), **Edge style** (auto, slanted, vertical, square; kept in
 this browser), **Sort prefixes** (the ones sorting skips, `i_,o_`), **Snap to edges** (a tick: a click puts the cursor on a near
@@ -907,9 +944,15 @@ own colour (here `u_master`, `u_slave`, `u_regfile`; the clocks keep the green o
 ![The generated AXI-Lite page: u_master folded, u_slave and u_regfile open, one colour per module](img/hierarchy.png)
 
 **The Modules panel and Only.** `t` (or **Modules** in the bar, **Modules…** in the right button's **Modules ▸**) opens the
-page's modules as a tree over the viewer, without their signals: per module the signals of its own and with its
+page's modules as a tree over the viewer: per module the signals of its own and with its
 submodules (`12 / 2060`; a packed struct is one), ● at the module of the selected signal; a filter on top (fuzzy, as
-the find). The tree folds on its own (▸ ▾, ← →); its header moves the panel, any edge or corner sizes it, never past
+the find). Under the tree, **Signals**: the signals of the module the tree's focus is on (**submodules**: theirs too),
+with a filter of its own (as the find: `core1.s3`, a module before a dot), at most 500 drawn; a click picks one,
+ctrl+click one more, shift+click a run (↑ ↓, shift+↑ ↓ in the list), a double click or Enter goes to it on the waves
+(shown, its modules opened, selected). **Add to waves** (`a`) puts the picked into your group **Picked** at the top of
+the waves, as GTKWave adds a signal to its wave list: a large dump's way to build a view of the signals you want (each
+is read when it is shown); **Show** and **Hide** take them into the view and out of it. A dump read as it is needed
+(`lazyOpen`, the VS Code tab) opens with the panel open (the setting `modulesOpen`). The tree folds on its own (▸ ▾, ← →); its header moves the panel, any edge or corner sizes it, never past
 the window (a narrow screen: a drawer at the side, of its own size; not printed), and it opens again where it was, at
 its size; a window made smaller brings it back in. A click anywhere in it keeps
 the keys there: ↑ ↓ Home End go on in the tree (from a button too; the filter keeps its own). Two ways to use it:
@@ -1130,6 +1173,23 @@ when it is moved. On a Δ arrow: its **Colour**, **Its own colour**, **No arrow 
 **Clear all** in the head of the Markers list, and **Clear bookmarks and markers** in the right button's **Here ▸**, delete every bookmark, arrow and marker of yours (undo brings them back); the page's own markers stay.
 
 **Markers…** (`gm`) lists them all over the waves to step through with ↑ ↓, the waves following; the waves stay where they are (**Bookmark here** asks a bookmark's text the same way).
+### A window of the waves
+
+**File ▾ → Open in a new window** opens the waves of this viewer in a window of their own, as they are (the window of time,
+the cursor, the folding, your groups, the paint: its state); the right button's **Export ▸ Open in a new window** on the names, and
+**Window** in the Modules panel's signals list, open one with those signals in your group **Picked** at its top, the rest
+folded. Two windows on two screens: the bus in one, the FSM in the other. The window's **Follow the other window** box (on)
+keeps the two at the same time: where one is moved or zoomed and where its cursor goes, the other follows, both ways. A
+large VCD read as it is needed (`lazyOpen`) goes with its File and the notes of its walk: the window reads the signals it
+shows from the same file, nothing walked again and nothing copied (a window asked while the walk still runs walks the
+file itself; a window of a window reads the same file). The window takes the viewer's own settings (its `data-*`, its
+options, `WaveLens.configure()`), keeps its bookmarks and view under a name of its own (what is done there does not change
+the page it came from) and has no Save page (Save it from the page). Each window has its own Follow box: two windows of
+one view, one followed and one not; ⟳ in either keeps the link. A window whose dump cannot be read says why on its top
+line. The window is written by the page, its scripts the page's own, so a page built by `mkhtml.py`, `docs/axi4.html` and
+`wavelens/viewer.html` alike; a browser that blocks pop-ups says so (allow them for the page); a large dump of the VS Code
+tab is read by the extension, so it has no window of its own here.
+
 ### A link to a moment
 
 A page's address can say a moment: `page.html#t=1234ns&sel=u_dma.req&view=crc&bm=2`, in any order and any part of it. Opened (or the
@@ -2042,7 +2102,8 @@ apb_demo_no_wait assert 19 attempts: 3 pass, 2 fail, 14 vacuous, 0 active, 0 dis
 
 A page from `mkhtml.py` carries everything it needs except its fonts: it asks Google Fonts for IBM Plex Sans and Mono.
 Offline it uses a locally installed IBM Plex (Debian / Ubuntu: `fonts-ibm-plex`), else `Segoe UI` / `system-ui` and the
-system monospace; the page works the same, only the letters differ. The header's **Generated** time makes every build
+system monospace; the page works the same, only the letters differ. The fonts' stylesheet waits for nothing (`media="print"`
+until it has come): a network that drops the request (no answer, no refusal) holds no page. The header's **Generated** time makes every build
 a different file: `mkhtml.py --reproducible` leaves it out, `SOURCE_DATE_EPOCH` (seconds, UTC) sets it, so the same
 inputs give the same bytes.
 

@@ -1,7 +1,7 @@
 # SVA engine (docs/sva/STACK.md): the language and its semantics in one library without I/O, used by a native CLI
 # (dumps through wellen) and by a WebAssembly module for the page. Build with `make sva-build`.
 [workspace]
-members = ["core", "cli", "wasm"]
+members = ["core", "cli", "wasm", "fstpart", "fstwasm"]
 resolver = "2"
 
 [workspace.package]

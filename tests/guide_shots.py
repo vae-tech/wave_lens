@@ -483,6 +483,13 @@ def modules(S, ex, build):
     page.locator('.wv-mods .mq').fill('regf'); shots.settle(page); S.quiet(page)
     S.save('modules-filter', page.locator('.wv-mods'), pad=4)
     page.locator('.wv-mods .mq').fill(''); shots.settle(page)
+    # the signals pane: u_master's signals, the write channel's picked, added to the waves (your group Picked at the top)
+    js(f"(v.collapseAll(), v.mods.fi = v.mods.rows.findIndex(([nd]) => nd === {node('axi_lite_tb.u_master')}), v.mods.render(true), "
+       "v.mods.sigs.forEach((r, i) => /^(AW|W)(VALID|READY|ADDR|DATA)$/.test(r.name) && v.mods.pickSig(i, {ctrlKey: true})), 0)")
+    shots.settle(page)
+    js("(v.mods.sigAct('sadd'), 0)"); shots.settle(page); S.quiet(page)
+    S.save('modules-signals', v, clip=dict(v.bounding_box(), height=640))
+    js("(v.run([{op: 'group', name: 'Picked', delete: true}]), v.mods.ssel.clear(), v.mods.render(true), 0)"); shots.settle(page)
     # a click goes there: u_master opened, its first signal selected in the middle
     js("(v.collapseAll(), v.goScope('axi_lite_tb.u_master'), 0)"); shots.settle(page); S.quiet(page)
     S.save('modules-goto', v, clip=dict(v.bounding_box(), height=640))

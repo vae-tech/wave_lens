@@ -1,5 +1,16 @@
-/* docs/guides/guide.js — the guides' contents (from the h2 headings into <nav class="toc">) and a picture opened large on a click. */
+/* docs/guides/guide.js — the guides' contents (from the h2 headings into <nav class="toc">), a picture opened large on a
+   click, and on the site (GitHub Pages) a link to a .md of the repository made a link to it on GitHub, where it is shown. */
 (() => {
+  // the site: the .md files are not pages there (a clone, file://, opens them as they are)
+  if (/\.github\.io$/.test(location.hostname)) {
+    const top = new URL('../../', document.currentScript ? document.currentScript.src : location.href);
+    for (const a of document.querySelectorAll('a[href]')) {
+      const u = new URL(a.getAttribute('href'), location.href);
+      if (u.origin === location.origin && /\.md$/i.test(u.pathname) && u.href.startsWith(top.href)) {
+        a.href = 'https://github.com/vae-tech/wave_lens/blob/master/' + u.href.slice(top.href.length).replace(/[?#].*/, '') + u.hash;
+      }
+    }
+  }
   const toc = document.querySelector('.toc ol');
   if (toc) for (const h of document.querySelectorAll('main h2[id]')) {
     const li = document.createElement('li'), a = document.createElement('a');

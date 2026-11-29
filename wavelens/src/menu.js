@@ -282,7 +282,9 @@ Object.assign(WaveView.prototype, {
       menuSub('subp', 'Export', (nAll > nScr ? b('copyall', `Copy image of all rows (${nAll})`) + b('svgall', 'Save image of all rows as SVG') + '<hr>' : '') +
         (np ? `<div class="mh">${np} ${this.selRun.size > 1 ? 'selected' : 'highlighted'} rows</div>` : '') +
         b('png', 'Save image as PNG') + b('svg', 'Save image as SVG') + '<hr>' + b('wdjson', 'Save as WaveDrom') + b('wdcopy', 'Copy WaveDrom') +
-        (this.M.timed ? b('wlpiece', 'Save as WaveLens (JSON)') : ''));
+        (this.M.timed ? b('wlpiece', 'Save as WaveLens (JSON)') : '') +
+        (sigs.length ? '<hr>' + b('window', many ? `Open the ${sigs.length} in a new window` : 'Open in a new window',
+          'A window of these waves with these signals at its top (your group Picked), its time following this one') : ''));
     // the gaps: a submenu (its settings, the role of the signals clicked, a reset)
     const kp = String(gp.gapKeep ?? '').split(':');   // keep "2:4": before and after apart (the menu's second field)
     const gapsB = menuSub('subh', gn(),
@@ -377,6 +379,7 @@ Object.assign(WaveView.prototype, {
       }
       else if (act === 'undup') { copies.forEach(r => this.dupDrop(r)); this.dupDone(); }
       else if (act === 'hide') this.hide(rows);
+      else if (act === 'window') this.openWindow(sigs);
       else if (act === 'unhide') this.unhide();
       else if (act === 'fold') { if (this.collapsed.has(grp.id)) this.collapsed.delete(grp.id); else this.collapsed.add(grp.id); this.foldTouched = true;
         this.renderNames(); this.draw(); }

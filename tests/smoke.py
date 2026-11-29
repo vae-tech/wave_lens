@@ -2030,7 +2030,7 @@ def vscode_tab(browser, build):
         codes: m => window.lazyCodes(m.codes).then(text => ({ text })),
         sva: () => (window.__SVAERR ? { error: window.__SVAERR } : { text: '{"clock":"","unit":"ps","cycle_runs":[],"assertions":[]}' }),
         save: m => (window.__cancel ? { cancel: true } : { path: '/host/dumps/' + m.name }),
-        pick: m => ({ files: /fst/.test(m.accept) ? [] : /\.sv/.test(m.accept) ? [{ name: 'more.sva', path: '/host/sv/more.sva', mtime: 1, b64: btoa(window.__SV) }] :
+        pick: m => ({ files: /fst/.test(m.accept) ? [] : /\\.sv/.test(m.accept) ? [{ name: 'more.sva', path: '/host/sv/more.sva', mtime: 1, b64: btoa(window.__SV) }] :
           [{ name: 's.view.json', path: '/states/s.view.json', mtime: 1, b64: btoa(JSON.stringify(window.__S)) }] }),
         // ⟳ of an assertion file: the .sv picked, as it is on the disk now (__SV)
         reread: m => (m.path === '/host/sv/more.sva' ? { name: 'more.sva', mtime: 2, b64: btoa(window.__SV) } : { error: 'not a file picked here' }),
@@ -2080,7 +2080,7 @@ def vscode_tab(browser, build):
         if (m.op === 'open') { window.__SHOWN = m.run; if (!m.run) return ANSWER.source();
           const r = window.__RUNS.find(x => x.id === m.run); if (!r) return { error: 'no run #' + m.run };
           const file = window.__OPENFILE || (r.slice ? '/slice.vcd' : '/dump.vcd');   // a slice: a file of its length, from 0
-          return { src: ANSWER.source().src.replace(/\/[^/]*$/, file), name: '#' + r.id + ' ' + r.name, lazy: false }; }
+          return { src: ANSWER.source().src.replace(/\\/[^/]*$/, file), name: '#' + r.id + ' ' + r.name, lazy: false }; }
         if (m.op === 'keep' && m.from != null) { const id = Math.max(...window.__RUNS.map(x => x.id)) + 1;   // a slice: its times from 0
           const r = { id, name: `enum.vcd ${m.from}–${m.to}`, tags: [], comment: '', kept: '2026-11-06T10:00:00Z', dump: 'enum.vcd', file: id + '-enum.fst',
             slice: { from: m.from, to: m.to }, bytes: 300 };
@@ -3330,6 +3330,289 @@ def axis_in_sight(browser, build):
           f'with the page: the bar on top, the axis under it to the last rows (the canvas shorter there) {seen}')
     check(not errs, f'no page errors {errs}')
     page.close()
+
+
+def big_vcd(browser, build):
+    """A large VCD opened in the page (lazyOpen; wavelens/src/big.js): read as it is needed by the page itself, the way the
+    VS Code tab reads one through the sva CLI. Every signal read gives the rows the whole text gives (the fixtures, the
+    generated dumps, the examples; pieces of 64 bytes and of 4 MB); a dump the reader refuses is refused; a window of some
+    signals is the CLI's (sva vcd --codes --from --to --lod --keep over the FST of the same dump: the values at its start,
+    its changes, the buckets of the reduced ones); Open… with lazyOpen: its modules folded, the signals shown read, the walk
+    said in the log; lazyOpen false: read whole."""
+    import random, shutil, tempfile
+    exe = build / 'sva-target' / 'release' / 'sva'
+    if not need(exe, how='make sva-build'):
+        return
+    print('big: a large VCD read as it is needed in the page')
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix='wl-big-'))
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []
+    page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto((ROOT / 'wavelens' / 'viewer.html').as_uri()); page.wait_for_load_state('networkidle')
+    same = """async ([n, text, piece]) => { WaveLens.internal.BIG.piece = piece;
+      let whole; try { whole = WaveLens.vcdToWave(text, { name: n, budget: Infinity }).doc; } catch (e) { whole = null; }
+      let f; try { f = await WaveLens.internal.bigVcd(new File([text], n + '.vcd')); } catch (e) { return [whole ? 'refused: ' + e.message : 'both refuse']; }
+      if (!whole) { try { await f.wlBig.ready; return ['read what the reader refuses']; } catch (e) { return ['both refuse']; } }
+      const a = document.createElement('div'), b = document.createElement('div'); document.body.append(a, b);
+      const va = new WaveLens.WaveView(a, whole, {});
+      const vb = new WaveLens.WaveView(b, WaveLens.vcdToWave(await f.text(), { name: n, lazy: true }).doc, { loadCodes: f.wlLoad });
+      const was = vb.M.rows.filter(r => r.lazy).length; await vb.need(vb.M.rows);
+      const key = v => JSON.stringify([v.M.t0, v.M.t1, v.M.rows.map(r => [r.type, r.full, r.width, r.kind || null,
+        (r.type === 'sig' ? r.tr : r.sig ? r.sig.tr : []).map(o => [o.t, o.k, o.raw ?? null, o.v ?? null, o.bits ?? null])])]);
+      const out = [key(va) === key(vb), was, vb.M.rows.filter(r => r.lazy).length]; va.destroy(); vb.destroy(); a.remove(); b.remove();
+      WaveLens.internal.BIG.piece = 4 << 20; return out; }"""
+    dumps = [(f.stem, f.read_text(encoding='utf-8', errors='replace')) for f in sorted((ROOT / 'tests' / 'unit' / 'vcd').glob('*.vcd'))]
+    dumps += [(f'gen{s}', gen_vcd(s)[0]) for s in range(10)] + [('design', lazy_vcd())]
+    dumps += [(f'ex_{x}', (build / 'examples' / x / f'{x}.vcd').read_text()) for x in ('apb', 'axi_lite', 'fsm', 'axi4')
+              if (build / 'examples' / x / f'{x}.vcd').exists()]
+    bad, n, refused = [], 0, 0
+    for name, text in dumps:
+        for piece in (64, 4 << 20):
+            r = page.evaluate(same, [name, text, piece])
+            if r[0] == 'both refuse':
+                refused += 1; continue
+            n += 1
+            if r[0] is not True or r[2] or (r[1] == 0 and '$var' in text):
+                bad.append((name, piece, r))
+    check(not bad and n >= 100 and refused >= 4, f'{n} reads of {len(dumps)} dumps as they are needed in the page (pieces of 64 bytes and 4 MB), '
+          f'every signal: the rows of the whole text; {refused // 2} the reader refuses, refused {bad[:3]}')
+    # a window of some signals: the CLI's answer over the FST of the same dump (its id codes are others: by path)
+    text = lazy_vcd(seed=3, steps=3000)
+    v, f = tmp / 'g.vcd', tmp / 'g.fst'
+    v.write_text(text)
+    subprocess.run([str(exe), 'fst', str(v), '--no-types', '-q', '--out', str(f)], check=True)
+    head = subprocess.run([str(exe), 'vcd', str(f), '--header'], capture_output=True, text=True, check=True).stdout
+
+    def decl(t):   # code -> [paths]
+        stack, c2p = [], {}
+        for line in t.split('$enddefinitions')[0].replace('$end', '$end\n').split('\n'):
+            w = line.split()
+            if w and w[0] == '$scope':
+                stack.append(w[2])
+            elif w and w[0] == '$upscope':
+                stack.pop()
+            elif w and w[0] == '$var':
+                c2p.setdefault(w[3], []).append('.'.join(stack + [w[4]]))
+        return c2p
+    p2f = {p: c for c, ps in decl(head).items() for p in ps}
+    p2v = {p: c for c, ps in decl(text).items() for p in ps}
+    idx = lambda c: sum((ord(ch) - 32) * 94 ** i for i, ch in enumerate(c)) - 1
+
+    def parse(out):   # -> the changes by path, the values at the window's start by path, the reduced ones by path
+        c2p = decl(out)
+        body = out.split('$enddefinitions $end', 1)[1]
+        m = re.search(r'\$comment sva window (\d+) (\d+) (\d+)((?: \S+)*) \$end', body)
+        red = {}
+        if m:
+            ix = {idx(c): c for c in c2p}
+            red = {c2p[ix[int(w.split('=')[0])]][0]: w.split('=')[1] for w in m.group(4).split()}
+            body = body[m.end():]
+        ch, before, t, inb = {}, {}, 0, False
+        for tok in [x.strip() for x in body.split('\n') if x.strip()]:
+            if tok in ('$dumpvars', '$end'):
+                inb = tok == '$dumpvars'
+                continue
+            if tok[0] == '#':
+                t = int(tok[1:]); continue
+            val, code = tok.split() if tok[0] in 'bBrRsS' else (tok[0], tok[1:])
+            val = 'b' + (val[1:].lstrip('0') or '0') if val[0] in 'bB' else val
+            for p in c2p[code]:
+                if inb and m:
+                    before[p] = val
+                else:
+                    ch.setdefault(p, []).append((t, val))
+        return ch, before, red
+    page.evaluate("WaveLens.configure({ lazyOpen: 0 }); WaveLens.internal.BIG.piece = 3000")
+    page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(v))
+    page.wait_for_function("WaveLens.views()[0].root.wlBig && WaveLens.views()[0].root.wlBig.ms != null", timeout=60000)
+    rnd, diff, wins = random.Random(1), [], 0
+    for k in range(12):
+        ps = rnd.sample(sorted(p2v), 6) + (['tb.clk'] if k % 2 else [])
+        win = None if k < 2 else {'from': rnd.randrange(0, 5000) * 1000, 'lod': rnd.choice([4, 16, 64]), 'keep': rnd.choice([3, 20, 1000])}
+        if win:
+            win['to'] = win['from'] + rnd.randrange(1000, 8000) * 1000
+        flags = [x for kk in ('from', 'to', 'lod', 'keep') if win for x in ('--' + kk, str(int(win[kk])))]
+        cli = subprocess.run([str(exe), 'vcd', str(f), '--codes', '-', *flags], input='\n'.join(sorted({p2f[p] for p in ps})), capture_output=True,
+                             text=True, check=True).stdout
+        mine = page.evaluate("([c, w]) => WaveLens.views()[0].opts.loadCodes(c, w)", [sorted({p2v[p] for p in ps}), win])
+        a, c = parse(mine), parse(cli)
+        wins += bool(win and c[2])
+        if a != c:
+            diff.append((k, win, [i for i in range(3) if a[i] != c[i]]))
+    pieces = page.evaluate("WaveLens.views()[0].root.wlBig.pieces.length")
+    check(not diff and pieces > 100 and wins >= 3, f'12 reads of a design-shaped dump in {pieces} pieces, windows of them reduced ({wins}): the values '
+          f'at the start, the changes and the buckets of sva vcd --codes {diff[:2]}')
+    # Open… in the viewer: lazy, its modules folded, a module opened reads its signals, the walk in the log
+    x = page.evaluate("""(async () => { const v = WaveLens.views()[0], M = v.M, top = M.rows.filter(r => r.type === 'sig' && r.depth <= 1);
+      const lazy0 = M.rows.filter(r => r.lazy).length, n = M.rows.filter(r => r.type === 'sig').length;
+      const g = M.rows.find(r => r.type === 'group' && r.full === 'tb.sub0.mod0'); v.expandAll(); v.draw();
+      for (let i = 0; i < 100 && M.rows.filter(r => r.anc && r.anc.includes(g.id) && r.type === 'sig').slice(0, 5).some(r => r.lazy); i++)
+        await new Promise(ok => setTimeout(ok, 50));
+      return { lazy: v.lazy, lazy0, n, read: M.rows.filter(r => r.anc && r.anc.includes(g.id) && r.type === 'sig').slice(0, 5).every(r => !r.lazy),
+        log: [...document.querySelectorAll('.wvlog, .log, [class*=log]')].map(e => e.textContent).join(' ').includes('pieces of the file') }; })()""")
+    check(x['lazy'] and x['lazy0'] >= x['n'] - 4 and x['n'] > 1000 and x['read'] and x['log'],
+          f'Open… of a VCD at lazyOpen: {x["n"]} signals at once, none read but the top level\'s in sight, a module opened reads its own, the walk said in '
+          f'the log {x}')
+    # the Modules panel open at once (modulesOpen 'large'); its signals pane: a module's own signals, with its submodules', the
+    # filter, Add to waves (your group Picked at the top), Hide and Show, a signal gone to on the waves
+    y = page.evaluate("""(async () => { const v = WaveLens.views()[0], m = v.mods; if (!m) return { open: false };
+      const at = p => m.rows.findIndex(([nd]) => nd.g.path === p), out = { open: true };
+      m.open.add(v.scopeOf('tb.sub0').id); m.render(true); m.fi = at('tb.sub0.mod0'); m.render(true);
+      out.own = m.sigs.map(r => r.name); m.sub = true; m.render(true); out.sub = m.sigList().all.length;
+      m.sq = 'core1.s3'; m.render(true); out.hits = m.sigs.map(r => r.full); m.sq = ''; m.sub = false; m.render(true);
+      m.pickSig(0); m.pickSig(1, { ctrlKey: true }); out.picked = m.ssel.size;
+      await m.sigAct('sadd'); const g = v.ugroups.find(x => x.name === 'Picked'); out.group = g ? g.signals : null; out.first = v.ugroups[0] === g;
+      await m.sigAct('shide'); out.hidden = [...m.ssel].every(r => v.hiddenRows.has(r.full));
+      await m.sigAct('sshow'); out.back = [...m.ssel].every(r => !v.hiddenRows.has(r.full)); out.sel = v.sel && v.sel.full;
+      return out; })()""")
+    check(y.get('open') and y['own'] == ['data', 'valid', 'clk', 'state'] and y['sub'] == 34 and y['hits'] == ['tb.sub0.mod0.core1.s3']
+          and y['picked'] == 2 and y['group'] == ['tb.sub0.mod0.data', 'tb.sub0.mod0.valid'] and y['first'] and y['hidden'] and y['back']
+          and y['sel'] == 'tb.sub0.mod0.data',
+          f'a dump read as it is needed opens with the Modules panel; its signals pane: a module\'s own, with its submodules, the filter, Add to waves '
+          f'(Picked, first of your groups), Hide, Show and the waves at the first {y}')
+    page.evaluate("WaveLens.configure({ modulesOpen: false }); window.__before = WaveLens.views()[0]")
+    page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(v))
+    page.wait_for_function("WaveLens.views()[0] !== window.__before && WaveLens.views()[0].lazy", timeout=60000)
+    page.wait_for_timeout(300)
+    closed = page.evaluate("!WaveLens.views()[0].mods")
+    check(closed, f'modulesOpen false: no Modules panel at the start ({closed})')
+    page.evaluate("WaveLens.configure({ modulesOpen: 'large' })")
+    # lazyOpen false: read whole; a dump whose time goes back: the walk says so
+    page.evaluate("WaveLens.configure({ lazyOpen: false }); window.__before = WaveLens.views()[0]")
+    page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(v))
+    page.wait_for_function("WaveLens.views()[0] && WaveLens.views()[0] !== window.__before", timeout=60000)
+    whole = page.evaluate("[WaveLens.views()[0].lazy, !!WaveLens.views()[0].opts.loadCodes]")
+    back = page.evaluate("""(async () => { const f = await WaveLens.internal.bigVcd(new File(['$timescale 1ns $end $var wire 1 ! a $end $enddefinitions $end ' +
+      '#0 0! #20 1! #5 0! #30 1!'], 'b.vcd')); try { await f.wlLoad(['!']); return 'read'; } catch (e) { return e.message; } })()""")
+    check(whole == [False, False] and back.startswith('time goes back: #5 after #20'), f'lazyOpen false: read whole {whole}; a time that goes back: {back!r}')
+    check(not errs, f'no page errors {errs[:2]}')
+    page.evaluate("WaveLens.internal.BIG.piece = 4 << 20")
+    ctx.close()
+    shutil.rmtree(tmp, ignore_errors=True)
+
+
+def new_window(browser, build):
+    """The waves in a window of their own (detach.js; File ▾ Open in a new window, the names' menu, the Modules panel): the
+    same rows, window and cursor; the time and the cursor follow both ways while Follow is on, not after it is off; a large
+    VCD read as it is needed: the File and the walk's notes go to the window (no second walk), the signals asked in your
+    group Picked at its top, read there."""
+    import tempfile
+    print('a new window of the waves')
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []
+    page.on('pageerror', lambda e: errs.append('opener: ' + str(e)))
+    page.goto((ROOT / 'docs' / 'axi4.html').as_uri()); page.wait_for_load_state('networkidle')
+    V = "document.getElementById('axi4').waveView"
+    get = "(v => [v.t0, v.span, v.cursor, v.M.rows.filter(r => r.type === 'sig').length])"
+    page.evaluate(f"({V}.zoomTo(100000, 400000), {V}.cursor = 150000, {V}.draw(), 0)")
+    page.locator('#axi4 button.pop.pfile').click()
+    item = page.locator('#axi4 [data-act=dwin]')
+    with ctx.expect_page() as pi:
+        item.click()
+    w = pi.value
+    w.on('pageerror', lambda e: errs.append('window: ' + str(e)))
+    w.wait_for_function("window.WaveLens && WaveLens.views().length && WaveLens.views()[0].M.rows.length > 10", timeout=30000)
+    w.wait_for_timeout(500)
+    a, b = page.evaluate(f"{get}({V})"), w.evaluate(f"{get}(WaveLens.views()[0])")
+    check(a == b and w.title().startswith('AXI4'), f'File ▾ Open in a new window: the same rows, window and cursor {a} {b}; its title {w.title()!r}')
+    page.evaluate(f"({V}.zoomTo(3200000, 3500000), {V}.cursor = 3300000, {V}.draw(), 0)"); page.wait_for_timeout(400)
+    a, b = page.evaluate(f"{get}({V})"), w.evaluate(f"{get}(WaveLens.views()[0])")
+    w.evaluate("(WaveLens.views()[0].zoomTo(5500000, 5700000), 0)"); page.wait_for_timeout(400)
+    back = page.evaluate(f"{get}({V})")[:2] == w.evaluate(f"{get}(WaveLens.views()[0])")[:2]
+    w.locator('.wl-follow').uncheck(); w.wait_for_timeout(200)
+    page.evaluate(f"({V}.zoomTo(0, 1000000), 0)"); page.wait_for_timeout(400)
+    off = w.evaluate(f"{get}(WaveLens.views()[0])")[:2] != page.evaluate(f"{get}({V})")[:2]
+    check(a == b and back and off, f'the window follows this one and this one the window, not after Follow is off {a} {b} {back} {off}')
+    w.close()
+    # the names' menu and the Modules panel offer it for their signals
+    menu = page.evaluate(f"""(() => {{ const v = {V}, r = v.M.rows.find(x => x.full && x.full.endsWith('m_axi_awvalid')); v.select(r);
+      const el = WaveLens.internal.peek(v).namesEl.querySelector('.row.sel'); el.dispatchEvent(new MouseEvent('contextmenu', {{ bubbles: true, clientX: 50, clientY: 300 }}));
+      const has = !!document.querySelector('.wv-menu [data-m=window]'); v.closeMenu(); v.modules(true);
+      const mw = !!v.mods.el.querySelector('button[data-a=swin]'); v.modules(false); return [has, mw]; }})()""")
+    check(menu == [True, True], f'the names\' menu has Open in a new window, the Modules panel its Window button {menu}')
+    # a large VCD read as it is needed: the File and the walk's notes posted, the signals asked at the top
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix='wl-win-'))
+    v = tmp / 'g.vcd'
+    v.write_text(lazy_vcd(seed=3, steps=3000))
+    page.goto((ROOT / 'wavelens' / 'viewer.html').as_uri()); page.wait_for_load_state('networkidle')
+    page.evaluate("WaveLens.configure({ lazyOpen: 0, modulesOpen: false }); WaveLens.internal.BIG.piece = 3000")
+    page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(v))
+    page.wait_for_function("WaveLens.views()[0].root.wlBig && WaveLens.views()[0].root.wlBig.ms != null", timeout=60000)
+    n = page.evaluate("WaveLens.views()[0].root.wlBig.pieces.length")
+    with ctx.expect_page() as pi:
+        page.evaluate("(() => { const v = WaveLens.views()[0]; v.openWindow(v.M.rows.filter(r => r.type === 'sig' && /^tb\\.sub1\\.mod2\\.(data|valid)$/.test(r.full))); })()")
+    w = pi.value
+    w.on('pageerror', lambda e: errs.append('window: ' + str(e)))
+    w.wait_for_function("""(() => { const v = window.WaveLens && WaveLens.views()[0]; if (!v || !v.lazy || !v.ugroups.length) return false;
+      return v.ugroups[0].signals.every(p => { const r = v.M.rows.find(x => x.full === p); return r && !r.lazy; }); })()""", timeout=60000)
+    x = w.evaluate("(() => { const v = WaveLens.views()[0], B = v.root.wlBig; return [v.ugroups[0].name, v.ugroups[0].signals, B && B.pieces.length, !!v.mods]; })()")
+    check(x == ['Picked', ['tb.sub1.mod2.data', 'tb.sub1.mod2.valid'], n, False],
+          f'a large VCD\'s window: its walk\'s {n} pieces taken, not walked again; the two signals in Picked, read there {x}')
+    w.close()
+    page.evaluate("WaveLens.internal.BIG.piece = 4 << 20")
+    check(not errs, f'no page errors {errs[:2]}')
+    ctx.close()
+
+
+def fst_page(browser, build):
+    """An FST opened in a page (wavelens/fst.wasm.js: the FST reader of sva vcd as WebAssembly, big.js): read as it is
+    needed, its header and every answer the CLI's to the byte (sva vcd --header, --codes, a window with --lod --keep); a
+    window of it reads its own; a page without fst.wasm.js says where an FST is read."""
+    import random, tempfile
+    exe = build / 'sva-target' / 'release' / 'sva'
+    if not need(exe, how='make sva-build'):
+        return
+    print('fst: an FST read in the page by the FST reader as WebAssembly')
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix='wl-fst-'))
+    v, f = tmp / 'g.vcd', tmp / 'g.fst'
+    v.write_text(lazy_vcd(seed=5, steps=3000))
+    subprocess.run([str(exe), 'fst', str(v), '--no-types', '-q', '--out', str(f)], check=True)
+    head = subprocess.run([str(exe), 'vcd', str(f), '--header'], capture_output=True, text=True, check=True).stdout
+    codes = sorted({line.split()[3] for line in head.split('\n') if line.startswith('$var')})
+    ctx = browser.new_context(viewport={'width': 1360, 'height': 900})
+    page = ctx.new_page()
+    errs = []
+    page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto((ROOT / 'wavelens' / 'viewer.html').as_uri()); page.wait_for_load_state('networkidle')
+    page.evaluate("WaveLens.configure({ modulesOpen: false })")
+    page.locator('input[type=file][accept=".vcd,.fst,.json"]').first.set_input_files(str(f))
+    page.wait_for_function("WaveLens.views()[0] && WaveLens.views()[0].lazy && WaveLens.views()[0].root.wlFst", timeout=60000)
+    x = page.evaluate("""(async () => { const v = WaveLens.views()[0]; return [await v.opts.dumpSrc.file.size, v.M.rows.filter(r => r.type === 'sig').length,
+      v.M.rows.filter(r => r.lazy).length]; })()""")
+    rnd, bad = random.Random(2), []
+    for k in range(8):
+        cs = rnd.sample(codes, 6)
+        win = None if k < 2 else {'from': rnd.randrange(0, 5000) * 1000, 'lod': rnd.choice([8, 64]), 'keep': rnd.choice([3, 50])}
+        if win:
+            win['to'] = win['from'] + rnd.randrange(1000, 8000) * 1000
+        flags = [y for kk in ('from', 'to', 'lod', 'keep') if win for y in ('--' + kk, str(int(win[kk])))]
+        cli = subprocess.run([str(exe), 'vcd', str(f), '--codes', '-', *flags], input=' '.join(cs), capture_output=True, text=True, check=True).stdout
+        mine = page.evaluate("([c, w]) => WaveLens.views()[0].opts.loadCodes(c, w)", [cs, win])
+        if mine != cli:
+            bad.append((k, win))
+    check(x[0] == f.stat().st_size and x[1] > 1000 and x[2] > 900 and not bad,
+          f'an FST in the page: {x[1]} signals at once, {x[2]} not read yet; 8 reads (2 whole, 6 windows) are sva vcd --codes\'s to the byte {bad}')
+    # its header, made in the page: sva vcd --header (the lazy File the viewer read)
+    page.evaluate("window.__h = null; (async () => { window.__h = await WaveLens.internal.bigFst(WaveLens.views()[0].opts.dumpSrc.file).then(f => f.text()); })()")
+    page.wait_for_function("window.__h != null", timeout=30000)
+    check(page.evaluate("window.__h") == head, 'its header made in the page is sva vcd --header\'s')
+    # a window of it: its own reader of the same File
+    with ctx.expect_page() as pi:
+        page.evaluate("(() => { const v = WaveLens.views()[0]; v.openWindow(v.M.rows.filter(r => r.type === 'sig' && r.full === 'tb.sub2.mod1.data')); })()")
+    w = pi.value
+    w.on('pageerror', lambda e: errs.append('window: ' + str(e)))
+    w.wait_for_function("""(() => { const v = window.WaveLens && WaveLens.views()[0]; if (!v || !v.lazy || !v.ugroups.length) return false;
+      const r = v.M.rows.find(x => x.full === 'tb.sub2.mod1.data'); return r && !r.lazy && !!v.root.wlFst; })()""", timeout=60000)
+    w.close()
+    # a page without fst.wasm.js: where an FST is read
+    page.goto((ROOT / 'docs' / 'axi4.html').as_uri()); page.wait_for_load_state('networkidle')
+    said = page.evaluate("""(async f => { const v = document.getElementById('axi4').waveView;
+      await v.openDump(new File([new Uint8Array([0, 1, 2, 3])], 'x.fst')); return [...document.querySelectorAll('.wv')].map(e => e.textContent).join(' '); })()""", None)
+    check('viewer.html' in said, 'a page without fst.wasm.js: an FST is read in wavelens/viewer.html, it says')
+    check(not errs, f'no page errors {errs[:2]}')
+    ctx.close()
 
 
 def lazy_vcd(seed=7, subs=6, mods=5, cores=3, sigs=10, steps=400):
@@ -8096,7 +8379,7 @@ def ranges(browser, build):
         { signal: [['big', ...Array.from({ length: 2000 }, (_, i) => sig('c', i))]] }, { maxHeight: '240px' }); w.draw(); await wait(50);
       got.length = 0; w.picAct('copyall', null); await wait(100); out.big = [got.length, w.root.querySelector('.bar .toast').textContent];
       let file = null; w.download = (bl, name) => { file = [bl, name]; }; w.picAct('svgall', null); await wait(200);
-      out.svg = file ? [file[1], ((await file[0].text()).match(/>c\d+</g) || []).length] : null;
+      out.svg = file ? [file[1], ((await file[0].text()).match(/>c\\d+</g) || []).length] : null;
       // a list just under the PNG's limit by its rows, over it with the bookmarks' texts of the picture: refused by the SVG's height
       const mkN = n => new WaveLens.WaveView(document.body.appendChild(document.createElement('div')),
         { signal: [['tall', ...Array.from({ length: n }, (_, i) => sig('d', i))]] }, { maxHeight: '240px' });
@@ -8867,7 +9150,7 @@ UNITS = [   # (JavaScript expression, its JSON value); NaN / ±Infinity / undefi
     # an integer variable (Questa's int-based enum) is signed decimal; with an enum table, its labels
     ("VW('$scope module tb $end $var integer 32 ! c $end $var reg 2 \" s $end $upscope $end $enddefinitions $end #0 b1100 ! b1 \"').doc.signal[0].slice(1).map(x => x.radix || null)",
      ['signed', None]),
-    ("(() => { try { VW('$var wire 1 ! s $end $enddefinitions $end\\n#10\\n0!\\n#5\\n1!'); } catch (e) { return [e.line, / \(line 4\)$/.test(e.message)]; } })()",
+    ("(() => { try { VW('$var wire 1 ! s $end $enddefinitions $end\\n#10\\n0!\\n#5\\n1!'); } catch (e) { return [e.line, / \\(line 4\\)$/.test(e.message)]; } })()",
      [4, True]),
     ("(r => [r.info.version, r.info.timescale, r.info.t1, r.info.signals, r.info.changes, r.log.length])(VW('$version Icarus  Verilog $end $timescale 10ps $end "
      "$scope module tb $end $var wire 1 ! a $end $upscope $end $enddefinitions $end #0 0! #3 1!'))", ['Icarus Verilog', '10ps', 30, 1, 2, 0]),
@@ -12009,9 +12292,9 @@ def menus(browser, build):
           f'at the top on a row, every item once, no submenu in a submenu, none empty {bad}')
     b, a, L = got['bus'], got['axis'], got['largest']
     check({'copyimg', 'hl', 'dup', 'hide', 'copyname'} <= set(b['top']) and b['radix'] and b['v'] == ['analog', 'bits', 'dupbits', 'types']
-          and [x for x in b['p'] if x not in ('copyall', 'svgall')] == ['png', 'svg', 'wdjson', 'wdcopy', 'wlpiece'] and {'mark', 'umark', 'c2', 'copylink', 'mlist'} <= set(b['t'])
+          and [x for x in b['p'] if x not in ('copyall', 'svgall')] == ['png', 'svg', 'wdjson', 'wdcopy', 'wlpiece', 'window'] and {'mark', 'umark', 'c2', 'copylink', 'mlist'} <= set(b['t'])
           and b['heads'] == ['subv', 'subg', 'subt', 'subp', 'subh', 'subc', 'subm'],
-          f'a bus: Copy image, Highlight, Duplicate, Hide, Copy the path, Radix at once; Show as ▸, Your groups ▸, Here ▸, Export ▸ (the files), '
+          f'a bus: Copy image, Highlight, Duplicate, Hide, Copy the path, Radix at once; Show as ▸, Your groups ▸, Here ▸, Export ▸ (the files, a new window), '
           f'Gaps ▸, Cycles ▸, Modules ▸ {b["top"]} {b["heads"]} {b["v"]} {b["p"]} {b["t"]}')
     check(not {'types', 'dup', 'dupbits', 'analog'} & set(got['module header']['all'] + got['your group']['all'] + a['all']),
           f'M-01: Type… (and the forms of a signal) only on a signal: not on a module, your group, the axis {got["module header"]["all"]}')
@@ -12464,6 +12747,9 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
     'units': 'the pure functions of the viewer (WaveLens.internal), the VCD reader, the bus decoders, sva.js expressions: a table of cases',
     'readers': 'the page\'s VCD reader against the tools\' on every fixture of tests/unit/vcd (one rule, the same transitions)',
     'lazy_dump': 'a large dump read as it is needed (the VS Code tab): every module at once, the signals shown read, the same rows as the whole text',
+    'window': 'the waves in a window of their own (detach.js): the same view, the time and cursor following both ways, a large VCD\'s File and walk posted',
+    'fst_page': 'an FST in the page (fst.wasm.js, big.js): its header and every answer the CLI\'s to the byte, a window of it, a page without the reader',
+    'big_vcd': 'a large VCD read as it is needed by the page itself (lazyOpen, big.js): the rows of the whole text, the CLI\'s windows, Open…',
     'pageshot': 'tools/pageshot.py: a PNG per view and theme of a page in a headless Chromium, the manifest, a view by key, a view not there',
     'markup': 'markup on the waves: a bookmark lifted under its signal, its label by the circle, {dt} / {cycles} in arrow labels, spans; the SVG the same',
     'bookmark_view': 'going to a bookmark: the rows scrolled as when it was made, its time bookmarkLeft from the left (1–9, ]m, Markers…, the command)',
@@ -12827,6 +13113,9 @@ def main():
         run('bookmark_view', bookmark_view, b, build)
         run('pageshot', pageshot, b, build)
         run('lazy_dump', lazy_dump, b, build)
+        run('big_vcd', big_vcd, b, build)
+        run('window', new_window, b, build)
+        run('fst_page', fst_page, b, build)
         run('readers', readers, b, build)
         run('vscode_config', vscode_config, b, build)
         run('vscode', vscode_tab, b, build)

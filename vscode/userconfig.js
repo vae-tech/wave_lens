@@ -30,6 +30,8 @@
     gapClock: ['string'], cycleClock: ['string'],
     cycleZero: ['number', 'string'],        // ps | a time ('20ns')
     maxHeight: ['string', 'number'],        // '80vh' | px
+    lazyOpen: ['number', 'boolean'],        // MB | false
+    modulesOpen: ['string', 'boolean'],     // 'large' | true | false
   };
   const KIND_SAID = { string: 'a string', boolean: 'true / false', number: 'a number', array: 'a list', object: 'an object {…}' };
   const HEAD = ['// WaveLens: your configuration of the viewer in VS Code (every tab). Saved: checked and applied at once.',

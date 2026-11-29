@@ -145,6 +145,23 @@ Object.assign(WaveView.prototype, {
     this.toast((first ? g.path : `${g.path}: no signal in it or below`) + why);
     return this;
   },
+  // a signal on the waves (the signals pane of Modules): shown (Hide and Only taken off its way), its modules open, selected
+  // and in sight
+  goSignal(r) {
+    if (!r) return this;
+    // a struct (a group of the Modules pane's signals): opened, its first field the one gone to (B-20)
+    if (r.type === 'group') { const i = this.M.rows.indexOf(r); this.collapsed.delete(r.id);
+      return this.goSignal(this.M.rows.slice(i + 1).find(x => x.type === 'sig' && x.anc.includes(r.id))); }
+    const M = this.M; let un = false;
+    for (const p of [...r.anc.map(id => M.groups[id] && M.groups[id].path).filter(Boolean), r.full]) if (this.hiddenRows.delete(p)) un = true;
+    if (un) { this.rowsStale = true; this.saveRows(); }
+    if (this.onlyOn() && !this.shown(r)) {
+      this.only.on = false; this.onlyMemo = null; this.onlyShow(); this.toast(`${r.full} · Only paused to show it (▶ in the bar)`); }
+    r.anc.forEach(id => this.collapsed.delete(id));
+    this.foldTouched = true; this.onlyFix(); this.renderNamesNow();
+    this.select(r); this.centerRow(r);
+    return this;
+  },
   // the Modules panel: open (and the selected signal's module found in it), closed (false), or as it is toggled
   modules(on = !this.mods, locate = false) {
     if (!on) { if (this.mods) this.mods.close(); return this; }
@@ -227,6 +244,7 @@ function panelFrame(p, kind) {
 // once; the right button: a menu of the module. Keys: ↑ ↓ Home End, ← → fold / open (the parent / the first child),
 // Enter go, Space, shift+↑ ↓, / the filter, t the selected signal's module, Esc closes it (a box: cancels it).
 const MOD_H = 22;   // a row of the tree, px (the box and the keys count rows by it)
+const SIG_SHOWN = 500;   // the signals pane draws at most this many (its filter finds the others)
 class Mods {
   constructor(v) {
     this.v = v; this.q = ''; this.fi = 0; this.anchor = null; this.key = ''; this.ac = new AbortController();   // a box's Esc on the document
@@ -238,8 +256,9 @@ class Mods {
     const struct = id => G[id] && (G[id].kind === 'struct' || G[id].kind === 'union');
     for (const r of v.M.rows) {
       if (!((r.type === 'sig' && r.tr) || (r.type === 'group' && struct(r.id))) || r.anc.some(struct)) continue;   // a struct: one signal
-      const up = r.anc.length && this.nodes.get(r.anc[r.anc.length - 1]); if (up) up.own++;
+      const up = r.anc.length && this.nodes.get(r.anc[r.anc.length - 1]); if (up) { up.own++; (up.sigs || (up.sigs = [])).push(r); }
     }
+    this.sq = ''; this.sub = false; this.ssel = new Set(); this.sanchor = null;   // the signals pane: its filter, submodules too, the picked
     const sum = n => (n.all = n.own + n.kids.reduce((s, k) => s + sum(k), 0));
     this.roots = [...this.nodes.values()].filter(n => !n.up); this.roots.forEach(sum);
     this.open = new Set(sc.filter(g => !this.nodes.get(g.id).up || !this.nodes.get(g.id).up.up).map(g => g.id));   // two levels open
@@ -253,10 +272,21 @@ class Mods {
         'title="Only the modules that match (shift+Enter)">Only matches</button><label title="Under Only, your groups keep every signal of them, ' +
         'whatever module it is of (off: only the signals of the modules Only keeps); the setting onlyGroups"><input type="checkbox" class="mgw"> ' +
         'Your groups whole</label></div><div class="ms"></div>' +
-        '<div class="mtr" role="tree" aria-label="modules" aria-multiselectable="true"><div class="mbox" hidden></div><div class="mrows"></div></div>');
+        '<div class="mtr" role="tree" aria-label="modules" aria-multiselectable="true"><div class="mbox" hidden></div><div class="mrows"></div></div>' +
+        '<div class="msg"><div class="msh"><b>Signals</b><span class="msm"></span><label title="The signals of its submodules too">' +
+        '<input type="checkbox" class="msub"> submodules</label></div><input type="search" class="msq" spellcheck="false" autocomplete="off" ' +
+        'placeholder="Filter signals…" aria-label="filter signals" title="As the find: parts of a name, a module before a dot (core1.s3); ↓ into the list">' +
+        '<div class="msl" role="listbox" aria-label="signals" aria-multiselectable="true" tabindex="-1"></div><div class="msb">' +
+        '<button type="button" data-a="sadd" title="The picked signals into your group Picked, at the top of the waves (Enter on the list: go there)">' +
+        'Add to waves</button><button type="button" data-a="sshow" title="The picked signals in the view again, their modules opened">Show</button>' +
+        '<button type="button" data-a="shide" title="The picked signals out of the view (Hidden: N ✕ in the bar brings them back)">Hide</button>' +
+        '<button type="button" data-a="swin" title="A new window of these waves with the picked signals at its top, its time following this one">' +
+        'Window</button>' +
+        '<span class="msn"></span></div></div>');
     v.root.append(el);
     this.tree = el.querySelector('.mtr'); this.rowsEl = el.querySelector('.mrows'); this.box = el.querySelector('.mbox');
     this.qEl = el.querySelector('.mq'); this.stEl = el.querySelector('.ms'); this.gwEl = el.querySelector('.mgw');
+    this.sEl = el.querySelector('.msl'); this.sqEl = el.querySelector('.msq'); this.subEl = el.querySelector('.msub');
     panelPlace(this, 'mods');   // where it was last (its size too), first at the right of the waves (the names stay in sight), under the axis
     this.events(); this.render(true);   // drawn again with the names column (Names.render): Hide, Only, the selection
   }
@@ -279,7 +309,8 @@ class Mods {
   render(force = false) {
     const v = this.v, o = v.only, cur = v.scopeOfRow(v.sel);
     this.gwEl.checked = v.onlyGroups();
-    const key = JSON.stringify([o, [...v.hiddenRows].join('\n'), cur && cur.id, this.q, [...this.open].length, this.openGen || 0, this.fi, this.pv || null]);
+    const key = JSON.stringify([o, [...v.hiddenRows].join('\n'), cur && cur.id, this.q, [...this.open].length, this.openGen || 0, this.fi, this.pv || null,
+      this.sq, this.sub, this.ssel.size, v.M.rows.filter(r => r.lazy).length]);
     if (!force && key === this.key) return;
     this.key = key;
     const L = this.rows = this.list(), { sel, inn, path } = v.onlyIds(), H = v.hiddenRows;
@@ -310,6 +341,61 @@ class Mods {
     this.el.classList.toggle('paused', !!o && !o.on);
     const om = this.el.querySelector('button[data-a=om]'); om.disabled = !this.hits || !this.hits.length;
     om.textContent = this.hits ? `Only matches (${this.hits.length})` : 'Only matches';
+    this.renderSigs();
+  }
+  // The signals pane: the signals of the module of the tree's focused row (its submodules' too: the box), the filter's
+  // matches, at most SIG_SHOWN drawn (the filter finds the rest); a click picks one (ctrl: one more, shift: a run),
+  // Enter or a double click goes to it on the waves; Add to waves puts the picked into your group Picked at the top of the
+  // waves (as a signal is added in GTKWave), Show / Hide take them into the view and out of it.
+  sigList() {
+    const nd = this.rows[this.fi] && this.rows[this.fi][0]; if (!nd) return { nd: null, all: [] };
+    const all = this.sub ? (function walk(n) { return (n.sigs || []).concat(...n.kids.map(walk)); })(nd) : (nd.sigs || []);
+    const terms = this.sq.trim().split(/\s+/).filter(Boolean);
+    return { nd, all: terms.length ? all.filter(r => findRow(r, terms, this.v.M)) : all };
+  }
+  renderSigs() {
+    const v = this.v, { nd, all } = this.sigList(), H = v.hiddenRows, shown = all.slice(0, SIG_SHOWN);
+    this.sigs = shown;
+    for (const r of [...this.ssel]) if (!all.includes(r)) this.ssel.delete(r);
+    // another list (the filter, the module, submodules too): the anchor of shift and the place of ↑ ↓ start again (B-19)
+    const key = `${nd ? nd.g.id : ''}\n${this.sq}\n${this.sub}`;
+    if (key !== this.sKey) { this.sKey = key; this.sanchor = null; this.si = null; }
+    this.el.querySelector('.msm').textContent = nd ? nd.g.path : '';
+    const hid = r => H.has(r.full) || r.anc.some(id => H.has((v.M.groups[id] || {}).path));
+    this.sEl.innerHTML = shown.map((r, i) => {
+      const w = r.width > 1 ? ` [${r.width - 1}:0]` : '', rel = nd && r.anc[r.anc.length - 1] !== nd.g.id ? r.full.slice(nd.g.path.length + 1) : r.name;
+      const st = r.lazy ? ' · not read yet' : r.sum ? ' · busy: a summary, exact when zoomed in' : '';
+      return `<div class="msr${this.ssel.has(r) ? ' on' : ''}${hid(r) ? ' hid' : ''}${r.lazy ? ' lz' : ''}" role="option" data-i="${i}" ` +
+        `aria-selected="${this.ssel.has(r)}" title="${esc(r.full + w + st + (hid(r) ? ' · hidden' : ''))}"><span class="nm">${esc(rel)}</span>` +
+        `<span class="ct">${esc(w.trim())}</span></div>`;
+    }).join('') + (all.length > shown.length ? `<div class="msx">${all.length - shown.length} more: the filter narrows them</div>` : '') +
+      (nd && !all.length ? `<div class="msx">${this.sq.trim() ? 'no signal matches' : 'no signal of its own' + (nd.kids.length ? ': submodules' : '')}` +
+        '</div>' : '');
+    const n = this.ssel.size;
+    this.el.querySelector('.msn').textContent = n ? `${n} picked` : `${all.length} signal${all.length === 1 ? '' : 's'}`;
+    for (const a of ['sadd', 'sshow', 'shide', 'swin']) this.el.querySelector(`button[data-a=${a}]`).disabled = !n;
+  }
+  pickSig(i, e) {   // a click on a signal of the pane: it alone, one more (ctrl), a run (shift)
+    const r = this.sigs[i]; if (!r) return;
+    if (e && (e.ctrlKey || e.metaKey)) { if (this.ssel.has(r)) this.ssel.delete(r); else this.ssel.add(r); this.sanchor = i; }
+    else if (e && e.shiftKey && this.sanchor != null) { this.ssel = new Set(this.sigs.slice(Math.min(this.sanchor, i), Math.max(this.sanchor, i) + 1)); }
+    else { this.ssel = new Set([r]); this.sanchor = i; }
+    this.si = i; this.renderSigs();
+    this.sEl.querySelector(`.msr[data-i="${i}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
+  async sigAct(a) {   // the picked signals: into Picked, shown, hidden (the viewer's commands: undo takes them back)
+    const v = this.v, ps = [...this.ssel].map(r => r.full); if (!ps.length) return;
+    if (a === 'sadd') {
+      const [r] = await v.run([{ op: 'group', name: 'Picked', add: ps, move: 'top' }]);
+      if (r && r.error) { v.toast(r.error); return; }
+      v.toast(`Picked: ${r.signals} signal${r.signals === 1 ? '' : 's'}, at the top of the waves`);
+      const g = v.M.rows.find(x => x.user && x.name === 'Picked'); if (g) v.centerRow(g);
+    } else {
+      const [r] = await v.run([{ op: a === 'sshow' ? 'show' : 'hide', signals: ps }]);
+      if (r && r.error) { v.toast(r.error); return; }
+      if (a === 'sshow') v.goSignal([...this.ssel][0]); else v.toast(`${ps.length} hidden (Hidden ✕ in the bar: back)`);
+    }
+    this.render(true);
   }
   rowAt(i) { return this.rowsEl.querySelector(`.mn[data-i="${i}"]`); }
   focusRow(i = this.fi) {
@@ -359,6 +445,30 @@ class Mods {
       else if (a === 'ox') { v.setOnly(null); v.toast('Only: every module again'); }
     });
     this.qEl.addEventListener('input', () => { this.q = this.qEl.value; this.fi = 0; this.render(); });
+    el.addEventListener('click', e => {
+      const b = e.target.closest('button[data-a]'); if (!b) return;
+      if (/^s(add|show|hide)$/.test(b.dataset.a)) this.sigAct(b.dataset.a); else if (b.dataset.a === 'swin') v.openWindow([...this.ssel]); });
+    this.sqEl.addEventListener('input', () => { this.sq = this.sqEl.value; this.ssel.clear(); this.render(); });
+    this.sqEl.addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') { e.preventDefault(); this.pickSig(0); this.sEl.focus(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation();
+        if (this.sqEl.value) { this.sqEl.value = this.sq = ''; this.render(); } else this.close(); }
+    });
+    this.subEl.addEventListener('change', () => { this.sub = this.subEl.checked; this.ssel.clear(); this.render(); });
+    this.sEl.addEventListener('mousedown', e => {
+      const r = e.target.closest('.msr'); if (!r) return; e.preventDefault(); this.sEl.focus(); this.pickSig(+r.dataset.i, e); });
+    this.sEl.addEventListener('dblclick', e => { const r = e.target.closest('.msr'); if (r) v.goSignal(this.sigs[+r.dataset.i]); });
+    this.sEl.addEventListener('keydown', e => {
+      const n = this.sigs.length, i = this.si ?? -1;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation();
+        const j = Math.min(Math.max(i + (e.key === 'ArrowDown' ? 1 : -1), 0), n - 1);
+        if (j >= 0) this.pickSig(j, e.shiftKey ? { shiftKey: true } : null); }
+      else if (e.key === 'Enter' && this.sigs[i]) { e.preventDefault(); e.stopPropagation(); v.goSignal(this.sigs[i]); }
+      else if (e.key === 'a' && !e.ctrlKey && !e.metaKey && this.ssel.size) { e.preventDefault(); e.stopPropagation(); this.sigAct('sadd'); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation();
+        if (this.ssel.size) { this.ssel.clear(); this.renderSigs(); } else this.close(); }
+      else if (e.key === '/') { e.preventDefault(); e.stopPropagation(); this.sqEl.focus(); }
+    });
     this.gwEl.addEventListener('change', () => { v.setOnly({ groups: this.gwEl.checked });
       v.toast(this.gwEl.checked ? 'Only: your groups whole, every signal of them' : 'Only: your groups keep the signals of the modules Only keeps'); });
     this.qEl.addEventListener('keydown', e => {

@@ -92,6 +92,11 @@ sva/                    Cargo workspace (make sva-build / sva-test / sva-bless /
                         through wellen); sva report RESULTS.json...; src/vcd.rs, fst.rs, diff.rs: sva vcd, fst, diff; tests/
   wasm/                 sva-wasm: cdylib, C ABI — sva_alloc / sva_run / sva_result_len / sva_free, JSON in and out
   wasm/pack.py          the module for pages: wavelens/sva.wasm.js (deflate-raw + base64), written by make sva-build
+                        (--var: another module, wavelens/fst.wasm.js)
+  fstpart/              the FST parts of sva vcd over any reader (--header, --counts, --codes and its window, a cut,
+                        frame_at): the CLI's and the page's
+  fstwasm/              sva-fstwasm: cdylib, C ABI — fst_header / fst_codes over a File the page reads (env.fst_read),
+                        wavelens/fst.wasm.js (big.js: an FST in a page, read as it is needed)
   spike/                the stage-3 property, the demo properties, the spike page and its generator
   bench/                the performance checks of docs/sva/ENGINE.md (test_stream_video's arbiter, the page bench)
 tests/sva/              the corpus: one file per group of constructs and per protocol, err_*.sv, golden/;

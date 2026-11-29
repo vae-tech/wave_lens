@@ -276,13 +276,16 @@ endif
 CARGO := CARGO_TARGET_DIR=$(B)/sva-target cargo
 SVA_BIN  = $(B)/sva-target/release/sva
 SVA_WASM = $(B)/sva-target/wasm32-unknown-unknown/wasm/sva_wasm.wasm
+FST_WASM = $(B)/sva-target/wasm32-unknown-unknown/wasm/sva_fstwasm.wasm
 SVA_OPT  = $(if $(wildcard $(SVA_BIN)),--sva-bin $(SVA_BIN))   # mkhtml: "sva" / "bind" of a config through the CLI when built
 
 sva-build:
 	cd sva && $(CARGO) build --release -p sva-cli
 	cd sva && $(CARGO) build --profile wasm -p sva-wasm --target wasm32-unknown-unknown
+	cd sva && $(CARGO) build --profile wasm -p sva-fstwasm --target wasm32-unknown-unknown   # apart: one build would unify the features of what they share, sva.wasm.js another
 	$(PY) sva/wasm/pack.py $(SVA_WASM) wavelens/sva.wasm.js
-	@ls -l $(SVA_BIN) $(SVA_WASM) wavelens/sva.wasm.js
+	$(PY) sva/wasm/pack.py $(FST_WASM) wavelens/fst.wasm.js --var WAVELENS_FST_WASM --what 'the FST reader of sva vcd (sva/fstwasm)'
+	@ls -l $(SVA_BIN) $(SVA_WASM) wavelens/sva.wasm.js $(FST_WASM) wavelens/fst.wasm.js
 
 # The prebuilt CLI for a clone without Rust, committed and rebuilt in the commit of an engine change (as
 # wavelens/sva.wasm.js): Linux static (musl: any distribution), Windows through mingw-w64 (only Windows' own DLLs);
@@ -450,9 +453,10 @@ unit:
 # (WAVELENS_STRICT: a missing dump fails, not skipped), smoke --strict
 check:
 	$(PY) tools/wavelenscat.py --check
-	@mkdir -p $(B) && cp wavelens/sva.wasm.js $(B)/sva.wasm.js.committed
+	@mkdir -p $(B) && cp wavelens/sva.wasm.js $(B)/sva.wasm.js.committed && cp wavelens/fst.wasm.js $(B)/fst.wasm.js.committed
 	$(MAKE) sva-build
 	@cmp -s $(B)/sva.wasm.js.committed wavelens/sva.wasm.js || { echo 'check: wavelens/sva.wasm.js is not the build of sva/: commit the one sva-build wrote'; exit 1; }
+	@cmp -s $(B)/fst.wasm.js.committed wavelens/fst.wasm.js || { echo 'check: wavelens/fst.wasm.js is not the build of sva/: commit the one sva-build wrote'; exit 1; }
 	$(MAKE) examples cocotb demo demo-fst sva-spike html vsix
 	$(MAKE) sva-test WAVELENS_STRICT=1
 	$(MAKE) unit WAVELENS_STRICT=1

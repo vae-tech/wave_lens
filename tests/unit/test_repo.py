@@ -258,6 +258,13 @@ class Docs(unittest.TestCase):
     def test_no_version_in_prose(self):   # review 0.31 D8: a number of now is wrong by the next release
         self.assertEqual(re.findall(r'\(\d+\.\d+ now', read('docs', 'DEVELOPMENT.md')), [])
 
+    def test_no_local_path_in_the_docs_data(self):
+        """the data of the docs' pages (make demo) are published on the site: no path of the machine that built them (an
+        assertion's file was written with its absolute path by sva eval, svabuild keeps its name)"""
+        for f in sorted(os.listdir(os.path.join(H.ROOT, 'docs'))):
+            if f.endswith('_waves.js'):
+                self.assertEqual(re.findall(r'"(/(?:mnt|home|Users|tmp)/[^"]*|[A-Za-z]:\\\\[^"]*)"', read('docs', f))[:3], [], f'docs/{f}')
+
     def test_site_root(self):
         """index.html at the top, the site's root (GitHub Pages from the repository): it sends the reader to the guides'
         index, which opens with the live example, by the meta refresh and the script alike; every link of it is there."""

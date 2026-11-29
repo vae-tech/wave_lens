@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 sva-core = { path = "../core" }
+sva-fstpart = { path = "../fstpart" }   # the FST parts of sva vcd, shared with the page (sva/fstwasm)
 wellen = "0.25"
 fst-reader = "0.17"   # `sva vcd` of an FST: the names and the end time as fstapi gives them (wellen merges bit selects)
 serde_json = "1"

@@ -9,7 +9,8 @@ WaveLens is [USAGE.md](USAGE.md).
 wavelens/                     what a page needs, nothing else
   wavelens.js / wavelens.css  framework (one <script> + one <link>); wavelens.js is made by make wavelens from src/
   src/                        model.js (settings, sorting, find, time, values, the parser), vcd.js (a VCD read in the
-                              page), paint.js (the two painters
+                              page), big.js (a large VCD read as it is needed by the page: its pieces, the sva CLI's
+                              answers made of the File), paint.js (the two painters
                               and what they draw), bar.js (the bar: Bar, tooltips, help), names.js (the names column Names, the lists Notes), view.js (WaveView), menu.js (its menus), look.js (what it keeps in this browser, gaps, cycles, where the bar's groups go), arrange.js (arranging the bar: the mode, the drag, the dialog), warp.js (the gaps on the waves: time ↔ screen, its frame and painting), edit.js (the
                               viewer's commands view.run, your groups and markers, undo, Save page, the live link),
                               diff.js (a second dump compared: bands, A / B / overlay), modules.js (the Modules panel and Only), fsm.js (the
@@ -17,6 +18,8 @@ wavelens/                     what a page needs, nothing else
                               host is VS Code's), log.js (the log under the viewer), svg.js
                               (WaveSVG), boot.js (themes, configure, upgrade, exports): one scope, in this order
   wavelens.config.js          global settings file (all keys, with defaults), loaded before wavelens.js
+  fst.wasm.js                 the FST reader of sva vcd as WebAssembly (sva/fstwasm; generated, make sva-build): an FST
+                              opened in a page that has it (viewer.html), read as it is needed (src/big.js)
   sva.js, sva.wasm.js         assertions and expressions in the page: their panels, binding, evaluation, marks, the search of the assertions
                               (svaQuery; its twin of the errors: viewedit.py sva_query_errors); the engine (generated, make sva-build)
   bus.js                      bus transactions: ports found by their names, decoders (AXI, AXI-Stream, APB, AHB, Avalon, Wishbone, OBI), rows
@@ -124,7 +127,7 @@ make guide-shots            # tests/guide_shots.py: docs/guides/img/*.png (after
 make guide-shots-check      # the same into BUILD/guide-img, compared with docs/guides/img by tests/pngdiff.py (vscode-fsm.png made by hand: skipped; ONLY=: those guides' only); not in make check
 make vsix                   # tools/mkvsix.py: BUILD/wavelens.vsix, its copy wavelens-<version>.vsix (the extension, the viewer, the static sva); make check builds it
 make vscode-e2e             # tests/vscode_e2e.py: the extension in a real VS Code (INSTALLED: python3 tests/vscode_e2e.py --installed)
-make sva-build              # the SVA engine (needs cargo + the wasm32 target): the sva CLI, wavelens/sva.wasm.js
+make sva-build              # the SVA engine (needs cargo + the wasm32 target): the sva CLI, wavelens/sva.wasm.js, wavelens/fst.wasm.js
 make dist                   # the CLI: bin/linux-x86_64/sva (musl, static) + bin/windows-x86_64/sva.exe (mingw-w64), then bin/wavelens.vsix with both (all committed)
 make sva-test               # the SVA engine: unit tests, the corpus tests/sva (third_party too), the JSON schema, the CLI
 make sva-bless              # rewrite tests/sva/golden/*.txt after a reviewed change of the parser output

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WaveLens guides</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="../../wavelens/wavelens.css">
 <link rel="stylesheet" href="guide.css">
 <style>
@@ -32,7 +32,7 @@
 <div class="page">
 <main>
 <header class="hero">
-  <div class="kicker">WaveLens 0.69</div>
+  <div class="kicker">WaveLens 0.70</div>
   <h1>WaveLens</h1>
   <p class="lead">A simulator dump (VCD or FST) or a <a href="https://wavedrom.com">WaveDrom</a> diagram as one
     self-contained HTML page: an interactive wave viewer, bus transactions, SystemVerilog assertions checked over the waves,
@@ -58,7 +58,10 @@
     works, every cut marked on the axis.</li>
 </ul>
 <div class="live"><div data-wave="AXI4_WAVES.system" data-theme="light" id="axi4"></div></div>
-<p class="go"><a href="../axi4.html">The example on a page of its own</a> (with its checks' source) ·
+<p class="go"><b><a href="../../wavelens/viewer.html">Open your own dump</a></b> — a VCD or an FST of any size, read where it is
+  (nothing is uploaded): its modules at once, each signal read when you open it; your assertions with
+  <span class="ui">SVA → Load file…</span> ·
+  <a href="../axi4.html">the example on a page of its own</a> (with its checks' source) ·
   how it is made: <a href="../../examples/axi4/README.md">examples/axi4</a> · your own dump: <a href="pages.html">From a dump
   to a page</a></p>
 </section>
@@ -109,8 +112,8 @@
     <h3>14 · Runs: keep, browse, compare, slice</h3>
     <p>VS Code's Runs panel: the dumps of runs before kept with a name, tags and a comment, shown in the tab, compared over the window in sight, a piece of the waves kept as a slice.</p></div></a>
   <a class="card" href="large.html"><img src="img/large-summary.png" alt="" loading="lazy"><div>
-    <h3>15 · Large dumps in VS Code</h3>
-    <p>A dump of gigabytes in the tab: every module and signal at once, busy signals as a summary and exact when zoomed in, what needs a signal whole, assertions by the CLI, the sva program.</p></div></a>
+    <h3>15 · Large dumps in VS Code and in a browser</h3>
+    <p>A dump of gigabytes in the tab or in a page (<code>lazyOpen</code>): every module and signal at once, busy signals as a summary and exact when zoomed in, what needs a signal whole, assertions by the CLI, the sva program.</p></div></a>
   <a class="card" href="keys.html"><img src="img/viewer-keys.png" alt="" loading="lazy"><div>
     <h3>16 · Keys, menus and the bar</h3>
     <p>Where the keys go, the box after g z y [ ], the right button's menu, File ▾ and ⚙ ▾, arranging the bar, your own keys, another layout, VS Code, the table of them all.</p></div></a>
@@ -128,7 +131,7 @@
   <li>Your dumps are on a server or in WSL and you work in VS Code: <a href="vscode.html">VS Code</a>.</li>
   <li>You run the same test again and again and want to see what changed since a good run: <a href="runs.html">Runs</a>.</li>
   <li>You want the keys and menus in one place: <a href="keys.html">Keys, menus and the bar</a>.</li>
-  <li>Your dumps are hundreds of megabytes or more: <a href="large.html">Large dumps in VS Code</a>.</li>
+  <li>Your dumps are hundreds of megabytes or more: <a href="large.html">Large dumps in VS Code and in a browser</a>.</li>
   <li>You write documentation with timing diagrams: <a href="wavedrom.html">WaveDrom</a>.</li>
   <li>You mark up pages from a script or a CI job: <a href="commands.html">Commands and scripts</a>.</li>
   <li>You test with cocotb and want each test on the waves: <a href="cocotb.html">cocotb tests</a>.</li>
@@ -140,7 +143,7 @@
   (<code>tests/guide_shots.py</code>) from the examples' pages; the VS Code one by <code>make vscode-e2e</code>.</p>
 </main>
 </div>
-<footer>WaveLens 0.69 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
+<footer>WaveLens 0.70 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
 <script src="../../wavelens/wavelens.config.js"></script>
 <script src="../../wavelens/wavelens.js"></script>
 <script src="../../wavelens/sva.wasm.js"></script>
