@@ -2619,20 +2619,36 @@ function fillRow(row, res) {
   const r0 = G.WaveLens.parse({ signal: [{ name: row.name, tv, width: w }] }).rows.find(r => r.type === 'sig');
   Object.assign(row, { tr: r0.tr, gaps: r0.gaps, width: r0.width, tv: true });
 }
-// An item of the list as a config, a saved state or the expr command gives it -> {text, scope, label, color, on, row, mark, gap}.
-// A text alone (or an object without "row") draws its row, as "exprs" always did; new ones here say row: false. gap: the
-// waves cut to its matches, with the others' that have it.
+// An item of the list as a config, a saved state or the expr command gives it -> {text, scope, label, color, on, row, mark, gap,
+// measure, count}. A text alone (or an object without "row") draws its row, as "exprs" always did; new ones here say row: false.
+// gap: the waves cut to its matches, with the others' that have it. measure, count: below (its measures).
 const MARK_KINDS = ['band', 'line', 'strip'];
+// Its measures: an arrow from each match to the next one's start ("next") or over each match ("each"), in a lane of its own over
+// its row ƒ, with the time between its ends and, with count, how many edges of another signal fall in it — rise, fall, edge (either)
+// or change (a bus: its changes), counted in (start, end]. The times are the dump's: the gaps cut the arrow as they cut the
+// waves, never its time or its count. count: "clk", "clk:fall" or {signal, edge}; its edge left out: rise of a bit, change of a bus.
+const MEASURE_KINDS = ['next', 'each'], COUNT_EDGES = ['rise', 'fall', 'edge', 'change'];
+const EDGE_MARK = { rise: '↑', fall: '↓', edge: '↕', change: '×' };
+function countNorm(c) {
+  if (c == null || c === '' || c === false) return null;
+  if (typeof c === 'string') {
+    const m = /^\s*(.*?)\s*(?::\s*(rise|fall|edge|change))?\s*$/.exec(c); return m[1] ? { signal: m[1], edge: m[2] || null } : null;
+  }
+  if (typeof c === 'object' && !Array.isArray(c) && c.signal) return { signal: String(c.signal).trim(), edge: COUNT_EDGES.includes(c.edge) ? c.edge : null };
+  return null;
+}
+const measureNorm = m => (MEASURE_KINDS.includes(m) ? m : m === true ? 'next' : null);
 const exprText = t => String(t == null ? '' : t).trim().replace(/[;\s]+$/, '');
 function exprNorm(x) {
   const o = typeof x === 'string' ? { expr: x } : x || {}, color = o.color && U.colorOk ? U.colorOk(o.color) : o.color;
   return { text: exprText(o.expr ?? o.text), scope: o.scope || '', label: o.label != null ? String(o.label) : '', color: color || null, on: o.on !== false,
-    row: o.row !== false, mark: MARK_KINDS.includes(o.mark) ? o.mark : 'band', gap: !!o.gap };
+    row: o.row !== false, mark: MARK_KINDS.includes(o.mark) ? o.mark : 'band', gap: !!o.gap, measure: measureNorm(o.measure), count: countNorm(o.count) };
 }
 // …and back, what is as the defaults left out: a text alone when nothing else is said (tools/viewedit.py expr_json)
 function exprJSON(x) {
   const o = Object.fromEntries(Object.entries({ expr: x.text, scope: x.scope, label: x.label, color: x.color, on: x.on ? null : false,
-    row: x.row ? null : false, mark: x.mark === 'band' ? null : x.mark, gap: x.gap ? true : null }).filter(([, v]) => v != null && v !== ''));
+    row: x.row ? null : false, mark: x.mark === 'band' ? null : x.mark, gap: x.gap ? true : null, measure: x.measure || null,
+    count: x.count ? (x.count.edge ? { signal: x.count.signal, edge: x.count.edge } : x.count.signal) : null }).filter(([, v]) => v != null && v !== ''));
   return Object.keys(o).length === 1 ? x.text : o;
 }
 const exprLine = x => x.text.replace(/\s+/g, ' ');
@@ -2647,6 +2663,99 @@ const exprKeeps = list => U.mergeSpans(list.flatMap(x => (x.gap && x.res && x.re
 // a line with ✂ that has something to keep: its matches, or its value not come yet (an error, never true: the gaps were forced on
 // and cut nothing, not a word; review 2026-11-23 B-07)
 const exprCuts = x => x.gap && !(x.res && (x.res.err || !(x.res.spans && x.res.spans.length)));
+// the signal a count names: from the expression's module up to the top, as its own names, else a name or the end of a path (of
+// several the one nearest the top) -> its row; none, or more than one: an error
+function countRow(M, scope, name) {
+  const n = String(name || '').trim(); if (!n) throw new Error('count: the signal whose edges it counts (clk, clk:fall)');
+  const pool = M.rows.filter(r => r.type === 'sig' && r.tr && !r.same && !r.x);
+  const paths = r => [r.full, r.src && r.src.path, r.src && r.src.abs].filter(Boolean);
+  const at = p => pool.find(r => paths(r).includes(p));
+  for (let s = scope || ''; ; s = parent(s)) { const r = at(s ? s + '.' + n : n); if (r) return r; if (!s) break; }
+  let hit = pool.filter(r => r.name === n || paths(r).some(p => p.endsWith('.' + n)));
+  if (hit.length > 1) { const d = r => r.full.split('.').length, top = Math.min(...hit.map(d)); hit = hit.filter(r => d(r) === top); }
+  if (hit.length === 1) return hit[0];
+  if (hit.length) throw new Error(`count: "${n}" is more than one signal: ${hit.slice(0, 4).map(r => r.full).join(', ')} — give more of its path`);
+  throw new Error(`count: no signal "${n}"`);
+}
+// the edge it counts on that row: given, else rise of a bit and change of a bus (a bus has no rise)
+function countEdge(r, e) {
+  const w = r.width || 1, k = e || (w > 1 ? 'change' : 'rise');
+  if (!COUNT_EDGES.includes(k)) throw new Error(`count: the edge is ${COUNT_EDGES.join(', ')}, not ${JSON.stringify(e)}`);
+  if (w > 1 && k !== 'change') throw new Error(`count: ${r.name} is a bus (${w} bits): it counts its changes (change), not ${k}`);
+  return k;
+}
+// the times of a row's edges of a kind (after its first value), kept by its changes
+const EDGE_TIMES = new WeakMap();
+function edgeTimes(r, kind) {
+  let m = EDGE_TIMES.get(r.tr); if (!m) EDGE_TIMES.set(r.tr, (m = new Map()));
+  if (!m.has(kind)) {
+    const out = [], ed = kind === 'rise' ? 'posedge' : kind === 'fall' ? 'negedge' : 'edge', val = o => o.raw ?? o.hex ?? o.v;
+    for (let i = 1; i < r.tr.length; i++) {
+      const p = r.tr[i - 1], o = r.tr[i];
+      if (kind === 'change' ? o.k !== p.k || (o.k === '=' && val(o) !== val(p)) : U.isEdge(ed, p.k, o.k)) out.push(o.t);
+    }
+    m.set(kind, out);
+  }
+  return m.get(kind);
+}
+// how many of the sorted times ts fall in (a, b]
+function countIn(ts, a, b) {
+  const le = t => { let lo = 0, hi = ts.length; while (lo < hi) { const k = (lo + hi) >> 1; if (ts[k] <= t) lo = k + 1; else hi = k; } return lo; };
+  return le(b) - le(a);
+}
+// an expression's measures over model M -> {iv: [[from, to, count | null]], row, edge, err, stat} | null (no measure, no value yet);
+// count null: the row not read (a large dump) or the count's error (err)
+function measureOf(M, x) {
+  const r = x.res; if (!x.measure || !r || r.err || !r.spans) return null;
+  const S = r.spans, iv = x.measure === 'each' ? S.map(([a, b]) => [a, b]) : S.slice(1).map((q, i) => [S[i][0], q[0]]);
+  const o = { iv, row: null, edge: null, err: null };
+  if (x.count) {
+    try { o.row = countRow(M, x.scope, x.count.signal); o.edge = countEdge(o.row, x.count.edge); } catch (e) { o.err = e.message; o.row = null; }
+    const q = o.row && (o.row.dupOf || o.row.of || o.row), ts = o.row && !o.row.lazy && !(q && q.part) ? edgeTimes(o.row, o.edge) : null;
+    for (const v of iv) v.push(ts ? countIn(ts, v[0], v[1]) : null);
+  }
+  const min = a => (a.length ? a.reduce((p, q) => Math.min(p, q)) : null), max = a => (a.length ? a.reduce((p, q) => Math.max(p, q)) : null);
+  const d = iv.map(([a, b]) => b - a), c = o.row ? iv.map(v => v[2]).filter(n => n != null) : [];
+  o.stat = { n: iv.length, min: min(d), max: max(d), mean: d.length ? d.reduce((p, q) => p + q, 0) / d.length : null };
+  if (c.length) o.stat.count = { min: min(c), max: max(c), total: c.reduce((p, q) => p + q, 0) };
+  return o;
+}
+// the lane over its row ƒ its arrows are drawn in
+const measureLane = x => 'xm:' + x.text;
+// an arrow's texts, the longest first: its time ("3T" on waves without time) and the count with its edge and signal ("?": not read
+// yet), then shorter ones for a short arrow (the count without the name, the time alone)
+function measureLabels(timed, x, m, v) {
+  const dt = v[1] - v[0], t = timed ? G.WaveLens.fmtExact(dt) : (Math.round(dt * 1000) / 1000) + 'T';
+  if (!x.count) return [t];
+  const n = v[2] == null ? '?' : v[2], e = m.row ? EDGE_MARK[m.edge] : '';
+  return [`${t} · ${n}${e}${m.row ? m.row.name : ''}`, `${t} · ${n}${e}`, `${n}${e}`];
+}
+// its arrows, as an overlay of its row ƒ: in the lane over it (else along the row's top), from each start to each end in sight
+// through the gaps as the waves are cut, a head at an end in sight, the text in the middle where it fits (st: the list's
+// state — meas(x), color(x), timed, laneH)
+function measurePaint(r, st) {
+  return (P, o) => {
+    const x = r.x, m = x && st.meas ? st.meas(x) : null, q = o.pos.get(r); if (!m || !m.iv.length || !q) return;
+    const LH = st.laneH || 16, id = measureLane(x); let y = null;
+    for (const p of o.pos.values()) {
+      if (p.row.type === 'lane' && Math.abs(p.y + p.h - q.y) < 1) { const k = p.row.ids.indexOf(id); if (k >= 0) y = p.y + LH * k + LH / 2; }
+    }
+    if (y == null) y = q.y + 5;
+    const c = (st.color && st.color(x)) || 'acc', { X, tA, tB } = o, iv = m.iv;
+    const head = (hx, s) => P.path([['M', hx, y], ['L', hx + s * 6, y - 3], ['L', hx + s * 6, y + 3], ['Z']], { fill: c });
+    let lo = 0, hi = iv.length; while (lo < hi) { const k = (lo + hi) >> 1; if (iv[k][1] < tA) lo = k + 1; else hi = k; }   // the first that ends in sight
+    for (let k = lo, n = 0; k < iv.length && iv[k][0] <= tB && n < 4000; k++) {
+      const v = iv[k], a = Math.max(v[0], tA), b = Math.min(v[1], tB), p = X(a), e = X(b); if (e - p < 2) continue;
+      n++;
+      P.path([['M', p, y], ['L', e, y]], { stroke: c, w: 1 });
+      if (v[0] >= tA) { P.path([['M', p, y - 4], ['L', p, y + 4]], { stroke: c, w: 1 }); if (e - p > 14) head(p, 1); }
+      if (v[1] <= tB) { P.path([['M', e, y - 4], ['L', e, y + 4]], { stroke: c, w: 1 }); if (e - p > 14) head(e, -1); }
+      const room = e - p - (e - p > 14 ? 16 : 2), label = measureLabels(st.timed, x, m, v).find(t => P.measure(t, { size: 10 }) + 6 < room);
+      if (label) { const w = P.measure(label, { size: 10 }) + 6, xm = (p + e) / 2; P.rect(xm - w / 2, y - 6, w, 12, 'panel');
+        P.text(xm, y, label, { size: 10, fill: c, anchor: 'middle' }); }
+    }
+  };
+}
 // rows of a list of expressions under one group ("ƒ expressions"); st keeps the row objects between calls
 function exprRows(st, all, base = { anc: [], depth: 0 }) {
   const list = all.filter(x => x.row);
@@ -2660,13 +2769,14 @@ function exprRows(st, all, base = { anc: [], depth: 0 }) {
     st.rows.set(x, r);
     const err = x.res && x.res.err;
     if (x.res && !err && r.res !== x.res) { fillRow(r, x.res); r.res = x.res; }
+    r.overlay = x.measure ? r.mo || (r.mo = measurePaint(r, st)) : null;   // its measures: arrows in the lane over it
     return Object.assign(r, { anc: base.anc.concat(g.id), depth: base.depth + 1, name: `ƒ ${x.label || exprLine(x)}${err ? '  ⚠ ' + err : ''}`,
       full: `ƒ ${x.text}`, cls: 'sva-expr' + (err ? ' bad' : ''), stroke: x.color || undefined, title:
         `${x.res && x.res.text ? x.res.text : x.text}${x.scope ? '\nnames from ' + x.scope + ' up' : ''}${err ? '\n' + err : ''}` });
   });
   return [g, ...rows];
 }
-SVA.expressions = { splitClock, valueOf, matches, tvValue, stretches, spanStat, norm: exprNorm, json: exprJSON };
+SVA.expressions = { splitClock, valueOf, matches, tvValue, stretches, spanStat, norm: exprNorm, json: exprJSON, measure: measureOf, countRow };
 
 /* ---------------- expressions in a viewer: the list, the editor, the marks, the commands ---------------- */
 // The panel under the bar, as the assertions': a line per expression (its marks on or off, colour, label, text, what it
@@ -2700,6 +2810,10 @@ class Exprs {
     // the rows ƒ; a bus of them in the radix and the plot this browser keeps for it (the menu, expr radix / analog), as a signal's
     if (v.extraRows) v.extraRows.push(grp => (grp ? [] : exprRows(this.st, this.list).map(r => this.look(r))));
     v.extraMarks.push(() => exprMarks(this.list, this.cur));
+    // its measures: what the arrows over a row ƒ draw (exprRows' overlay), and the lane each takes over its row
+    Object.assign(this.st, { meas: x => this.meas(x), color: x => this.color(x), timed: v.M.timed, laneH: v.S.laneHeight });
+    if (v.extraLanes) v.extraLanes.push(() => this.list.filter(x => x.measure && x.row && x.res && !x.res.err)
+      .map(x => ({ row: this.st.rows && this.st.rows.get(x), lane: measureLane(x) })).filter(o => o.row));
     v.extraKeep = { by: () => this.list.flatMap((x, i) => (exprCuts(x) ? [i + 1] : [])), spans: () => this.keeps(),
       off: (cut, quiet) => this.noGaps(cut, quiet) };
     if (v.extraState) v.extraState.push({ key: 'exprs', get: () => this.json(), set: l => this.setList(l), undo: true });
@@ -2739,6 +2853,7 @@ class Exprs {
   }
   // the settings changed: the names read otherwise (the prefixes), or only what the gaps leave
   settings() {
+    this.st.laneH = this.v.S.laneHeight;
     const names = (this.v.sortIgnore || []).join();
     if (names !== this.names) { this.names = names; this.again(); } else { this.cutText(); if (!this.el.hidden) this.render(); }   // (the library)
   }
@@ -2807,6 +2922,33 @@ class Exprs {
       (s.n > 1 ? ` · last ${v.when(s.last)} · ${this.dur(s.min)} … ${this.dur(s.max)} long` : ` · ${this.dur(s.max)} long`);
   }
   place(x) { const n = x.res && x.res.stat ? x.res.stat.n : 0; return x.k != null && n ? `${x.k + 1}/${n}` : n ? `${n}` : ''; }
+  // its measures (measureOf), kept until its value, its measure, its count or the counted row's changes change; a large dump: the
+  // counted signal read whole first (the counts "?" meanwhile)
+  meas(x) {
+    if (!x.measure || !x.res || x.res.err) return null;
+    const key = [x.res, x.measure, x.count && x.count.signal, x.count && x.count.edge, this.v.M], c = x.mc;
+    if (c && c.key.every((k, i) => k === key[i]) && (!c.m || !c.m.row || c.tr === c.m.row.tr)) return c.m;
+    const m = measureOf(this.v.M, x), r = m && m.row;
+    if (r && r.lazy && this.v.lazy && !this.reading) {
+      this.reading = this.v.needWhole([r], 'a count').catch(() => {}).then(() => { this.reading = null; this.render(); this.redraw(); });
+    }
+    x.mc = { key, m, tr: r ? r.tr : null };
+    return m;
+  }
+  // its measures in words, under its line: how many, the shortest, the longest and the mean, the count's
+  measured(x) {
+    const m = this.meas(x); if (!m) return '';
+    const s = m.stat, cnt = m.row && s.count ? ` · ${EDGE_MARK[m.edge]}${m.row.name} ${s.count.min} … ${s.count.max}` +
+      ` (${s.count.total} in all)` : m.row ? ` · ${EDGE_MARK[m.edge]}${m.row.name} ?` : '';
+    const what = x.measure === 'next' ? 'to the next match' : 'each match';
+    if (!s.n) return `⟷ ${what}: none (${x.measure === 'next' ? 'fewer than two matches' : 'no match'})${m.err ? ' · ⚠ ' + m.err : ''}`;
+    return `⟷ ${what}: ${s.n} · ${this.dur(s.min)} … ${this.dur(s.max)}, mean ${this.dur(Math.round(s.mean))}${cnt}${m.err ? ' · ⚠ ' + m.err : ''}`;
+  }
+  // its measure on or off from the line (on: to the next match; its row drawn, the arrows are over it)
+  setMeasure(x, kind) {
+    x.measure = kind; if (kind && !x.row) x.row = true;
+    this.save(); this.render(); this.redraw(); this.told({ changed: x.text });
+  }
 
   /* ---------------- the panel ---------------- */
   lineHTML(x, i) {
@@ -2814,8 +2956,10 @@ class Exprs {
     const btn = (a, t, title, on, no) => `<button type="button" class="ic" data-x="${a}"` +
       ` title="${no || title}"${on === undefined ? '' : ` aria-pressed="${on}"`}${no ? ' disabled' : ''}>${t}</button>`;
     const more = S && S.length > EXPR_LIST_MAX ? `<li class="muted">… ${S.length - EXPR_LIST_MAX} more (the expr_matches command gives them)</li>` : '';
+    const m = x.open ? this.meas(x) : null, at = k => (m ? m.iv[k] : null);   // its measure from match k (each: over it, next: to match k + 1)
+    const mt = iv => (iv ? ` · ⟷ ${esc(this.dur(iv[1] - iv[0]))}${iv[2] != null ? ` · ${iv[2]}${EDGE_MARK[m.edge]}${esc(m.row.name)}` : ''}` : '');
     const list = x.open && S ? `<ol class="atl">${S.slice(0, EXPR_LIST_MAX).map(([a, b], k) => `<li><button type="button" data-x="match"
-      data-k="${k}">#${k + 1}</button> ${esc(this.v.when(a))} · ${esc(this.dur(b - a))}</li>`).join('')}${more}</ol>` : '';
+      data-k="${k}">#${k + 1}</button> ${esc(this.v.when(a))} · ${esc(this.dur(b - a))}${mt(at(k))}</li>`).join('')}${more}</ol>` : '';
     return `<li data-i="${i}" tabindex="0" class="${x === this.cur ? 'here' : ''}${err ? ' bad' : ''}"
       title="click: go to its next match · ↑ ↓ the other expressions · ← → its matches · space: its marks on or off · c: the waves cut to it ·
 g: the gaps follow it">
@@ -2824,7 +2968,8 @@ g: the gaps follow it">
         type="color" data-c="color" value="${esc(this.hexOf(x))}" aria-label="its colour" title="Its colour on the waves"></span>
       <span class="xb">${x.label ? `<b class="al">${esc(x.label)}</b>` : ''}<code class="at" title="${esc((r && r.text) || x.text)}${x.scope ?
         `\nnames from ${esc(x.scope)} up` : ''}">${propParts(exprLine(x)).map(t => `<span class="pp">${esc(t)}</span>`).join(' ')}</code>
-        <span class="xr${err ? ' err' : ''}">${esc(this.found(x))}</span></span>
+        <span class="xr${err ? ' err' : ''}">${esc(this.found(x))}</span>${x.measure && !err ?
+    `<span class="xr xm">${esc(this.measured(x))}</span>` : ''}</span>
       <span class="ab"><button type="button" class="ic" data-x="back" title="Its previous match"${go ? '' : ' disabled'}>◀</button><span
         class="xk">${this.place(x)}</span><button type="button" class="ic" data-x="forth" title="Its next match"${go ? '' : ' disabled'}>▶</button><select
           data-c="mark" aria-label="how it is marked"
@@ -2834,6 +2979,8 @@ g: the gaps follow it">
   btn('follow', 'gaps', 'The gaps follow its changes, as a signal\'s (Gaps by ' +
     'this signal): where it stays the same longer than idle is cut out, keep round each change (the bar\'s idle and keep), its row drawn; ✂ or this',
     this.following(x))}${btn('row', 'ƒ row', 'Draw it as a signal (ƒ expressions)', x.row)}${
+  btn('meas', '⟷', 'Measure it: an arrow from each match to the next over its row ƒ, its time (✎: over each match instead, and a signal ' +
+    'whose edges each arrow counts); again: off', !!x.measure, err && !x.measure && 'It has an error: nothing to measure')}${
   btn('mk', '|Δ|', 'Each match in the window as a marker, the Δ between them on (again: they go)', this.marked(x))}${
   btn('list', '≡', 'List its matches', !!x.open)}${btn('edit', '✎', 'Edit it (ctrl+Enter applies)')}${btn('del', '✕', 'Remove it')}</span>
       ${list}${this.ed && this.ed.x === x ? this.editHTML() : ''}</li>`;
@@ -2937,6 +3084,7 @@ g: the gaps follow it">
         if (a === 'forth' || a === 'back') this.go(x, a === 'forth' ? 1 : -1);
         else if (a === 'row') { x.row = !x.row; if (!x.row && this.follows(x)) this.setFollow(x, false); this.save(); this.render(); this.redraw(); }
         else if (a === 'gap') this.setGap(x, !x.gap);
+        else if (a === 'meas') this.setMeasure(x, x.measure ? null : 'next');
         else if (a === 'follow') this.setFollow(x, !this.following(x));
         else if (a === 'mk') this.v.run({ op: 'expr_markers', id: this.list.indexOf(x) + 1, delete: this.marked(x) || undefined });
         else if (a === 'list') { x.open = !x.open; this.render(); }
@@ -3001,7 +3149,8 @@ g: the gaps follow it">
   /* ---------------- the editor: under its line, or over the list for a new one ---------------- */
   edit(x) {
     this.open = true;
-    this.ed = { x, text: x ? x.text : '', label: x ? x.label : '', scope: x ? x.scope : this.scope(), err: '', focus: true };
+    this.ed = { x, text: x ? x.text : '', label: x ? x.label : '', scope: x ? x.scope : this.scope(), err: '', focus: true,
+      measure: (x && x.measure) || '', count: x && x.count ? x.count.signal : '', edge: (x && x.count && x.count.edge) || '' };
     this.render(); this.v.draw(); this.check();
   }
   noEdit() { const x = this.ed && this.ed.x; this.ed = null; this.render(); const li = x && this.lineEl(x); if (li) li.focus(); else this.v.refocus(); }
@@ -3012,6 +3161,16 @@ g: the gaps follow it">
       <label title="Its names are looked for from this module up to the top; a full path always works">Names from <input class="xsc" list="${this.scopeList()}"
         value="${esc(e.scope)}" placeholder="the top" spellcheck="false" aria-label="the module its names start from"></label><datalist
           id="${this.scopeList()}">${I.scopes.filter(Boolean).map(s => `<option value="${esc(s)}">`).join('')}</datalist></div>
+      <div class="xf"><label title="An arrow over its row ƒ from each match to the next one's start, or over each match, with its time">Measure <select
+        class="xms" aria-label="what it measures">${[['', 'no'], ['next', 'to the next match'], ['each', 'each match']].map(([k, t]) =>
+  `<option value="${k}"${k === e.measure ? ' selected' : ''}>${t}</option>`).join('')}</select></label>
+        <label title="A signal whose edges each arrow counts (names from the module above up, a full path too)">Count <input class="xcn"
+          list="${this.scopeList()}-s" value="${esc(e.count)}" placeholder="a signal: clk" spellcheck="false" aria-label="the signal it counts"></label><select
+            class="xce" aria-label="the edges it counts"
+            title="rise ↑, fall ↓, either ↕, every change × (a bus: its changes); auto: rise of a bit, change of a bus">${
+  [['', 'auto'], ['rise', 'rise ↑'], ['fall', 'fall ↓'], ['edge', 'edge ↕'], ['change', 'change ×']].map(([k, t]) =>
+    `<option value="${k}"${k === e.edge ? ' selected' : ''}>${t}</option>`).join('')}</select><datalist id="${this.scopeList()}-s">${
+  this.words(e.scope).slice(0, 3000).map(w => `<option value="${esc(w)}">`).join('')}</datalist></div>
       <div class="xta"><textarea class="src" spellcheck="false" rows="${Math.min(10, e.text.split('\n').length + 2)}" aria-label="the expression"
         placeholder="PSEL &amp;&amp; !PREADY&#10;@(posedge PCLK) $rose(req) &amp;&amp; state == IDLE">${esc(e.text)}</textarea><ul class="xac"
           role="listbox" hidden></ul></div>
@@ -3025,6 +3184,7 @@ g: the gaps follow it">
   keepEd() {
     const q = s => this.el.querySelector('.xed ' + s), ta = q('textarea.src'), e = this.ed; if (!e || !ta) return null;
     e.text = ta.value; e.label = q('.xlb').value; e.scope = q('.xsc').value;
+    if (q('.xms')) { e.measure = q('.xms').value; e.count = q('.xcn').value; e.edge = q('.xce').value; }
     return { sel: [ta.selectionStart, ta.selectionEnd], on: document.activeElement === ta, hint: q('.xp').textContent };
   }
   backEd(was) {
@@ -3111,8 +3271,11 @@ g: the gaps follow it">
     if (same >= 0) { say(`it is there already (${same + 1}${where})`); return; }
     const res = await this.value({ text, scope });
     if (res.err) { say(res.err); return; }
+    const count = countNorm(e.count.trim() ? { signal: e.count.trim(), edge: e.edge || null } : null);
+    if (count) { try { countEdge(countRow(this.v.M, scope, count.signal), count.edge); } catch (err) { say(err.message); return; } }
     const was = e.x, x = was || exprNorm({ expr: text, row: false, on: true }), from = was && this.fkey(was);
-    Object.assign(x, { text, scope, label: e.label.trim(), res });
+    Object.assign(x, { text, scope, label: e.label.trim(), res, measure: measureNorm(e.measure), count });
+    if (x.measure) x.row = true;   // (its arrows are over its row)
     if (was) { this.moveLook(from, this.fkey(x)); this.moveFollow(from, this.fkey(x)); }   // its row's radix, analog, gaps (B-12)
     x.k = null;
     if (!was) this.list.push(x);
@@ -3158,7 +3321,9 @@ g: the gaps follow it">
   summary(x) {
     const r = x.res || {}, j = exprJSON(x), o = Object.assign({ id: this.list.indexOf(x) + 1 }, typeof j === 'string' ? { expr: j } : j,
       { on: x.on, row: x.row, mark: x.mark, gap: x.gap, follow: this.following(x) });
-    return Object.assign(o, r.err ? { error: r.err } : r.stat ? { ...r.stat } : {});
+    const m = this.meas(x), ms = m && { n: m.stat.n, min: m.stat.min, max: m.stat.max, mean: m.stat.mean,
+      ...(m.row ? { count: { signal: m.row.full, edge: m.edge, ...(m.stat.count || {}) } } : {}), ...(m.err ? { count_error: m.err } : {}) };
+    return Object.assign(o, r.err ? { error: r.err } : r.stat ? { ...r.stat } : {}, ms ? { measures: ms } : {});
   }
   async set(a) {
     if (a.id === 'all' && !a.delete) throw new Error('expr: id "all" is for delete (a new one: no id)');
@@ -3174,7 +3339,16 @@ g: the gaps follow it">
     if (!text) throw new Error('expr: text (an expression of the signals: PSEL && !PREADY)');
     if (a.follow && a.gap) throw new Error('expr: gap (the waves cut to its matches) or follow (the gaps by its changes), not both');
     if (a.follow && a.row === false) throw new Error('expr: follow draws its row: not with row false');
+    if (a.measure != null && a.measure !== false && !measureNorm(a.measure)) {
+      throw new Error(`expr: measure is ${MEASURE_KINDS.join(' or ')} (null: none), not ${JSON.stringify(a.measure)}`); }
+    if (a.measure && a.row === false) throw new Error('expr: measure draws its arrows over its row: not with row false');
+    const count = a.count !== undefined ? countNorm(a.count) : was ? was.count : null;
+    if (a.count != null && a.count !== false && a.count !== '' && !count) {
+      throw new Error(`expr: count is a signal ("clk", "clk:fall") or {signal, edge}, not ${JSON.stringify(a.count)}`); }
+    if (a.count && typeof a.count === 'object' && a.count.edge != null && !COUNT_EDGES.includes(a.count.edge)) {
+      throw new Error(`expr: count's edge is ${COUNT_EDGES.join(', ')}, not ${JSON.stringify(a.count.edge)}`); }
     const scope = a.scope !== undefined ? exprText(a.scope) : was ? was.scope : '';
+    if (count) try { countEdge(countRow(this.v.M, scope, count.signal), count.edge); } catch (e) { throw new Error('expr: ' + e.message); }
     const same = this.list.findIndex(y => y !== was && y.text === text);   // in any scope: its row ƒ and the gaps' path are by the text (B-22)
     const where = same >= 0 && this.list[same].scope !== scope ? `, scope ${this.list[same].scope || 'the top'}` : '';
     if (same >= 0) throw new Error(`expr: it is there already (id ${same + 1}${where})`);
@@ -3190,6 +3364,9 @@ g: the gaps follow it">
     if (a.on !== undefined) x.on = !!a.on;
     if (a.row !== undefined) x.row = !!a.row;
     if (a.mark != null) x.mark = a.mark;
+    if (a.measure !== undefined) x.measure = measureNorm(a.measure);
+    if (a.count !== undefined) x.count = count;
+    if (x.measure && a.row === undefined) x.row = true;   // (its arrows are over its row)
     if (a.gap) this.unfollow();   // (before ✂: as setGap)
     if (a.gap !== undefined) x.gap = !!a.gap;
     if (!was) this.list.push(x);
@@ -3258,7 +3435,10 @@ g: the gaps follow it">
     int('limit', 1); int('offset', 0);
     if (to < from) throw new Error('expr_matches: "to" is before "from"');
     const S = x.res.spans.filter(([p, q]) => q >= from && p <= to), lim = a.limit == null ? 100 : a.limit, off = a.offset || 0;
-    return Object.assign(this.summary(x), { total: S.length, matches: S.slice(off, off + lim) }, off + lim < S.length ? { next_offset: off + lim } : {});
+    const m = this.meas(x), I = m ? m.iv.filter(([p, q]) => q >= from && p <= to) : null;   // its measures in the window, paged as its matches
+    const ms = I && { measures: I.slice(off, off + lim).map(([p, q, n]) => (n === undefined ? [p, q, q - p] : [p, q, q - p, n])), measures_total: I.length };
+    return Object.assign(this.summary(x), { total: S.length, matches: S.slice(off, off + lim) }, ms || {},
+      off + lim < Math.max(S.length, I ? I.length : 0) ? { next_offset: off + lim } : {});
   }
 }
 
@@ -3285,6 +3465,9 @@ function svgRows(M, S) {
   let k = SVGST.get(M.src);
   if (!k) SVGST.set(M.src, k = { binds: binds.map(b => ({ assert: b.assert, scope: b.scope || '', results: b.results || null, draw: {} })), xst: {},
     exprs: exprs.map(exprNorm).filter(e => e.text) });
+  // the expressions' measures, as a viewer draws them: arrows over their rows ƒ, each in its lane (kept by its value)
+  Object.assign(k.xst, { timed: M.timed, laneH: S.laneHeight, color: x => exprColor(x, k.exprs.indexOf(x)),
+    meas: x => (x.mcs && x.mcs.res === x.res ? x.mcs.m : (x.mcs = { res: x.res, m: measureOf(M, x) }).m) });
   if (!k.wait && G.WAVELENS_SVA_WASM && k.binds.some(b => !b.results)) k.wait = svgEvaluate(M, S, k);
   if (!k.xwait && G.WAVELENS_SVA_WASM && k.exprs.length) k.xwait = svgExprs(M, S, k);
   const ok = drawnOf(S, filterOf(S.svaFilter)), I = scopeInfo(M), at = new Map([[-1, exprRows(k.xst, k.exprs.filter(e => e.res && !e.res.err))]]);
@@ -3299,6 +3482,9 @@ function svgRows(M, S) {
     lanes.push(...b.draw.lanesOf(focusOf(o)));
     if (!at.has(key)) at.set(key, []);
     at.get(key).push(...rows);
+  }
+  for (const e of k.exprs) {
+    const r = e.measure && e.row && e.res && !e.res.err && k.xst.rows && k.xst.rows.get(e); if (r) lanes.push({ row: r, lane: measureLane(e) });
   }
   return [Object.assign(g => at.get(g ? g.id : -1) || [], { marks: () => exprMarks(k.exprs), lanes: () => lanes,
     keeps: () => (k.exprs.some(exprCuts) ? exprKeeps(k.exprs) : null) })];

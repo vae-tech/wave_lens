@@ -70,7 +70,8 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
   <tr><td><code>wave_sample</code></td><td>a table per clock cycle, the values sampled just before the edge (as SVA samples), by default only
     the cycles where a value changes</td></tr>
   <tr><td><code>wave_find</code></td><td>an SV expression or sequence matched on every clock cycle; or a signal's edges or value at their
-    exact times: the count and the first matches; <code>values</code>: the values of some signals at each match, a table in one call</td></tr>
+    exact times: the count and the first matches; <code>values</code>: the values of some signals at each match, a table in one call;
+    <code>measure</code> / <code>count</code>: the time from each match to the next (or over each) and the edges of a signal in it</td></tr>
   <tr><td><code>wave_stats</code></td><td>over a window: a bit's rises, falls, high time, pulse widths and period; a bus's changes, distinct
     values, the longest-held ones, minimum and maximum</td></tr>
   <tr><td><code>sva_check</code></td><td>assertion files and / or text evaluated over the dump in a scope: the failed ones with their first
@@ -213,6 +214,21 @@ no scope apb_tb.u_reg in the dump (near it: apb_tb.u_regs)</code></pre>
 
 --call wave_find '{"dump": "…/apb.vcd", "signal": "PADDR", "value": "'h40"}'
 {"unit":"ns","signal":"PADDR","value":"'h40","matches":1,"columns":["t","lasts"],"rows":[[145,null]], …}</code></pre>
+<p id="wave-find-measure">An expression <b>measured</b>, as ⟷ in the page's list of expressions: <code>measure</code> <code>next</code>
+  (from each stretch of matches — cycles of matches one after another — to the next one's start) or <code>each</code> (over each
+  stretch), <code>count</code> a signal whose edges each counts in (start, end] (<code>"PCLK"</code>, <code>"PCLK:fall"</code>,
+  <code>{"signal", "edge"}</code> with <code>rise</code> <code>fall</code> <code>edge</code> <code>change</code>; a bus counts its
+  changes). The time between APB transfers' setup phases, and how long the slave held each access:</p>
+<pre><code>--call wave_find '{"dump": "…/apb.vcd", "expr": "PSEL &amp;&amp; !PENABLE", "measure": "next", "count": "PCLK"}'
+{… "matches":3,"measures":{"kind":"next","n":2,"min":40,"max":60,"mean":50,
+  "count":{"signal":"apb_tb.PCLK","edge":"rise","min":4,"max":6,"total":10}},
+ "measure_columns":["from","to","dt","count"],"measure_rows":[[55,95,40,4],[95,155,60,6]]}
+
+--call wave_find '{"dump": "…/apb.vcd", "expr": "PSEL &amp;&amp; PENABLE &amp;&amp; !PREADY", "measure": "each", "count": "PCLK"}'
+{… "matches":2,"measures":{"kind":"each","n":1,"min":20,"max":20,"mean":20,"count":{…,"min":2,"max":2,"total":2}},
+ "measure_rows":[[105,125,20,2]]}</code></pre>
+<p>Two wait cycles: two matches one after another, one stretch of 20 ns. A page made from the dump draws the same as arrows over the
+  expression's row (<code>view_edit</code> with <code>{"op": "expr", …, "measure": "each", "count": "PCLK"}</code>).</p>
 
 <h3 id="wave-events">wave_events — every occurrence, with cycles round it</h3>
 <p>One call over the whole dump: each occurrence of an event (here every APB write, as an expression) a window of
@@ -436,7 +452,7 @@ make mcp-bench AGENT=codex TASKS=a1,b3                 <span class="c"># some ta
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.72 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

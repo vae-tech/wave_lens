@@ -341,6 +341,29 @@ class Commands(unittest.TestCase):
         self.run_ok(e, {'op': 'expr', 'id': 'all', 'delete': True})
         self.assertEqual(e.st['exprs'], [])
 
+    def test_expr_measure(self):
+        """Roadmap 8: an expression's measure (next, each) and count (a signal, its edge) as sva.js keeps them; its row drawn; a count
+        checked on the page's signals (from its scope up, a name; a bus counts its changes), a measure without its row refused."""
+        e = ed()
+        self.run_ok(e, {'op': 'expr', 'text': 'valid', 'measure': 'next', 'count': 'clk'},
+                    {'op': 'expr', 'text': 'x', 'scope': 'tb.dut', 'measure': 'each', 'count': {'signal': 'data', 'edge': 'change'}},
+                    {'op': 'expr', 'text': 'y', 'count': 'valid:fall'})
+        self.assertEqual(e.st['exprs'], [{'expr': 'valid', 'measure': 'next', 'count': 'clk'},
+                                         {'expr': 'x', 'scope': 'tb.dut', 'measure': 'each', 'count': {'signal': 'data', 'edge': 'change'}},
+                                         {'expr': 'y', 'row': False, 'count': {'signal': 'valid', 'edge': 'fall'}}])
+        bad = e.run([{'op': 'expr', 'id': 1, 'count': 'nosuch'}, {'op': 'expr', 'id': 1, 'count': 'tb.dut.data:rise'}, {'op': 'expr', 'id': 1, 'measure': 'x'},
+                     {'op': 'expr', 'id': 3, 'measure': 'each', 'row': False}, {'op': 'expr', 'id': 1, 'count': 'state'},
+                     {'op': 'expr', 'id': 1, 'count': {'signal': 'clk', 'edge': 'up'}}])
+        self.assertEqual([('error' in r) for r in bad], [True] * 6, bad)
+        self.assertIn('no signal "nosuch"', bad[0]['error'])
+        self.assertIn('is a bus (8 bits)', bad[1]['error'])
+        self.assertIn('next or each', bad[2]['error'])
+        self.assertIn('not with row false', bad[3]['error'])
+        self.assertIn('more than one signal', bad[4]['error'])
+        self.assertIn("edge is rise, fall, edge, change", bad[5]['error'])
+        self.run_ok(e, {'op': 'expr', 'id': 1, 'measure': None, 'count': None})
+        self.assertEqual(e.st['exprs'][0], 'valid')
+
     def test_expr_new_text_keeps_its_look(self):
         """Review S21-2: a row ƒ's radix and analog go with its expression's new text, as sva.js moves them."""
         e = ed()

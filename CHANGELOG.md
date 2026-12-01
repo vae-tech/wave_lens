@@ -5,6 +5,24 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.73 — 1 December 2026
+
+Measures on the expressions (roadmap 8, its first part): an arrow over an expression's row from match to match, or over
+each, its time and the edges of a signal counted in it, in the page, the commands, the file's twin and the MCP.
+
+- ⟷ on a line of the list of expressions measures it: an arrow in a lane of its own over its row ƒ (drawn) from each match to
+  the next one's start, or over each match (**Measure** in the editor), its time on it; **Count** names a signal (offered as
+  you type) whose edges each arrow counts in (start, end] — rise ↑, fall ↓, edge ↕ (either) or change × (a bus: its changes):
+  `40 ns · 4↑aclk`, a shorter text on a short arrow. The line says how many, the shortest, the longest, the mean and the
+  count's least and most; ≡ lists each match with its own. The times are the dump's: with the gaps on the waves an arrow is cut
+  where the waves are, its time and its count stay whole. The saved picture and the static SVG draw them too.
+- The command `expr` takes `measure` (`next`, `each`) and `count` (`"clk"`, `"clk:fall"`, `{signal, edge}`), answers `measures`
+  {n, min, max, mean, count}; `expr_matches` lists the arrows (`measures`, `measures_total`); `tools/viewedit.py` (and the MCP's
+  `view_edit`) keeps and checks them on a file; the state and a config's `"exprs"` keep them.
+- The MCP's `wave_find` measures an expression in the dump itself: `measure`, `count` → `measures`, `measure_rows`
+  [from, to, dt, count] (its matches as stretches: cycles one after another one stretch).
+- The site's expressions demo measures two of them (`single` to the next, the RAM's stalls each), counting aclk.
+
 ## 0.72 — 1 December 2026
 
 The review of 2026-12-01 fixed whole — the Modules panel (a node (top), the tree drawn in sight only), the MCP's and the

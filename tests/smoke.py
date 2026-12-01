@@ -7367,6 +7367,56 @@ def expr_bus(browser, build):
     page.close()
 
 
+def expr_measure(browser, build):
+    """Roadmap 8: an expression measured (⟷) — an arrow in a lane over its row ƒ from each match to the next or over each, its time
+    and a signal's edges counted in it; the numbers, the commands' refusals, the lane, the gaps (the arrows cut, their times and
+    counts whole), the SVG's texts, kept over a reload."""
+    apb = build / 'examples' / 'apb' / 'apb.html'
+    if not need(apb, how='make examples'):
+        return
+    print('expressions: measures')
+    page = browser.new_page(viewport={'width': 1400, 'height': 1000})
+    errs = []
+    page.on('pageerror', lambda e: errs.append(str(e)))
+    page.goto(apb.as_uri()); page.wait_for_load_state('networkidle'); page.evaluate('SVA.ready()'); page.evaluate('localStorage.clear()'); page.reload()
+    page.wait_for_load_state('networkidle'); page.evaluate('SVA.ready()')
+    js = lambda e: page.evaluate(f"(async () => {{ await SVA.ready(); const v = document.querySelectorAll('.wv')[1].waveView, I = WaveLens.internal; {e} }})()")
+    r = js("""return v.run([{ op: 'expr', text: 'PSEL && !PREADY', label: 'wait', measure: 'each', count: 'PCLK' },
+        { op: 'expr', text: '@(posedge PCLK) $rose(PENABLE)', label: 'access', measure: 'next', count: 'PCLK:rise' },
+        { op: 'expr_matches', id: 2 }, { op: 'expr', id: 1, count: 'nosuch' }, { op: 'expr', id: 1, count: 'PADDR:rise' },
+        { op: 'expr', id: 1, measure: 'x' }, { op: 'expr', id: 1, measure: 'next', row: false }]);""")
+    m1, m2 = r[0].get('measures'), r[1].get('measures')
+    check(m1 and m1['n'] == 3 and (m1['min'], m1['max']) == (10000, 30000) and m1['count'] == {'signal': 'PCLK', 'edge': 'rise', 'min': 1, 'max': 3, 'total': 5},
+          f'measure each: the three waits, 10 … 30 ns, 1 … 3 rises of PCLK in them {m1}')
+    check(m2 and m2['n'] == 2 and (m2['min'], m2['max']) == (40000, 60000) and r[2].get('measures') == [[65000, 105000, 40000, 4], [105000, 165000, 60000, 6]]
+          and r[2].get('measures_total') == 2, f'measure next: from each access to the next, its rises of PCLK; expr_matches lists them {m2} {r[2].get("measures")}')
+    errs4 = [x.get('error', '') for x in r[3:]]
+    check('no signal "nosuch"' in errs4[0] and 'is a bus' in errs4[1] and 'next or each' in errs4[2] and 'not with row false' in errs4[3],
+          f'a count not there, a bus\'s rise, a measure not known, one without its row: refused {errs4}')
+    a = js("""const lay = I.peek(v).lay, k = lay.findIndex(o => o.row.full === 'ƒ PSEL && !PREADY');
+        return [k > 0 && lay[k - 1].row.type === 'lane' && lay[k - 1].row.ids.includes('xm:PSEL && !PREADY'), !!lay[k] && !!lay[k].row.overlay,
+          v.svaExprs.list.map(x => [x.measure, x.count && x.count.signal, x.row])];""")
+    check(a[0] and a[1] and a[2] == [['each', 'PCLK', True], ['next', 'PCLK', True]], f'its arrows in a lane of its own over its row ƒ, drawn by it {a}')
+    svg = js("return v.toSVG({ from: 0, to: 205000 });")
+    check('30 ns · 3↑PCLK' in svg and '60 ns · 6↑PCLK' in svg, 'the SVG draws the arrows with their texts (30 ns · 3↑PCLK, 60 ns · 6↑PCLK)')
+    g = js("""await v.run([{ op: 'gaps', on: true, view: true, idle: 2, keep: 0 }]); const [x] = await v.run([{ op: 'expr_matches', id: 2 }]);
+        const [cut] = await v.run([{ op: 'gaps' }]); return [x.measures, cut.cut && cut.cut.gaps, v.toSVG({ from: 0, to: 205000 }).includes('60 ns · 6↑PCLK')];""")
+    check(g[0] == [[65000, 105000, 40000, 4], [105000, 165000, 60000, 6]] and g[1] and g[1] > 0 and g[2],
+          f'with the waves cut by gaps the measures keep the dump\'s times and counts, the arrows still drawn {g}')
+    js("await v.run([{ op: 'gaps', reset: true }]);")
+    page.reload(); page.wait_for_load_state('networkidle')
+    a = js("await new Promise(r => setTimeout(r, 300)); return v.svaExprs.list.map(x => [x.measure, x.count && x.count.signal, x.count && x.count.edge]);")
+    check(a == [['each', 'PCLK', None], ['next', 'PCLK', 'rise']], f'a reload: the measures and counts kept {a}')
+    a = js("""const X = v.svaExprs, x = X.list[0]; X.edit(x); const q = s => X.el.querySelector('.xed ' + s);
+        const was = [q('.xms').value, q('.xcn').value, X.el.querySelectorAll('.xed datalist option').length > 5];
+        q('.xms').value = 'next'; q('.xcn').value = 'PENABLE'; q('.xce').value = 'fall'; await X.apply();
+        return [was, x.measure, x.count, X.lineEl(x).querySelector('.xm').textContent];""")
+    check(a[0] == ['each', 'PCLK', True] and a[1] == 'next' and a[2] == {'signal': 'PENABLE', 'edge': 'fall'} and a[3].startswith('⟷ to the next match: 2'),
+          f'the editor: Measure, Count (names offered) and its edge, applied; the line says the measures {a}')
+    check(not errs, f'no page errors {errs[:3]}')
+    page.close()
+
+
 def bus_slices(browser, build):
     """Stage 22: a slice of a bus as a row (duplicate bits, Duplicate bits… in the menu): its values, radix, bits, a reload, the SVG, undo;
     two cursors: the value at each and the change (A · B · Δ), the rules of the change."""
@@ -11018,6 +11068,7 @@ def guides_index(page):
           drawn: p ? p.bindings.filter(b => p.inView ? p.inView(b) : true).length : 0, hues: v.M.rows.filter(r => r.type === 'sig' && /^#/.test(r.stroke || '')).length,
           arrows: (v.arrows || []).length, spans: (v.spans || []).length,
           xopen: !!v.root.querySelector('[data-x="tw"][aria-expanded="true"]'), bms: v.bookmarks().length, marks: v.umarks.length, deltas: !!v.deltas,
+          meas: v.svaExprs ? v.svaExprs.list.filter(x => x.measure).map(x => [x.label, x.measure, x.count && x.count.signal]) : [],
           find: v.qEl ? v.qEl.value : null, found: v.found ? v.found.size : 0,
           mask: (v.root.querySelector('button[data-act=fmask]') || {}).ariaPressed === 'true' };
       }
@@ -11034,8 +11085,9 @@ def guides_index(page):
           f'guides index bus: the transactions listed, no checks, bookmarks or expressions in the way {g["bus"]}')
     check(g['sva']['binds'] == 12 and g['sva']['sel'] == 'axi_aw_hold' and g['sva']['panel'] is False and not g['sva']['exprs'],
           f'guides index sva: the twelve checks bound, an attempt of axi_aw_hold picked ($stable), the panel folded {g["sva"]}')
-    check(g['expr']['exprs'] == ['bus busy', 'single', 'burst', 'W stalled by the RAM'] and g['expr']['xopen'] and g['expr']['binds'] == 0,
-          f'guides index expr: the four expressions, their list open {g["expr"]}')
+    check(g['expr']['exprs'] == ['bus busy', 'single', 'burst', 'W stalled by the RAM'] and g['expr']['xopen'] and g['expr']['binds'] == 0
+          and g['expr']['meas'] == [['single', 'next', 'aclk'], ['W stalled by the RAM', 'each', 'aclk']],
+          f'guides index expr: the four expressions, their list open, two measured counting aclk {g["expr"]}')
     check(g['gaps']['exprs'] == ['bus busy'] and g['gaps']['gap'] == 2, f'guides index gaps: cut by "bus busy" alone {g["gaps"]}')
     check(g['marks']['bms'] == 9 and g['marks']['marks'] == 2 and g['marks']['deltas'] and g['marks']['arrows'] == 3 and g['marks']['spans'] == 1,
           f'guides index marks: nine bookmarks, three arrows, two markers and their Δ, a span {g["marks"]}')
@@ -13017,6 +13069,7 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
     'cfg_round': 'the look of a view in its config (viewedit.py --config: "state") opens the page built of it; exprLibrary in the editor',
     'bus_list': 'the transfers of the buses as a list under the waves: a click, ]t, the filters, CSV, the bus_list command',
     'expr_bus': 'an expression wider than a bit as a bus row: its radix and plot by the command, a reload, the SVG',
+    'expr_measure': 'an expression measured (⟷): arrows over its row ƒ to the next match or over each, a signal\'s edges counted, refusals, gaps, SVG, reload',
     'bus_slices': 'a slice of a bus as a row (duplicate bits, Duplicate bits…), the values at two cursors and their change',
     'shared_marks': 'sharedMarkers: a marker of yours in one viewer is in each of the same dump (a page of a view per test); undo; apart without it',
     'fsm_shell': 'tools/fsmstats.py counts an FSM in a dump as the page does; --strict exits 1 on a state never reached',
@@ -13295,6 +13348,7 @@ def main():
         run('cfg_round', cfg_round, b, build)
         run('bus_list', bus_list, b, build)
         run('expr_bus', expr_bus, b, build)
+        run('expr_measure', expr_measure, b, build)
         run('bus_slices', bus_slices, b, build)
         run('shared_marks', shared_marks, b, build)
         run('fsm_shell', fsm_shell, b, build)

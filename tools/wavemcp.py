@@ -667,9 +667,18 @@ def t_find(a):
     t0, t1 = window(w, a)
     n = limit(a, 20)
     if a.get('expr'):
-        out = find_expr(w, a, scope, t0, t1, n)
-        out.pop('_hits')
-        out.pop('_cyc', None)
+        meas = a.get('measure') is not None or a.get('count') is not None
+        out = find_expr(w, a, scope, t0, t1, MAX_MATCHES if meas else n)   # measured: every match (the stretches they make)
+        hits, cyc = out.pop('_hits'), out.pop('_cyc', None)
+        if meas:
+            out['rows'] = out['rows'][:n]
+            out.pop('more', None)
+            out.pop('next_from', None)
+            if out['matches'] > len(out['rows']):
+                out['more'] = out['matches'] - len(out['rows'])
+                if out['rows']:
+                    out['next_from'] = f'{hits[len(out["rows"]) - 1][1] + 1:.0f}ps'
+            out.update(expr_measures(w, a, out.get('scope') or scope, hits, cyc, t1, n))
         return out
     if not a.get('signal'):
         raise WaveError('give "expr" (an SV expression or sequence, sampled on a clock) or "signal" with "edge" or "value"')
@@ -818,6 +827,53 @@ def find_expr(w, a, scope, t0, t1, n):
             out['next_from'] = f'{hits[len(rows) - 1][1] + 1:.0f}ps'
     out['_hits'] = hits[:n]
     out['_cyc'] = wavefind.cycle_ps(r, res)   # the engine's cycles (all of them): an index into them is a clock edge's number
+    return out
+
+
+MEASURE_KINDS = ('next', 'each')   # wavelens/sva.js MEASURE_KINDS
+COUNT_EDGES = {'rise': 'posedge', 'fall': 'negedge', 'edge': 'edge', 'change': 'change'}   # sva.js COUNT_EDGES -> the edges of edge_times
+
+
+def expr_measures(w, a, scope, hits, cyc, t_end, n):
+    """wave_find's measures of an expression (the page's measure and count, sva.js measureOf): its matches as stretches (the
+    cycles of matches one after another one stretch, as the page's list of expressions shows them, from the first's edge to
+    the edge after the last), an arrow from each to the next one's start (measure "next") or over each (each), its time and,
+    with count, the edges of that signal in (start, end] -> measures {kind, n, min, max, mean, count}, measure_rows."""
+    kind = a.get('measure') or 'next'
+    if kind not in MEASURE_KINDS:
+        raise WaveError('"measure": next (from each stretch of matches to the next one\'s start) or each (over each stretch)')
+    st = []   # [start ps, end ps, last cycle]
+    for c, t, e, _ in hits:
+        if st and c <= st[-1][2] + 1:
+            st[-1][2] = max(st[-1][2], e)
+        else:
+            st.append([t, None, e])
+    for x in st:
+        x[1] = cyc[x[2] + 1] if cyc and x[2] + 1 < len(cyc) else t_end
+    iv = [(st[i][0], st[i + 1][0]) for i in range(len(st) - 1)] if kind == 'next' else [(x[0], x[1]) for x in st]
+    counts, cnt = None, a.get('count')
+    if cnt is not None:
+        m = re.fullmatch(r'\s*(.*?)\s*(?::\s*(rise|fall|edge|change))?\s*', cnt) if isinstance(cnt, str) else None
+        sig, edge = (m.group(1), m.group(2)) if m else (cnt.get('signal'), cnt.get('edge')) if isinstance(cnt, dict) else (None, None)
+        if not sig:
+            raise WaveError('"count": a signal whose edges each measure counts ("clk", "clk:fall") or {signal, edge}')
+        p, sl = w.one(str(sig), scope)
+        width = w.width(p, sl)
+        edge = edge or ('change' if width > 1 else 'rise')
+        if edge not in COUNT_EDGES:
+            raise WaveError(f'"count": its edge is {", ".join(COUNT_EDGES)}, not {edge!r}')
+        if width > 1 and edge != 'change':
+            raise WaveError(f'"count": {sig} is a bus ({width} bits): it counts its changes (change), not {edge}')
+        ts = w.edges(p, COUNT_EDGES[edge], min((x[0] for x in iv), default=0), max((x[1] for x in iv), default=0), sl) if iv else []
+        counts = [bisect.bisect_right(ts, q) - bisect.bisect_right(ts, p0) for p0, q in iv]
+    d = [q - p0 for p0, q in iv]
+    ms = {'kind': kind, 'n': len(iv), **({'min': ns(min(d)), 'max': ns(max(d)), 'mean': ns(sum(d) / len(d))} if d else {})}
+    if counts is not None:
+        ms['count'] = {'signal': p, 'edge': edge, **({'min': min(counts), 'max': max(counts), 'total': sum(counts)} if counts else {})}
+    rows = [[ns(p0), ns(q), ns(q - p0)] + ([counts[i]] if counts is not None else []) for i, (p0, q) in enumerate(iv[:n])]
+    out = {'measures': ms, 'measure_columns': ['from', 'to', 'dt'] + (['count'] if counts is not None else []), 'measure_rows': rows}
+    if len(iv) > n:
+        out['measures_more'] = len(iv) - n
     return out
 
 
@@ -2998,9 +3054,13 @@ TOOLS = [
     tool('wave_find', t_find, 'Search -> match count and first matches. expr: SV expression or sequence per clock cycle (sva engine; '
          '"req && !ack", "req ##[1:3] ack", "$rose(x)"; names under scope). Or signal + edge (rise fall change) or value: exact times. '
          'values: signals whose values each match\'s row carries (a table in one call: an expr\'s at its last cycle, sampled as it is; '
-         'an edge\'s or a value\'s at its time, after the changes there).',
+         'an edge\'s or a value\'s at its time, after the changes there). An expr measured (the page\'s ⟷): measure next (from each '
+         'stretch of matches — cycles of matches one after another — to the next one\'s start) or each (over each stretch), count a signal '
+         'whose edges each counts in (start, end] ("clk", "clk:fall" or {signal, edge: rise fall edge change}; a bus: change) -> '
+         'measures {kind, n, min, max, mean, count {signal, edge, min, max, total}}, measure_rows [from, to, dt, count], ns.',
          {'dump': None, 'types': None, 'no_types': None, 'expr': S, 'clock': S, 'signal': S, 'edge': ANY_EDGE, 'value': T, 'from': None, 'to': None, 'scope': None,
-          'limit': None, 'radix': None, 'values': COMMON['signals'], 'defines': {'type': ['object', 'array'], 'items': S}}),
+          'limit': None, 'radix': None, 'values': COMMON['signals'], 'defines': {'type': ['object', 'array'], 'items': S},
+          'measure': {'type': 'string', 'enum': list(MEASURE_KINDS)}, 'count': {'type': ['string', 'object']}}),
     tool('wave_explain', t_explain, 'One call from a moment to what to look at: expr (its nth match), assert ("name@scope" with sva: its files; its '
          'nth failure, the window from the attempt\'s start), b (the first difference with that dump, '
          'and who differed next) or t (a time, with signals) -> at, its window (before / after cycles of the clock), its signals and their values '
@@ -3111,8 +3171,9 @@ TOOLS = [
          'with the idle stretches cut out, as the person scrolls them (live: its answer has cut, what is left). marker: pale unless it has a '
          'color (null: pale again), its label at the top of the rows, with signal in a thin line over that row (lift "below": under it, the lines '
          'lifted bookmarks use; signal null: at the top again); the person drags it from line to line. expr: a condition in the page\'s list '
-         '(text), marked band, line or strip, gap: the waves cut to its matches with the others that have it, answers n, time, share, first, '
-         'last, min, max, on a file only id. sva: the Assertions panel\'s search, filter "apb_* @PREADY in:*.u_dut is:fail" (* ? masks, '
+         '(text), marked band, line or strip, gap: the waves cut to its matches with the others that have it, measure next|each: arrows over '
+         'its row from each match to the next or over each, count "clk" / "clk:fall": a signal\'s edges in each (wave_find measures them in '
+         'the dump), answers n, time, share, first, last, min, max, measures, on a file only id. sva: the Assertions panel\'s search, filter "apb_* @PREADY in:*.u_dut is:fail" (* ? masks, '
          'a,b either, !x not), mask: the waves only its matches; live it answers them [{assert, scope, signals, state, counts}], a file '
          'the query\'s errors. A live page that took the ops and answers after 10 s: results null, applied there, '
          'never again on the file.',

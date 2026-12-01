@@ -45,6 +45,8 @@ SORTS = ['none', 'asc', 'desc']
 STYLES = ['auto', 'wavedrom', 'questa', 'square']
 EDGE_KINDS = ['any', 'rise', 'fall', 'value', 'xz']
 EXPR_MARKS = ['band', 'line', 'strip']   # wavelens/sva.js MARK_KINDS
+MEASURE_KINDS = ['next', 'each']   # sva.js MEASURE_KINDS: an arrow from each match to the next one's start, or over each match
+COUNT_EDGES = ['rise', 'fall', 'edge', 'change']   # sva.js COUNT_EDGES: the edges of the signal an arrow counts
 HL_N = 6
 GAP_KEYS = {'on': 'gaps', 'idle': 'gapIdle', 'keep': 'gapKeep', 'signals': 'gapSignals', 'clock': 'gapClock', 'aux': 'gapAux', 'only': 'gapOnly',
             'count': 'gapCount', 'view': 'gapView'}
@@ -61,7 +63,7 @@ COMMANDS = {
     'bookmark': 'n? t? signal? text? label? color? lift? top? link? go? delete?', 'arrow': 'id? from? to? shape? head? line? color? label? delete?',
     'marker': 'id? t? label? color? signal? lift? hidden? dmin? dmax? delete?', 'deltas': 'on? id? to? signal? lift? color? dmin? dmax?',
     'measures': '', 'goto': 't? sel? view? bm?', 'bus_list': 'port? kind? from? to? limit?', 'span': 'id? from? to? label? color? signals? delete?',
-    'expr': 'id? text? scope? label? color? on? row? mark? gap? follow? radix? analog? delete?', 'expr_go': 'id? dir? n?', 'expr_matches': 'id? from? to? limit? offset?',
+    'expr': 'id? text? scope? label? color? on? row? mark? gap? follow? measure? count? radix? analog? delete?', 'expr_go': 'id? dir? n?', 'expr_matches': 'id? from? to? limit? offset?',
     'expr_markers': 'id? label? color? signal? limit? deltas? delete?',
     'group': 'name signals? add? remove? color? rename? delete? go? move? divider?',
     'highlight': 'add? remove? set? clear?', 'paint': 'signals? color? clear?', 'select': 'signal? signals?', 'hide': 'signals', 'show': 'signals?',
@@ -903,12 +905,29 @@ def mark_gone(ms, mid):
             m['dto'] -= 1
 
 
+def count_norm(c):
+    """sva.js countNorm: "clk", "clk:fall" or {signal, edge} -> {signal, edge (None: rise of a bit, change of a bus)}, or None."""
+    if c is None or c is False or c == '':
+        return None
+    if isinstance(c, str):
+        m = re.fullmatch(r'\s*(.*?)\s*(?::\s*(rise|fall|edge|change))?\s*', c)
+        return {'signal': m.group(1), 'edge': m.group(2)} if m.group(1) else None
+    if isinstance(c, dict) and c.get('signal'):
+        return {'signal': str(c['signal']).strip(), 'edge': c.get('edge') if c.get('edge') in COUNT_EDGES else None}
+    return None
+
+
+def measure_norm(m):
+    return m if m in MEASURE_KINDS else 'next' if m is True else None
+
+
 def expr_norm(x):
     """An item of "exprs" as sva.js exprNorm: a text alone draws its row."""
     o = {'expr': x} if isinstance(x, str) else x if isinstance(x, dict) else {}
     return {'text': expr_text(o.get('expr') if o.get('expr') is not None else o.get('text')), 'scope': o.get('scope') or '',
             'label': str(o['label']) if o.get('label') is not None else '', 'color': o.get('color') or None, 'on': o.get('on') is not False,
-            'row': o.get('row') is not False, 'mark': o['mark'] if o.get('mark') in EXPR_MARKS else 'band', 'gap': bool(o.get('gap'))}
+            'row': o.get('row') is not False, 'mark': o['mark'] if o.get('mark') in EXPR_MARKS else 'band', 'gap': bool(o.get('gap')),
+            'measure': measure_norm(o.get('measure')), 'count': count_norm(o.get('count'))}
 
 
 def expr_text(t):
@@ -918,7 +937,10 @@ def expr_text(t):
 def expr_json(x):
     """An expression as a state has it (sva.js exprJSON): what is as the defaults left out, a text alone when nothing else is said."""
     o = {k: v for k, v in (('expr', x['text']), ('scope', x['scope']), ('label', x['label']), ('color', x['color']), ('on', None if x['on'] else False),
-                           ('row', None if x['row'] else False), ('mark', None if x['mark'] == 'band' else x['mark']), ('gap', True if x['gap'] else None)) if v is not None and v != ''}
+                           ('row', None if x['row'] else False), ('mark', None if x['mark'] == 'band' else x['mark']), ('gap', True if x['gap'] else None),
+                           ('measure', x.get('measure') or None),
+                           ('count', (({'signal': x['count']['signal'], 'edge': x['count']['edge']} if x['count'].get('edge') else x['count']['signal'])
+                                      if x.get('count') else None))) if v is not None and v != ''}
     return x['text'] if len(o) == 1 else o
 
 
@@ -1407,7 +1429,18 @@ class Editor:
             fail('expr: gap (the waves cut to its matches) or follow (the gaps by its changes), not both')
         if a.get('follow') and a.get('row') is False:
             fail('expr: follow draws its row: not with row false')
+        if a.get('measure') not in (None, False) and not measure_norm(a['measure']):
+            fail(f'expr: measure is {" or ".join(MEASURE_KINDS)} (null: none), not {json.dumps(a["measure"])}')
+        if a.get('measure') and a.get('row') is False:
+            fail('expr: measure draws its arrows over its row: not with row false')
+        count = count_norm(a['count']) if 'count' in a else was.get('count') if was else None
+        if a.get('count') not in (None, False, '') and not count:
+            fail(f'expr: count is a signal ("clk", "clk:fall") or {{signal, edge}}, not {json.dumps(a["count"])}')
+        if isinstance(a.get('count'), dict) and a['count'].get('edge') is not None and a['count']['edge'] not in COUNT_EDGES:
+            fail(f'expr: count\'s edge is {", ".join(COUNT_EDGES)}, not {json.dumps(a["count"]["edge"])}')
         scope = expr_text(a['scope']) if 'scope' in a else was['scope'] if was else ''
+        if count and 'count' in a:
+            self.count_ok(scope, count)
         same = [i for i, y in enumerate(xs) if y is not was and y['text'] == text]   # any scope: its row ƒ is by the text (B-22)
         if same:
             fail(f'expr: it is there already (id {same[0] + 1}' + (f', scope {xs[same[0]]["scope"] or "the top"})' if xs[same[0]]['scope'] != scope else ')'))
@@ -1423,6 +1456,12 @@ class Editor:
                 x[k] = bool(a[k])
         if a.get('mark') is not None:
             x['mark'] = a['mark']
+        if 'measure' in a:
+            x['measure'] = measure_norm(a['measure'])
+        if 'count' in a:
+            x['count'] = count
+        if x.get('measure') and 'row' not in a:   # its arrows are over its row
+            x['row'] = True
         if a.get('radix') is not None and not (a['radix'] in RADIX or re.fullmatch(r's?q\d{1,3}', str(a['radix']))):
             fail(f'radix: one of {", ".join(RADIX)}, q8, sq15 …, not {json.dumps(a["radix"])}')
         if ('radix' in a or 'analog' in a) and not x['row']:
@@ -1454,6 +1493,30 @@ class Editor:
             xs.append(x)
         self.st['exprs'] = [expr_json(y) for y in xs]
         return {'id': at(xs, x)}
+
+    def count_ok(self, scope, count):
+        """sva.js countRow and countEdge on the page's signals: from the expression's module up, else a name or the end of a path
+        (of several the one nearest the top); a bus counts its changes only."""
+        n, sigs = count["signal"], [r for r in self.m.sigs() if not r.get("dup")]
+        paths = lambda r: [p for p in (r['full'], r.get('path')) if p]
+        hit, s = [], scope or ''
+        while True:
+            hit = [r for r in sigs if (s + '.' + n if s else n) in paths(r)]
+            if hit or not s:
+                break
+            s = s.rsplit('.', 1)[0] if '.' in s else ''
+        if not hit:
+            hit = [r for r in sigs if r['name'] == n or any(p.endswith('.' + n) for p in paths(r))]
+            if len(hit) > 1:
+                top = min(r['full'].count('.') for r in hit)
+                hit = [r for r in hit if r['full'].count('.') == top]
+        if not hit:
+            fail(f'expr: count: no signal "{n}"')
+        if len({r['full'] for r in hit}) > 1:
+            fail(f'expr: count: "{n}" is more than one signal: {", ".join(r["full"] for r in hit[:4])} — give more of its path')
+        w = hit[0].get('width') or 1
+        if w > 1 and (count['edge'] or 'change') != 'change':
+            fail(f'expr: count: {hit[0]["name"]} is a bus ({w} bits): it counts its changes (change), not {count["edge"]}')
 
     def follow_set(self, keep, rename=None, add=None):
         """The gaps' signals (gapSignals) of the expressions' rows ƒ: those keep() says stay, renamed, one added (the gaps on,

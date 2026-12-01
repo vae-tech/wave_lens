@@ -399,6 +399,27 @@ make config WAVES=work/x.vcd SVA="checks/*.sv"                                  
   <tr><td><span class="ui">ƒ row</span></td><td>drawn as a signal in the group <b>ƒ expressions</b> under the top (a bus when it is wider than a bit); a click on the row finds its line</td></tr>
   <tr><td><span class="ui">|Δ|</span></td><td>a marker at the start of each match in the window (at most 200), in its colour, with the Δ between them on (<a href="viewer.html#measure">the Δ, its bound</a>); again: they go</td></tr>
 </table>
+<h3 id="expr-measure">Measures: the time from match to match</h3>
+<p>⟷ on a line measures its expression: an arrow in a lane of its own over its row ƒ (drawn when it was not) from each match to the
+  next one's start, its time on it. In the editor (✎), <span class="ui">Measure</span> chooses <i>to the next match</i> or <i>each match</i>
+  (over each match: how long it holds), and <span class="ui">Count</span> names a signal whose edges each arrow counts — the names are
+  offered as you type, from the module in <span class="ui">Names from</span> up — with the edge beside it: <i>rise</i> ↑, <i>fall</i> ↓,
+  <i>edge</i> ↕ (either) or <i>change</i> × (a bus counts its changes). The clock gives the cycles between two requests, a strobe how many
+  beats a burst took, a bus how many values went by.</p>
+<figure><img src="img/sva-expr-measure.png" alt="Two expressions measured: arrows over their rows ƒ, wait over each of its matches, access from each to the next, each with its time and the rises of PCLK in it" loading="lazy">
+<figcaption><b>Two measures.</b> <i>wait</i> (<code>PSEL &amp;&amp; !PREADY</code>) over each match: how long the master waited, in
+  ns and in rises of PCLK; <i>access</i> from each start to the next: the time between two transfers. The line under each says the
+  shortest, the longest and the mean, and the count's least and most.</figcaption></figure>
+<table>
+  <tr><th>Where</th><th>What</th></tr>
+  <tr><td>the arrow's text</td><td><code>40 ns · 4↑PCLK</code>: the time, the edges counted in it (from its start, not counted, to its end); a short arrow keeps <code>4↑</code> or nothing — zoom in, or ≡</td></tr>
+  <tr><td>the line under the expression</td><td><code>⟷ to the next match: 6 · 40 ns … 3.17 µs, mean 925 ns · ↑aclk 4 … 317</code></td></tr>
+  <tr><td>≡ on the line</td><td>each match with its own measure</td></tr>
+  <tr><td>the gaps on the waves</td><td>an arrow is cut where the waves are; its time and its count are the dump's, whole</td></tr>
+  <tr><td><code>expr</code> command</td><td><code>{"op": "expr", "id": 2, "measure": "next", "count": "PCLK"}</code> (<code>"PCLK:fall"</code>,
+    <code>{"signal", "edge"}</code>); <code>expr_matches</code> lists the arrows; an agent's <code>wave_find</code> measures in the dump itself
+    (<a href="mcp.html#wave-find-measure">AI agents</a>)</td></tr>
+</table>
 <p><b>The project's expressions.</b> The setting <code>exprLibrary</code> (a config's <code>"config"</code>: <code>[{"text": "PSEL &amp;&amp; !PREADY", "label": "wait"}]</code>)
   lists the conditions a project looks for: the editor offers them as you type, by label or text, and <span class="ui">Library…</span> adds one to the list.</p>
 <h3 id="expr-gap">The waves cut to the matches</h3>
@@ -571,7 +592,7 @@ make sva-eval WAVES=x.fst SVA="pkg.sv checks.sva" SCOPE=tb.dut ARGS="--junit rep
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.72 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

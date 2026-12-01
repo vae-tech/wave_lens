@@ -28,7 +28,7 @@
   const VARIANTS = {
     bus: ['AXI4 · the ports read as transactions', d => keep(d, { bus: true })],
     sva: ['AXI4 · $stable, throughout, intersect: three checks of axi4.sva on the first burst', d => keep(d, { checks: true })],
-    expr: ['AXI4 · the expressions single, burst, W stalled by the RAM', d => keep(d, { exprs: ['bus busy', 'single', 'burst', 'W stalled by the RAM'] })],
+    expr: ['AXI4 · the expressions single, burst, W stalled by the RAM, two measured', d => keep(d, { exprs: ['bus busy', 'single', 'burst', 'W stalled by the RAM'] })],
     gaps: ['AXI4 · the idle bus cut out', d => keep(d, { exprs: ['bus busy'] })],
     marks: ['AXI4 · bookmarks in their lanes, arrows, markers with a bound, a span', marks],
     find: ['AXI4 · find ready, Mask: the READY of every port', d => keep(d)],
@@ -64,11 +64,13 @@
       const r = await v.run([{ op: 'unfold', groups: [at('axi_w_no_bubble'), at('axi_w_burst_16')] }]);
       if (r[0] && r[0].error) console.warn('features.js sva', r[0].error);
     },
-    // the list of expressions open, "single" picked, the cursor at its first match
+    // the list of expressions open, "single" picked, the cursor at its first match; "single" measured from match to match and
+    // "W stalled by the RAM" over each stall, both counting aclk's rises: arrows over their rows ƒ
     async expr(v) {
       press(v, '[data-x="open"]');
       press(v, '[data-x="tw"][aria-expanded="false"]');
-      await v.run([{ op: 'expr_go', id: 2, n: 1 }]);
+      await v.run([{ op: 'expr', id: 2, measure: 'next', count: 'aclk' }, { op: 'expr', id: 4, measure: 'each', count: 'aclk' },
+        { op: 'expr_go', id: 2, n: 1 }]);
     },
     async gaps(v) { gapsButton(v); },
     // the master's port alone; two markers at the two SLVERRs in the lanes of BRESP and RRESP, their Δ bound to 2 µs (red: over

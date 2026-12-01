@@ -576,7 +576,7 @@ class Views(unittest.TestCase):
         self.assertEqual((out[0]['t'], out[0]['k'], out[1]['time'], out[1]['n'], out[1]['share'], out[2]['first'], out[2]['matches'], out[3]['exprs']),
                          (5, 1, 3, 2, 0.5, 1, [[1, 2]], [{'id': 1, 'n': 1, 'first': 4, 'share': 0.25}]))
         self.assertEqual(W.ns_out([{'op': 'expr', 'cut': {'gaps': 2, 'kept': 5000, 'total': 20000, 'parts': [[2000, 7000]]}}], True)[0]['cut'], {'gaps': 2, 'kept': 5, 'total': 20, 'parts': [[2, 7]]})
-        self.assertIn('expr(id? text? scope? label? color? on? row? mark? gap? follow? radix? analog? delete?)', next(t for t in W.TOOLS if t['name'] == 'view_edit')['description'])
+        self.assertIn('expr(id? text? scope? label? color? on? row? mark? gap? follow? measure? count? radix? analog? delete?)', next(t for t in W.TOOLS if t['name'] == 'view_edit')['description'])
 
     def test_gaps_view(self):
         """The gaps on the waves in the agent's words: view_get says them, a cut (the page's) in ns."""
@@ -1593,6 +1593,20 @@ class Bughunt1110(unittest.TestCase):
         r = self.call('wave_find', expr='a', limit=3)
         self.assertEqual(r['columns'], ['cycle', 't', 'end_cycle', 'end_t'])
         self.assertEqual(r['rows'], [[0, 5, 0, 5], [1, 15, 1, 15], [2, 25, 2, 25]])
+
+    def test_find_expr_measures(self):
+        """Roadmap 8: an expression measured as the page's ⟷ — its matches as stretches (cycles one after another one stretch, to the
+        edge after the last), each measured (each) or to the next one's start (next), a signal's edges counted in (start, end]."""
+        r = self.call('wave_find', expr='!a', measure='each', count='clk')   # a 0 at the edges 55 … 85: one stretch to 95
+        self.assertEqual((r['matches'], r['measure_columns'], r['measure_rows']), (4, ['from', 'to', 'dt', 'count'], [[55, 95, 40, 4]]))
+        self.assertEqual(r['measures'], {'kind': 'each', 'n': 1, 'min': 40, 'max': 40, 'mean': 40,
+                                         'count': {'signal': 'tb.clk', 'edge': 'rise', 'min': 4, 'max': 4, 'total': 4}})
+        r = self.call('wave_find', expr='a', measure='next', count={'signal': 'bus', 'edge': 'change'}, limit=2)
+        self.assertEqual((r['measure_rows'], len(r['rows'])), ([[5, 95, 90, 1]], 2))   # bus changes at 40 between the two stretches
+        self.assertEqual(self.call('wave_find', expr='a', measure='each')['measure_columns'], ['from', 'to', 'dt'])
+        self.assertIn('is a bus', self.error('wave_find', expr='a', count='bus:rise'))
+        self.assertIn('"measure"', self.error('wave_find', expr='a', measure='x'))
+        self.assertIn('nosuch', self.error('wave_find', expr='a', count='nosuch'))
 
     def test_sva_check_per_names_the_missing_key(self):   # B-60
         src = 'x: assert property (@(posedge clk) a);'

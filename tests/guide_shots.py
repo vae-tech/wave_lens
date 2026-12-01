@@ -692,6 +692,13 @@ def sva(S, ex, build):
     S.quiet(page)
     S.save('sva-expr-edit', v.locator('.xpanel'))
     v.locator('.xpanel [data-x=noedit]').click()
+    # measures (⟷): wait over each match, access from each to the next, each counting PCLK's rises; arrows over their rows ƒ
+    page.evaluate("""document.querySelector('.wv').waveView.run([{ op: 'expr', id: 1, measure: 'each', count: 'PCLK' },
+      { op: 'expr', id: 2, measure: 'next', count: 'PCLK' }])"""); shots.settle(page); page.wait_for_timeout(200); shots.settle(page)
+    S.quiet(page)
+    S.save('sva-expr-measure', v, upto=v.locator('.notes'))
+    page.evaluate("""document.querySelector('.wv').waveView.run([{ op: 'expr', id: 1, measure: null, count: null, row: false },
+      { op: 'expr', id: 2, measure: null, count: null }])"""); shots.settle(page)
     # the waves cut to the matches of the first
     page.evaluate("""document.querySelector('.wv').waveView.run([{ op: 'gaps', idle: 1, keep: 0 }, { op: 'expr', id: 1, gap: true }])"""); shots.settle(page); page.wait_for_timeout(200); shots.settle(page)
     S.quiet(page)

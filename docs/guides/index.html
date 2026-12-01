@@ -57,7 +57,7 @@
 <div class="page">
 <main>
 <header class="hero">
-  <div class="kicker">WaveLens 0.72</div>
+  <div class="kicker">WaveLens 0.73</div>
   <h1>WaveLens</h1>
   <p class="lead">A simulator dump (VCD or FST) or a <a href="https://wavedrom.com">WaveDrom</a> diagram as one
     self-contained HTML page: an interactive wave viewer that reads the bus, checks your assertions and cuts out the idle time.
@@ -115,11 +115,15 @@
 <h2><span class="n">03</span>Expressions: search the waves by a condition</h2>
 <p class="pitch">A condition over the signals, written as in SystemVerilog, is marked wherever it holds — a strip, a line at its
   start or a band — gets a row of its own and is counted: how often, how long, the first and the last time. Here
-  <b>ƒ single</b> and <b>ƒ burst</b> tell the address handshakes apart by AxLEN, and <b>ƒ W stalled by the RAM</b> shades every stall.</p>
+  <b>ƒ single</b> and <b>ƒ burst</b> tell the address handshakes apart by AxLEN, and <b>ƒ W stalled by the RAM</b> shades every stall;
+  measured, the time from one match to the next and the clock cycles in it stand over its row.</p>
 <ul class="tryit">
   <li>Pick an expression in the list, then <kbd>]x</kbd> / <kbd>[x</kbd> step through its matches.</li>
   <li>Type your own in the list's field: <code>m_axi_rvalid &amp;&amp; m_axi_rlast</code>, Enter.</li>
-  <li><b>|Δ|</b> on an expression puts a marker at every match in sight, the Δ between them on the waves; <b>≡</b> lists the matches.</li>
+  <li><b>⟷</b> measures one: over its row an arrow from each match to the next, its time and the clocks in it —
+    here <b>single</b> to the next single (<code>3.17 µs · 317↑aclk</code> across a gap) and each stall of the RAM. ✎ chooses
+    what is counted: a signal's rises, falls, either or every change.</li>
+  <li><b>≡</b> lists the matches with their measures; <b>|Δ|</b> puts a marker at every match in sight.</li>
 </ul>
 <p><a class="guide" href="sva.html#expressions">Guide: Expressions →</a></p>
 <div class="demo"><div data-demo="expr" id="demo-expr"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
@@ -257,7 +261,7 @@
   (<code>tests/guide_shots.py</code>) from the examples' pages; the VS Code one by <code>make vscode-e2e</code>.</p>
 </main>
 </div>
-<footer>WaveLens 0.72 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
+<footer>WaveLens 0.73 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
 <script src="../../wavelens/wavelens.config.js"></script>
 <script src="../../wavelens/wavelens.js"></script>
 <script src="../../wavelens/sva.wasm.js"></script>

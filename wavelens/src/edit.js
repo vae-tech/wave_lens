@@ -360,16 +360,20 @@ command('measures', '', 'the Δ of your markers as a table (shown or not): [{fro
 v => ({ measures: measureList(v) }));
 // the expressions of the page: its list is the plugin's (wavelens/sva.js), which needs the engine
 const exprs = v => v.svaExprs || fail('expressions need the assertion engine in the page (sva.js and sva.wasm.js: no mkhtml.py --no-sva)');
-command('expr', 'id? text? scope? label? color? on? row? mark? gap? follow? radix? analog? delete?',
+command('expr', 'id? text? scope? label? color? on? row? mark? gap? follow? measure? count? radix? analog? delete?',
   'an expression of the signals in the list of expressions ' +
   '(SystemVerilog, as ' +
   'in an assertion; @(posedge clk) … samples it at a clock; names from scope up to the top, a full path too): a new one (text; a text that does not value ' +
   'is refused), or expression id (1, 2 … as listed) changed; label: its text on the waves, color (null: the colour of its place), on: its marks, mark: ' +
   'band (a pale band where it holds), line (where it starts) or strip (only the strip at the top), row: drawn as a signal too; gap: the waves cut to the ' +
   'matches of the expressions that have it (idle and keep of the gaps command; the gaps on, on the waves, for as long as one has it); follow: the ' +
-  'gaps follow its changes as a signal\'s (gaps signals: its row ƒ, drawn; the gaps on, on the waves; gap or follow); radix, analog (rows, ' +
+  'gaps follow its changes as a signal\'s (gaps signals: its row ƒ, drawn; the gaps on, on the waves; gap or follow); measure: next (an arrow from ' +
+  'each match to the next one\'s start) or each (over each match), null: none — in a lane over its row ƒ (drawn), with the time; count: a signal ' +
+  'whose edges each arrow counts in (start, end], "clk", "clk:fall" or {signal, edge: rise | fall | edge | change} (left out: rise of a bit, ' +
+  'change of a bus; names from scope up), null: none; the dump\'s times, the gaps cut the arrows only; radix, analog (rows, ' +
   'null: none): of its row, a bus when the value is wider than a bit ({a, b}, addr - base); delete: id or "all"; ' +
-  '-> what it found (n, time, share, first, last, min, max), with gap or follow what the waves leave (cut)', (v, a) => {
+  '-> what it found (n, time, share, first, last, min, max), measures {n, min, max, mean, count {signal, edge, min, max, total}}, with gap or ' +
+  'follow what the waves leave (cut)', (v, a) => {
   idOk(a.id, 'expression'); cmdColor(a);
   if (a.radix != null && !isRadix(a.radix)) fail(`radix: one of ${RADIX.join(', ')}, q8, sq15 …, not ${JSON.stringify(a.radix)}`);
   return exprs(v).set(a);
@@ -378,7 +382,8 @@ command('expr_go', 'id? dir? n?', 'the cursor to the next (dir 1) or previous (-
   '(1 …); its signals highlighted, its marks stronger; id default the one picked, else the first marked -> {id, t, k, n}: the time, which match, how many ' +
   '(n 0: never true)', (v, a) => { idOk(a.id, 'expression'); return exprs(v).goTo(a); });
 command('expr_matches', 'id? from? to? limit? offset?', 'what the expressions found: without id every one\'s numbers (exprs: [{id, expr, n, time, share, ' +
-  'first, last, min, max} | {… error}]), with id its stretches in [from, to] too (matches: [[from, to], …], limit default 100, next_offset)', (v, a) => {
+  'first, last, min, max, measures?} | {… error}]), with id its stretches in [from, to] too (matches: [[from, to], …], limit default 100, ' +
+  'next_offset) and, measured, its arrows (measures: [[from, to, dt, count?], …], measures_total)', (v, a) => {
   idOk(a.id, 'expression');
   return exprs(v).matchesOf(a, a.from != null ? cmdTime(v, a.from) : v.M.t0, a.to != null ? cmdTime(v, a.to) : v.M.t1);
 });
