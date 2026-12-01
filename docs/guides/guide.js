@@ -1,6 +1,9 @@
-/* docs/guides/guide.js — the guides' contents (from the h2 headings into <nav class="toc">), a picture opened large on a
+/* docs/guides/guide.js — the guides' light grey theme, their contents (from the h2 headings into <nav class="toc">), a picture opened large on a
    click, and on the site (GitHub Pages) a link to a .md of the repository made a link to it on GitHub, where it is shown. */
 (() => {
+  // light grey whatever the system's scheme (<html data-theme="light">): wavelens.config.js's theme null (auto) takes it away as it
+  // loads, before this file on a guide with live viewers
+  if (window.WaveLens && !document.documentElement.dataset.theme) WaveLens.setTheme('light');
   // the site: the .md files are not pages there (a clone, file://, opens them as they are)
   if (/\.github\.io$/.test(location.hostname)) {
     const top = new URL('../../', document.currentScript ? document.currentScript.src : location.href);

@@ -219,13 +219,14 @@ Object.assign(WaveView.prototype, {
     if (!brows.some(r => r.tr.length)) {   // as sva diff: a dump with no value change has nothing to compare (B-31 of review 2026-11-22)
       this.picHold = null; return fail(`${nm}: no value change in it: nothing compared${still()}`); }
     this.cmpBack();   // these rows' own values again: compared with B, or the one before
-    let differ = 0, missing = 0, omitted = 0; const byName = [];
+    let differ = 0, missing = 0, omitted = 0; const byName = [], used = new Set();
     for (const a of mine) {
       // left out of B by its reader: under any name it could have there (then not looked for under another one)
       const ns = [(a.src && a.src.path) || a.path, scope && scope + '.' + a.full, scope && scope + '.' + a.name, a.full, a.name].filter(Boolean);
       const out = ns.some(n => left.has(n) && !bs.has(n)) || (!ns.some(n => bs.has(n)) && (leftLeaf.get(String(a.name).split('.').pop()) || [])
         .some(p => p.endsWith('.' + a.name) || p.endsWith('.' + a.full)));
       const hit = out ? null : cmpFind(bs, byLeaf, a, scope), b = hit && hit.b;
+      if (b) used.add(b);
       if (!b) { rows.set(a, { missing: !out, omitted: out, spans: [] }); if (out) omitted++; else missing++; continue; }
       const other = cmpText(a) !== cmpText(b) || (!cmpText(a) && (a.width || 1) !== (b.width || 1));
       const spans = other ? [[from, to]] : diffSpans(a, b, from, to), by = hit.byName ? cmpPath(b) : null;
@@ -234,18 +235,26 @@ Object.assign(WaveView.prototype, {
       if (spans.length) differ++;
     }
     this.picHold = null;
+    // what only B has (B-20): its signals not asked for (no name of these rows) and the ones read that no row took — when these waves
+    // are their dump whole; a page made of a dump by the tools (meta.waves: a view, its signals a pick of the dump's) cannot tell
+    // what only B has from what the view left out: none said
+    const view = !!(this.M.src && this.M.src.meta && this.M.src.meta.waves);
+    const onlyB = view ? [] : ((doc.meta && doc.meta.unasked) || []).concat(brows.filter(r => !used.has(r)).map(r => r.path || r.full));
     this.cmp = { name: nm, rows, differ, missing, omitted, compared: rows.size - missing - omitted, from, to, starts: cmpStarts(rows), first: cmpFirst(rows),
-      byName, waves: true, a: this.runsA(), asked: win ? { from: w0, to: w1 } : null };
+      byName, onlyB, waves: true, a: this.runsA(), asked: win ? { from: w0, to: w1 } : null };
     this.cmpSrc = { file, name: nm };   // what ⟳ reads again (openDump), Compare compares again over another window
     if (this.cmpPick && this.cmpPick.file === file) this.cmpPick = null;   // the pick is the compare now (a later pick stays)
     this.cmpMarks(); this.cmpShow(); this.draw();
     const c = this.cmp, who = this.cmpWho();
     const said = `${nm}: ${differ} of ${c.compared} signals differ${c.first == null ? '' : `, the first at ${f(c.first)}`}${who}` +
       (missing ? ` · ${missing} not in it` : '') + (omitted ? ` · ${omitted} not read (dumpBudget)` : '') +
+      (onlyB.length ? ` · ${onlyB.length} only in ${nm}` : '') +
       (from > this.M.t0 || to < this.M.t1 ? ` · compared ${f(from)} … ${f(to)}${win ? '' : ' (both dumps)'}` : '') +
       (byName.length ? ' · ' + cmpByName(c) : '');
     this.toast(said + (differ ? ' · ]d [d go to them' : '')); this.log('ok', 'compared with ' + said);
-    return { name: nm, compared: c.compared, differ, missing, omitted, first: c.first, from, to, byName: byName.length, rank: c.rank,
+    if (onlyB.length) this.log('info', `only in ${nm} (${onlyB.length}): ${onlyB.slice(0, 40).join(', ')}` +
+      (onlyB.length > 40 ? ` … +${onlyB.length - 40}` : ''));
+    return { name: nm, compared: c.compared, differ, missing, omitted, onlyB: onlyB.length, first: c.first, from, to, byName: byName.length, rank: c.rank,
       ...(c.asked ? { asked: c.asked } : {}) };
   },
   // who differed first and what followed (the compare's rank), for its toast: " · first PSEL, then PENABLE +10 ns"
@@ -331,6 +340,7 @@ Object.assign(WaveView.prototype, {
     const pb = this.cmpPicked().b, pickTxt = pb ? `B: ${this.cmpPendName()}` : `A: ${this.runName(this.runPickA)}`;
     b.hidden = !this.cmp && !pend; b.textContent = this.cmp ? `≠ ${this.cmp.differ} ✕` : `${pickTxt} ✕`;
     b.title = this.cmp ? `${this.cmp.name}: ${this.cmp.differ} of ${this.cmp.compared} signals differ${this.cmp.missing ? `, ${this.cmp.missing} not in it` :
+      ''}${this.cmp.onlyB && this.cmp.onlyB.length ? `, ${this.cmp.onlyB.length} only in it (the log names them)` :
       ''}${this.cmp.byName.length ? `; ${cmpByName(this.cmp)}` : ''}; ]d [d go to the differences; click: compare no more` :
       pend ? (pb ? `${this.cmpPendName()} picked, not compared yet: Compare (g=) compares it; click: drop it` : `A ${this.runName(this.runPickA)} ` +
         'picked: Compare (g=) opens its waves here (pick B too: a run in the Runs panel); click: drop it') : '';

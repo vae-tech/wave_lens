@@ -42,7 +42,7 @@ const GAP_COUNTS = ['off', 'clock', 'edges', 'rise', 'fall', 'any'];   // gapCou
 // the kinds of a state's keys (null: each may be): a state with a key of another kind is applied in nothing (set_state, Load…;
 // tools/viewedit.py state_kinds) -> the first such key said, or null
 const STATE_LISTS = ['bookmarks', 'arrows', 'markers', 'groups', 'spans', 'hidden', 'dups', 'bits', 'exprs'];
-const STATE_MAPS = ['config', 'paint', 'radix', 'analog', 'folds', 'order'], STATE_TIMES = ['from', 'to', 'cursor', 'cursor2'];
+const STATE_MAPS = ['config', 'paint', 'radix', 'analog', 'folds', 'order', 'only', 'fsm', 'modules'], STATE_TIMES = ['from', 'to', 'cursor', 'cursor2'];
 function stateKinds(st) {
   for (const [k, v] of Object.entries(st)) {
     const what = v == null ? null : STATE_LISTS.includes(k) && !Array.isArray(v) ? 'a list'
@@ -157,13 +157,13 @@ class WaveView {
     // the page's edits (tools/viewedit.py), then undo starts from the page as it opens; a live page: the agent hears of this viewer
     this.ready = this.applyEdits().finally(() => this.undoTick(true)); liveHello(); liveShow();   // (a link to a moment goes after it)
     // the Modules panel open at once: a dump read as it is needed (its modules folded, nothing read: where to start), or always
-    // (⟳ of these waves, opts.modsAgain: open or closed as it was, its filter, B-21)
+    // (⟳ of these waves, types applied, Forget: opts.modsAgain, the panel as it was — open or closed, its module, filters, opened
+    // modules and picked: B-21 of 2026-11-28, B-03 and B-14 of 2026-12-01)
     const mo = this.S.modulesOpen, ma = this.opts.modsAgain; if (ma) this.opts.modsAgain = null;   // (once: not the next viewer's)
     if (ma ? ma.open : mo === true || (mo === 'large' && this.lazy)) this.ready.then(() => {
       if (!VIEWS.has(this) || this.mods || !this.scopes().length) return;
       this.modules(true);
-      const p = this.mods; if (!ma || !p) return;
-      p.sub = !!ma.sub; p.subEl.checked = p.sub; p.sq = ma.sq || ''; p.sqEl.value = p.sq; p.render();
+      if (ma && this.mods) this.mods.take(ma);
     });
     const ds = M.src && M.src.meta && M.src.meta.stats;   // the dump's statistics (mkhtml.py): a line of the log, the busiest under it
     if (ds) this.log('info', `the dump: ${ds.signals} signals, ${ds.changing} change, ${ds.dead} never change` + (ds.busiest && ds.busiest[0] ?
@@ -480,7 +480,7 @@ class WaveView {
     // a bus's bits go with it through Hide, Only, the FSM layer and the Mask: under every bus kept (a bit hidden by its path stays out)
     const bits = list => (this.bitsOpen.size ? this.withBits(list.filter(r => r.bit == null), H) : list);
     this.rowsStale = false;
-    this.rowsHid = H.size ? rows.filter(r => (add && F(r)) || (!(r.type !== 'space' && r.type !== 'lane' && r.full && !r.ug && H.has(r.full)) &&
+    this.rowsHid = H.size ? rows.filter(r => (add && F(r)) || (!(r.type !== 'space' && r.type !== 'lane' && r.full && !r.ug && H.has(this.hidKey(r))) &&
       !r.anc.some(id => ids.has(id)))) : rows;
     if (F && !add) { const kept = bits(this.rowsHid.filter(this.fsmKeep())); return unmasked ? kept : (this.rowsAll = kept); }
     const rows2 = also(this.rowsHid, this.onlyOn() ? this.onlyKeep(this.rowsHid) : this.rowsHid);
@@ -793,7 +793,7 @@ class WaveView {
     for (const g of this.ugroups) { const rm = out.filter(r => r.ug.name === g.name).map(r => r.full);
       if (rm.length) g.signals = g.signals.filter(f => !rm.includes(f)); }
     if (out.length) this.ugMemo = null;
-    for (const r of [].concat(rows)) { const p = typeof r === 'string' ? r : r && !r.ug && (r.full || r.path); if (p) this.hiddenRows.add(p); }
+    for (const r of [].concat(rows)) { const p = typeof r === 'string' ? r : r && !r.ug && (r.full ? this.hidKey(r) : r.path); if (p) this.hiddenRows.add(p); }
     this.allRows(); this.onlyFix();   // the selection, the run, the anchors, the range's signal: what is shown (a row out of your group: gone)
     this.saveRows(); this.renderNames(); this.draw(); return this;
   }
@@ -823,6 +823,7 @@ class WaveView {
         bookmarks: this.bookmarks(), arrows: this.arrowList(),
         markers: this.markList(), spans: this.spanList(),
         groups: this.groupList(), only: this.onlyState(), fsm: this.fsmState(), compare: this.cmpState(), compareShow: this.cmp ? this.cmpRun : null,
+        modules: this.mods ? this.mods.keep() : null,   // the Modules panel (null: closed)
         runsOver: this.runsWin ? Object.assign({}, this.runsWin) : null, runsMode: this.runsMode === 'open' ? 'open' : 'compare' };
     // none is said (null, the kind "any"): a state loaded later clears what is there then (a key left out keeps it)
     st.cursor2 = this.cursor2 ?? null;
@@ -920,13 +921,16 @@ class WaveView {
     }
     if (st.radix !== undefined || st.analog !== undefined) this.saveRows();   // once (renderNames and draw: find() below)
     if (st.order !== undefined) { this.order = ownOrder(st.order); this.orderWas = null; this.rowsStale = true; this.saveRows(); }
-    if (st.hidden !== undefined) { this.hiddenRows = new Set((st.hidden || []).filter(p => seen(p))); this.rowsStale = true; this.saveRows(); }
+    if (st.hidden !== undefined) {   // ("=path": the signal of a module's path, B-05)
+      this.hiddenRows = new Set((st.hidden || []).filter(p => seen(typeof p === 'string' && p[0] === '=' ? p.slice(1) : p)));
+      this.rowsStale = true; this.saveRows(); }
     // the highlight after the bits (a bit of a bus shown bit by bit: its row); a path not found (a bit of a bus folded) left out, said
     if (C.highlight !== undefined) { const pk = this.picks = hlPick(M, C.highlight, this.rowPool().concat(this.ugRows().filter(r => r.type === 'group')));
       const got = new Set([...pk.keys()].flatMap(r => [r.full, r.name]));
       prefixes(C.highlight).filter(p => !p.includes('*')).forEach(p => { if (seen(p) && !got.has(p)) miss.add(p); }); }
     // "only": {modules: [paths], on} (on left out: on), null: every module; a path not of a module here: left out (said)
-    if (st.only !== undefined) { const o = st.only && typeof st.only === 'object' ? st.only : null, ms = o && Array.isArray(o.modules) ? o.modules : [];
+    // (modules as a text, as the command takes them: "tb.u1, tb.u2" — B-18: not an Only of no module)
+    if (st.only !== undefined) { const o = st.only && typeof st.only === 'object' ? st.only : null, ms = o ? prefixes(o.modules) : [];
       ms.forEach(p => { if (!this.scopeOf(p)) miss.add(String(p)); });
       const mods = this.onlyNorm(ms);   // (modules named, none here: no Only, not one that leaves no row)
       this.only = o && (mods.length || !ms.length) ? { modules: mods, on: o.on !== false } : null; this.onlyMemo = null;
@@ -937,6 +941,8 @@ class WaveView {
       const have = new Set(this.fsms().map(r => r.full)); ps.forEach(p => { if (!have.has(p)) miss.add(p); });
       const sigs = ps.filter(p => have.has(p));
       this.fsm = o && sigs.length ? { mode: FSM_MODES.includes(o.mode) ? o.mode : 'only', signals: sigs } : null; this.fsmMemo = null; this.fsmShow(); }
+    // "modules": the Modules panel {open, module, filter, signals, submodules, sort}; null (or open false): closed
+    if (st.modules !== undefined) { const k = st.modules; if (k && k.module && !this.scopeOf(String(k.module))) miss.add(String(k.module)); this.modsSet(k); }
     if (st.bookmarks !== undefined || st.arrows !== undefined) {
       const bms = (Array.isArray(st.bookmarks) ? st.bookmarks : []).filter(b => b && typeof b === 'object')
         .filter(b => !b.signal || seen(b.signal) || (b.signal = null, true));   // on the time axis when its signal is not here
@@ -1097,6 +1103,7 @@ class WaveView {
     if (G.indexedDB) await stateDb('readwrite', s => s.delete('last')).catch(() => { /* none kept */ });
     this.root.dispatchEvent(new CustomEvent('wavelens:forget', { bubbles: true, detail: { keys: gone } }));
     const root = this.root, opts = this.opts, doc = this.doc, panelBox = this.panelBox;
+    opts.modsAgain = this.modsKeep();   // the Modules panel as it was (B-14; taken once by the new viewer)
     if (this.runsP) this.runsP.close(true);
     this.destroy(); root.innerHTML = '';
     const v = new WaveView(root, doc, opts); v.panelBox = panelBox;
@@ -1185,7 +1192,7 @@ class WaveView {
       const st = keep ? this.runsKeep() : null, root = this.root, opts = Object.assign({}, this.opts,
         { title: file.name, dumpSrc: src, dumpDate: r.info.date, svWhy: why, svRun: run,
           loadCodes: src.load,
-          modsAgain: keep && !this.modsAsSet ? { open: !!this.mods, sq: this.mods ? this.mods.sq : '', sub: this.mods ? this.mods.sub : false } : null,
+          modsAgain: keep && !this.modsAsSet ? this.modsKeep() : null,
           evalSva: src.eval }),
         panel = keep && this.fsmPanelOf(), runs = keep && this.runsOf();
       this.runsTo = undefined;
@@ -1198,7 +1205,8 @@ class WaveView {
       this.destroy(); root.innerHTML = '';
       const v = new WaveView(root, r.doc, opts); v.panelBox = this.panelBox;   // the panels open where they were
       if (st) { await v.ready;   // its own undo base first (the page's edits), then the state kept, then the history of before: ctrl+Z
-        delete st.title; if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); v.undoTake(this); }
+        delete st.title; delete st.modules;   // (the panel: modsAgain, with its opened modules and picked; or as now set: modsAsSet)
+        if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); v.undoTake(this); }
       else if (piece) {
         try { await v.setState(Object.assign({}, piece, { wavelens: 'state' })); } catch (e) { v.logError(e, `${file.name}: its view: ${e.message}`); } }
       if (cmpAgain) v.comparePick({ file: cmpAgain.file, name: cmpAgain.name, show: cmpAgain.run });   // B picked again: Compare compares it (as shown)
@@ -1276,7 +1284,9 @@ class WaveView {
       if (!quiet && (ne || nf || np)) this.toast(`${what}: no signal of these ${np ? 'paths' : 'names'} without labels${log.length ? ' · ' + log[0] : said}`);
       return this; }
     const st = this.state(), root = this.root, opts = this.opts, panel = this.fsmPanelOf();
+    opts.modsAgain = this.modsKeep();   // (taken once by the new viewer)
     this.destroy(); root.innerHTML = '';
+    delete st.modules;   // (the panel: modsAgain, with its opened modules and picked)
     const v = new WaveView(root, doc, opts); v.panelBox = this.panelBox; delete st.title; await v.ready; await v.setState(st); v.undoTake(this);
     v.fsmPanelAgain(panel);   // the FSM panel: its new FSMs
     v.toast(`${what}: labels or fields for ${n} signal${n === 1 ? '' : 's'}${said}`); v.log('ok', `labels or fields for ${n} signal${n === 1 ? '' : 's'}`);
@@ -1846,7 +1856,8 @@ class WaveView {
     const s = b.signal ? this.sigByPath(b.signal) : null;
     if (s) { if (s.bit != null && !this.bitsOpen.has(s.of.full)) { this.setBits(s.of, true, true); this.saveRows(); }   // a bit of a bus folded: shown
       if (s.anc.some(id => this.collapsed.has(id))) { s.anc.forEach(id => this.collapsed.delete(id)); this.foldTouched = true; }
-      this.sel = s; }
+      // a signal out of the view (Hide, Only): not selected, said; the selection as it was (B-19: answered as selected, then dropped)
+      if (this.shown(s)) this.sel = s; else this.toast(`${s.full} is hidden (or left out by Only): not selected`); }
     this.renderNamesNow(); if (s && this.shown(s)) this.rangeFollow(s);   // the range counted on it as on a select
     this.draw();
     if (!this.topTo(b.top) && s && this.vis.includes(s) && !this.inSight(s)) this.centerRow(s);

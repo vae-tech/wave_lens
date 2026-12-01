@@ -66,8 +66,9 @@ docs/                         what you look at
   index.html                  the reference page with live examples (opens from file://)
   axi4.html                   the demo page of the site (GitHub Pages): examples/axi4's view
   USAGE.md, DEVELOPMENT.md    the user's guide; this file
-  guides/                     the guides as HTML with pictures (index.html first, the AXI4 example live at its top;
-                              guide.css, guide.js; img/ by make guide-shots)
+  guides/                     the guides as HTML with pictures (index.html first: a section per feature, each with a
+                              viewer of the AXI4 example set up by features.js; guide.css, guide.js; img/ by make
+                              guide-shots)
   SV_STYLE.md                 the SystemVerilog style of the project
   demo_waves.js, apb_waves.js its data (make demo), tracked; axi4_waves.js the demo page's
   img/                        the README screenshots (make shots)

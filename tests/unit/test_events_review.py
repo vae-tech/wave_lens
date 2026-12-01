@@ -397,7 +397,7 @@ class Bugs(Case):
     def test_bad_input_said(self):   # B-11: bare exceptions, a silent zero, an empty end
         for a, word in (({'shapes': {'top': 'x'}}, '"shapes"'), ({'shapes': {'top': -1}}, '"shapes"'), ({'pick': {'shape': 'x'}}, '"pick" "shape"'),
                         ({'pick': {'n': 'x'}}, '"pick" "n"'), ({'pick': {'n': [1.5]}}, '"pick" "n"'), ({'cursor': 'c:99'}, '"cursor"'),
-                        ({'out': self.path('no/such/e.json')}, 'no folder'), ({'signals': [{'scope': 'zz', 'active': 2}]}, 'scope "zz"')):
+                        ({'out': self.path('no/such/e.json')}, 'no folder'), ({'signals': [{'scope': 'zz', 'active': 2}]}, 'no scope zz')):
             self.assertIn(word, self.error(expr='hit', **a), a)
 
     def test_a_text_with_the_marks_in_quotes(self):   # B-11: a string value with a space, * or | read as runs

@@ -39,18 +39,24 @@ const gluedPath = p => p.replace(/\.+\[/g, '[');
 // path, a longer path ending with one, a bit of a bus; an array element either way; of several the one nearest the top;
 // o.groups: modules and your groups too; o.scopes: the modules only (not a struct, your groups or a plugin's); o.one: one
 function pickRows(v, spec, o = {}) {
+  if (spec && typeof spec === 'object' && !Array.isArray(spec)) return pickSet(v, spec, o);   // {exact} or {scope, own, pattern, width}
   const list = prefixes(spec), M = v.M, what = o.scopes ? 'module' : o.groups ? 'signal or module' : 'signal';
   if (!list.length) fail(`no ${o.scopes ? 'modules' : o.groups ? 'signals or modules' : 'signals'} given`);
   // your groups as they are now (one made by a command before this one in the same run is there too)
   const pool = o.scopes ? v.scopes() : v.sigPool().filter(r => r.type === 'sig' && r.tr).concat(o.groups ?
     Object.values(M.groups).filter(g => g.full && !g.user) : [], o.groups ? v.ugRows().filter(r => r.type === 'group') : []);
-  const out = [];
+  // the rows by their path, made once (B-17: not a scan of the pool per name); the ones taken in a Set (not a scan of them per hit)
+  let byFull = null;
+  const ofFull = s => {
+    if (!byFull) { byFull = new Map(); for (const r of pool) { const l = byFull.get(r.full); if (l) l.push(r); else byFull.set(r.full, [r]); } }
+    return (byFull.get(s) || []).slice(); };
+  const out = [], seen = new Set();
   for (const s of list) {
     let hit;
     if (s.includes('*')) { const rx = glob(s); hit = pool.filter(r => rx.test(r.full)); }
     else {
       const g = gluedPath(s), G = r => gluedPath(r.full);
-      hit = pool.filter(r => r.full === s);
+      hit = ofFull(s);
       if (!hit.length && s.includes('[')) hit = pool.filter(r => G(r) === g);
       if (!hit.length) hit = pool.filter(r => r.name === s);
       if (!hit.length) hit = pool.filter(r => G(r).endsWith('.' + g));
@@ -70,15 +76,61 @@ function pickRows(v, spec, o = {}) {
     }
     if (!s.includes('*') && fulls.length > 1) fail(`"${s}" is ambiguous: ${fulls.slice(0, 6).join(', ')}${fulls.length > 6 ? ` (+${fulls.length - 6})` : ''}` +
       ' — give more of its path, or a * pattern for all of them');
-    for (const r of hit) if (!out.includes(r)) out.push(r);
+    for (const r of hit) if (!seen.has(r)) { seen.add(r); out.push(r); }
   }
   if (o.one && out.length !== 1) fail(`one signal, not ${out.length} (${out.slice(0, 4).map(r => r.full).join(', ')})`);
   return out;
 }
+// A signal set as an object, wherever a command takes signals (review 2026-12-01 M-05; tools/viewedit.py Model.pick_set the same):
+// {exact: [paths]}: those signals (a packed struct or union: its row, the Modules pane's one signal) by their full paths as the page
+// has them — no pattern, never a module of that path (B-05, B-06; the Modules pane and a window's picked use it); {scope, own,
+// pattern, width}: a module's signals as the pane lists them (scopeSignals) — with its submodules' (own true: its own only), a *
+// pattern of the name under the module (the case kept), a width (8, "1", ">1", ">=32", "<8", "8..16"; a struct has none)
+const SET_KEYS = ['exact', 'scope', 'own', 'pattern', 'width'];
+const isStruct = r => r.type === 'group' && (r.kind === 'struct' || r.kind === 'union');
+// a width filter of a signal set -> a test of a width
+function widthTest(x) {
+  const s = String(x).trim(), m = /^(>=|<=|>|<|=)?\s*(\d+)$/.exec(s), r = /^(\d+)\s*\.\.\s*(\d+)$/.exec(s);
+  if (typeof x !== 'number' && typeof x !== 'string') fail(`width: 8, "1", ">1", ">=32", "<8" or "8..16", not ${JSON.stringify(x)}`);
+  if (r) return w => w >= +r[1] && w <= +r[2];
+  if (!m) fail(`width: 8, "1", ">1", ">=32", "<8" or "8..16", not ${JSON.stringify(x)}`);
+  const n = +m[2];
+  return { '>=': w => w >= n, '<=': w => w <= n, '>': w => w > n, '<': w => w < n }[m[1]] || (w => w === n);
+}
+function pickSet(v, a, o) {
+  if (o.scopes) fail('modules: names, * patterns or a list of them, not an object');
+  const bad = Object.keys(a).filter(k => !SET_KEYS.includes(k));
+  if (bad.length) fail(`a signal set takes ${SET_KEYS.join(', ')}, not ${bad.join(', ')}`);
+  let rows;
+  if (a.exact != null) {
+    if (SET_KEYS.slice(1).some(k => a[k] != null)) fail('exact: the paths alone, not with scope, own, pattern or width');
+    const by = new Map();
+    for (const r of v.sigPool()) if (((r.type === 'sig' && r.tr) || (isStruct(r) && v.M.groups[r.id] === r)) && !by.has(r.full)) by.set(r.full, r);
+    rows = prefixes(Array.isArray(a.exact) ? a.exact : [a.exact]).map(p => by.get(p) || v.sigByPath(p) ||
+      fail(`no signal "${p}" (exact: its full path as the page has it)`));
+  } else {
+    if (a.scope == null) fail('a signal set: {exact: [paths]}, or {scope: a module, own, pattern, width}');
+    const gs = pickRows(v, a.scope, { scopes: true });
+    if (gs.length !== 1) fail(`scope: one module, not ${gs.length} (${gs.slice(0, 4).map(g => g.path).join(', ')})`);
+    const nd = v.scopeNodes().nodes.get(gs[0].id);
+    rows = v.scopeSignals(gs[0], { own: a.own === true });
+    if (a.pattern != null) { const rx = glob(String(a.pattern)); rows = rows.filter(r => rx.test(scopeRel(v, nd, r))); }
+    if (a.width != null) { const ok = widthTest(a.width); rows = rows.filter(r => r.type === 'sig' && ok(r.width || 1)); }
+    if (!rows.length) fail(`no signal of ${gs[0].path}${a.own === true ? ' (its own)' : ''}${a.pattern != null ? ` matches "${a.pattern}"` : ''}` +
+      `${a.width != null ? ` of width ${a.width}` : ''}`);
+  }
+  // a command that takes signals alone (not modules): a struct's fields
+  if (!o.groups) rows = rows.flatMap(r => (isStruct(r) ? v.M.rows.filter(x => x.type === 'sig' && x.tr && x.anc.includes(r.id)) : [r]));
+  rows = [...new Set(rows)];
+  if (o.one && rows.length !== 1) fail(`one signal, not ${rows.length} (${rows.slice(0, 4).map(r => r.full).join(', ')})`);
+  return rows;
+}
 // the signals of rows: a module's below it, your group's in it, a signal itself
-const sigsOf = (v, rows) => [...new Set(rows.flatMap(r => (r.type !== 'group' ? [r] : r.user
-  ? (v.ugroups.find(g => '@' + g.name === r.full) || { signals: [] }).signals.map(f => v.sigPool().find(x => x.type === 'sig' && x.full === f)).filter(Boolean)
-  : v.M.rows.filter(x => x.type === 'sig' && x.tr && x.anc.includes(r.id)))))];
+const sigsOf = (v, rows) => { let by = null;   // (the signals by path, made once: B-17)
+  const sig = f => (by || (by = new Map(v.sigPool().filter(x => x.type === 'sig').reverse().map(x => [x.full, x])))).get(f);
+  return [...new Set(rows.flatMap(r => (r.type !== 'group' ? [r] : r.user
+    ? (v.ugroups.find(g => '@' + g.name === r.full) || { signals: [] }).signals.map(sig).filter(Boolean)
+    : v.M.rows.filter(x => x.type === 'sig' && x.tr && x.anc.includes(r.id)))))]; };
 const nums = v => v.bms.map(b => b.n).join(', ') || 'none';
 // a number as listed (1, 2 …): a positive integer (2.0 is 2) or its digits as a text; not true, not 1.5 (as viewedit.py)
 const isNum = x => (typeof x === 'number' ? Number.isInteger(x) && x > 0 : typeof x === 'string' && /^\d+$/.test(x) && +x > 0);
@@ -269,10 +321,11 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
   }
   // the signal first: a name that is none moves nothing — but with a time the time is gone to and the name said (a log's line names
   // a module, a word of the text, another root: the link moved nothing at all, check 2026-11-23 L-01)
-  let s = null, missing = null;
+  let s = null, missing = null, out = null;   // out: the bookmark's signal out of the view (B-19)
   if (a.sel != null) { try { s = pickRows(w, a.sel, { one: true })[0]; } catch (e) { if (a.t == null) throw e; missing = e.message; } }
   if (a.bm != null) { if (!isNum(a.bm)) fail(`bm: a bookmark number (1, 2 …), not ${JSON.stringify(a.bm)}`);
-    const b = w.bms.find(x => x.n === +a.bm); if (!b) fail(`no bookmark ${a.bm} (there are: ${nums(w)})`); w.goBm(b); }
+    const b = w.bms.find(x => x.n === +a.bm); if (!b) fail(`no bookmark ${a.bm} (there are: ${nums(w)})`); w.goBm(b);
+    const bs = b.signal && w.sigByPath(b.signal); if (bs && !w.shown(bs)) out = `${bs.full} is hidden (or left out by Only): not selected`; }
   if (a.t != null) { const t = Math.min(Math.max(cmdIn(w, a.t), w.M.t0), w.M.t1); w.cursor = t; w.center(t); }   // before the waves: their start (B-74)
   if (missing) w.toast(`${missing}: the cursor at ${w.when(w.cursor)}, the selection as it was`);
   if (s) {
@@ -285,7 +338,7 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
   // a large dump: the rows at the cursor that the window holds only as a summary ("…") read zoomed in (L-02)
   if (a.t != null && w.lazy) w.zoomExact(w.cursor);
   w.draw();
-  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null, ...(missing ? { note: missing } : {}) };
+  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null, ...(missing || out ? { note: missing || out } : {}) };
 });
 // the transfers of the buses (wavelens/bus.js, the list under the waves)
 command('bus_list', 'port? kind? from? to? limit?', 'the transfers of the buses of the page (bus.js): ports [{name, proto, summary}], transactions ' +
@@ -450,8 +503,9 @@ command('group', 'name signals? add? remove? color? rename? delete? go? move? di
     v.ugroups.splice(i, 1); v.ugroups.splice(Math.min(Math.max(j, 0), n - 1), 0, g);
   }
   if (set) g.signals = set;
-  for (const f of add) if (!g.signals.includes(f)) g.signals.push(f);
-  if (rm.length) g.signals = g.signals.filter(f => !rm.includes(f));
+  const has = new Set(g.signals);   // (Sets: a list of thousands, B-17)
+  for (const f of add) if (!has.has(f)) { has.add(f); g.signals.push(f); }
+  if (rm.length) { const out = new Set(rm); g.signals = g.signals.filter(f => !out.has(f)); }
   if (a.color !== undefined) g.color = cmdColor(a);
   if (to && to !== name && v.hiddenRows.delete('@' + name)) { v.hiddenRows.add('@' + to); v.rowsStale = true; }   // hidden under its new name
   if (to) g.name = to;
@@ -481,7 +535,10 @@ command('select', 'signal? signals?', 'the selected signal (edge search, new boo
   'several (the right button and Paint take them all)', (v, a) => {
   if (a.signals != null) { const rows = pickRows(v, a.signals).filter(r => v.shown(r) || !(v.onlyOn() || v.hiddenRows.size));   // the ones in the view
     v.select(rows[rows.length - 1] || null); v.selRun = new Set(rows); v.selAnchor = rows[0] || null; }
-  else v.select(a.signal ? pickRows(v, a.signal, { one: true })[0] : null);
+  else { const r = a.signal ? pickRows(v, a.signal, { one: true })[0] : null;
+    if (r && !v.shown(r)) {   // out of the view: none selected (as the draw does), said (B-19)
+      const note = `${r.full} is hidden (or left out by Only): not selected`; v.select(null); v.toast(note); return { select: null, note }; }
+    v.select(r); }
   return { select: v.sel ? v.sel.full : null };
 });
 command('only', 'modules? on? clear? open? groups?', 'only these modules on the waves, with their submodules (the way to them as headers; the ' +
@@ -497,6 +554,73 @@ command('only', 'modules? on? clear? open? groups?', 'only these modules on the 
   } else if (a.on != null) { if (!v.only) fail('only: no set to pause or resume (modules: […] first)'); v.setOnly({ on: !!a.on }); }
   return { only: v.onlyState(), groups: v.onlyGroups() };
 });
+const MOD_SETS = ['module', 'go', 'filter', 'signals', 'submodules', 'sort', 'pick', 'add'];   // what the panel open takes
+command('modules', 'open? off? module? go? filter? signals? submodules? sort? pick? add? limit? offset?', 'the Modules panel (t), its tree and its ' +
+  'signals pane: open true opens it, off true (or open false) closes it; module: the tree\'s focus on that module, the way to it opened (go: the ' +
+  'waves go there too, as a click does); filter: the tree\'s filter; signals: the pane\'s filter; submodules: their signals too; sort: the ' +
+  'pane\'s order (decl, name, width); pick: the pane\'s picked — names under the module, a * pattern, "all" (every one the filter leaves, past ' +
+  'the 500 drawn), [] none; add: the picked into your group Picked (a name: that group of yours); each of these opens the panel; none given: ' +
+  'the answer only -> {open, module, kind, own, all, filter, submodules, sort, only, tree: {modules, shown}, signals: {filter, total, rows: ' +
+  '[[name under the module, width | "struct" | "union", mark?]]}, picked, next_offset?}; mark: the first of picked, hidden, out (left out by ' +
+  'Only), missing, ≠ (a dump compared), lazy (not read yet). The panel is in the state ("modules"); the picked are not', async (v, a) => {
+  if (!v.scopes().length) fail('no modules on these waves');
+  const sets = MOD_SETS.filter(k => a[k] !== undefined), off = a.off === true || a.open === false;
+  if (a.sort !== undefined && !SIG_SORTS.includes(a.sort)) fail(`sort: ${SIG_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
+  if (off) { if (sets.length) fail(`modules: ${sets.join(', ')} are of the panel open (off closes it)`); v.modsSet(null); }
+  else if (a.open || sets.length) {
+    const gs = a.module != null ? pickRows(v, a.module, { scopes: true }) : null;
+    if (gs && gs.length !== 1) fail(`module: one module, not ${gs.length} (${gs.slice(0, 4).map(g => g.path).join(', ')})`);
+    const k = { open: true }, txt = (x, w) => cmdStr(x, w);
+    if (a.filter !== undefined) k.filter = txt(a.filter, 'filter');
+    if (a.signals !== undefined) k.signals = txt(a.signals, 'signals');
+    if (a.submodules !== undefined) k.submodules = !!a.submodules;
+    if (a.sort !== undefined) k.sort = a.sort;
+    // a command that fails leaves the panel as it was (the file's twin writes nothing then)
+    const before = v.modsKeep(); v.modsSet(k);
+    const m = v.mods;
+    try {
+      // the module: in the tree as its filter leaves it (a filter given with it that hides it: an error; one there before: cleared)
+      if (gs && !m.focusOn(gs[0], a.filter !== undefined)) fail(`module ${gs[0].path}: not in the tree under the filter "${m.q}"`);
+      const { nd, all } = m.sigList();
+      if (!nd && (a.pick !== undefined || a.go || a.add)) fail(`modules: no module in the tree (its filter "${m.q}" leaves none)`);
+      if (a.pick !== undefined) {
+        let got = new Set(all);
+        if (a.pick !== 'all') {
+          got = new Set();
+          for (const p of prefixes(a.pick)) {
+            const rx = p.includes('*') ? glob(p) : null;
+            const hit = all.filter(r => { const n = scopeRel(v, nd, r); return rx ? rx.test(n) || rx.test(r.full) : n === p || r.full === p; });
+            if (!hit.length) fail(`pick: no signal "${p}" in the list of ${nd.g.path}${m.sq.trim() ? ` (its filter "${m.sq}")` : ''}`);
+            hit.forEach(r => got.add(r));
+          }
+        }
+        m.ssel = got; m.sanchor = null; m.renderSigs();
+      }
+      if (a.add && !m.ssel.size) fail('add: nothing picked (pick first)');
+      if (a.go) v.goScope(nd.g);
+      if (a.add) { const r = await m.sigAct('sadd', typeof a.add === 'string' ? a.add : 'Picked'); if (r && r.error) fail(r.error); }
+    } catch (e) { if (v.mods) v.mods.close(); v.modsSet(before.open ? before : null); throw e; }
+  }
+  return modsAnswer(v, a);
+});
+// what the Modules panel shows, for the command modules (closed: its modules' count and Only only)
+function modsAnswer(v, a) {
+  const m = v.mods, only = v.onlyState(), n = v.scopes().length;
+  if (!m) return { open: false, modules: n, only };
+  const { nd, all } = m.sigList(), H = v.hiddenRows;
+  const off = Math.max(0, Math.trunc(+a.offset) || 0), lim = Math.max(1, Math.trunc(+a.limit) || 200);
+  const hid = r => H.has(v.hidKey(r)) || r.anc.some(id => H.has((v.M.groups[id] || {}).path));
+  const mark = r => { const c = r.type === 'sig' ? v.cmpOf(r) : null;
+    const k = m.ssel.has(r) ? 'picked' : hid(r) ? 'hidden' : !v.shown(r) ? 'out' : c && (c.missing || c.omitted) ? 'missing' : c && c.spans.length ? '≠' :
+      r.lazy ? 'lazy' : null;
+    return k ? [k] : []; };
+  const ps = [...m.ssel].map(r => r.full);
+  return { open: true, module: nd ? nd.g.path : null, kind: nd ? nd.g.kind || 'module' : null, own: nd ? nd.own : 0, all: nd ? nd.all : 0,
+    filter: m.q, submodules: m.sub, sort: m.sort, only, tree: { modules: n, shown: m.rows.length },
+    signals: { filter: m.sq, total: all.length, rows: all.slice(off, off + lim).map(r => [nd ? scopeRel(v, nd, r) : r.name,
+      r.type === 'group' ? r.kind : r.width || 1, ...mark(r)]) }, ...(off + lim < all.length ? { next_offset: off + lim } : {}),
+    picked: ps.slice(0, 200), ...(ps.length > 200 ? { picked_total: ps.length } : {}) };
+}
 command('fsm', 'mode? signals? fields? clear?', 'the state machines (signals with enum labels; the FSM panel): mode only — the waves ' +
   'keep these FSMs (the modules on the way as headers), add — they join the view as Hide, Only and the find\'s Mask leave it; signals: ' +
   'which ones (patterns; left out: the ones it has, none yet: every FSM, with fields the fields of structs too); clear: off; none given: ' +
@@ -560,7 +684,7 @@ command('hide', 'signals', 'signals, modules or your groups out of the view (a d
   v.hide(pickRows(v, a.signals, { groups: true }).filter(r => r.cls !== 'ugdiv'));
   return { hidden: v.hiddenRows.size }; });
 command('show', 'signals?', 'hidden ones back (none given: every one)', (v, a) => {
-  v.unhide(a.signals == null ? undefined : pickRows(v, a.signals, { groups: true }).map(r => r.full)); return { hidden: v.hiddenRows.size };
+  v.unhide(a.signals == null ? undefined : pickRows(v, a.signals, { groups: true }).map(r => v.hidKey(r))); return { hidden: v.hiddenRows.size };
 });
 for (const [name, on] of [['fold', true], ['unfold', false]]) {
   command(name, 'groups? all?', `modules (and your groups) ${on ? 'folded' : 'opened'}; all: every one`, (v, a) => {
@@ -775,18 +899,35 @@ command('state', '', 'the viewer\'s state (what Save writes)', v => ({ state: v.
 command('set_state', 'state', 'a state back (what Load… does); every key it has replaces this viewer\'s; one of another kind: an error, ' +
   'nothing applied', async (v, a) =>
   ({ missing: await v.setState(a.state) }));
-command('rows', 'pattern? limit? offset?', 'the signals and modules of the page in display order: [full path, width | "module" | "group"], ' +
-  'hidden and folded ones too; a dump compared: "≠" (it differs) or "missing" (not in it) third; a bus shown bit by bit (bits): its bits ' +
-  'under it, [path[i], 1, "bit"]', (v, a) => {
+const ROW_KINDS = ['signal', 'module', 'group', 'struct'], ROW_SORTS = ['view', 'name', 'width'];
+command('rows', 'pattern? limit? offset? scope? own? kind? sort? view?', 'the signals, modules and your groups of the page in display order: ' +
+  '[full path, width | "module" | "group" | "struct" | "union"], hidden, folded and left out by Only ones too; a dump compared: "≠" (it ' +
+  'differs) or "missing" (not in it) third; a bus shown bit by bit (bits): its bits under it, [path[i], 1, "bit"]; pattern: a part of the ' +
+  'path (any case) or a * pattern of it (the case kept); scope: a module\'s rows (own: its own, not its submodules\'); kind: signal, module, ' +
+  'group or struct; sort: view (the order of the names), name, width (the widest first); view: each row\'s state last — "hidden", "out" ' +
+  '(left out by Only), "folded" (under a folded module or group), none: in the view — and in_view (their count) -> {total, rows, in_view?, ' +
+  'next_offset?}', (v, a) => {
+  if (a.kind != null && !ROW_KINDS.includes(a.kind)) fail(`kind: ${ROW_KINDS.join(', ')}, not ${JSON.stringify(a.kind)}`);
+  if (a.sort != null && !ROW_SORTS.includes(a.sort)) fail(`sort: ${ROW_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
+  const sc = a.scope != null ? pickRows(v, a.scope, { scopes: true }) : null;
+  if (sc && sc.length !== 1) fail(`scope: one module, not ${sc.length} (${sc.slice(0, 4).map(g => g.path).join(', ')})`);
+  const g = sc && sc[0], under = r => (a.own ? v.scopeOfRow(r) === g && r !== g : (r.orig || r).anc.includes(g.id));   // (a bit: its bus's)
   const rx = a.pattern ? (String(a.pattern).includes('*') ? glob(String(a.pattern)) : null) : null, low = String(a.pattern || '').toLowerCase();
-  const all = v.allRows(true)   // the hidden ones too (a signal under a hidden module), where they would be
+  // what a row is: a word of the second column (a packed struct or union is no module: B-22)
+  const what = r => (r.type !== 'group' ? 'signal' : r.user ? 'group' : isStruct(r) ? 'struct' : 'module');
+  let all = v.allRows(true)   // the hidden ones too (a signal under a hidden module), where they would be
     .filter(r => (r.type === 'sig' && r.tr && !r.ug && !(r.bit != null && r.orig)) || (r.type === 'group' && r.full))   // a bit of your group's copy: its bus's
-    .filter(r => !a.pattern || (rx ? rx.test(r.full) : r.full.toLowerCase().includes(low)));
+    .filter(r => !a.pattern || (rx ? rx.test(r.full) : r.full.toLowerCase().includes(low)))
+    .filter(r => (!g || (!r.user && under(r))) && (a.kind == null || what(r) === a.kind));
+  if (a.sort === 'name') { const C = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    all = all.slice().sort((x, y) => C.compare(x.full, y.full)); }
+  else if (a.sort === 'width') all = all.slice().sort((x, y) => (y.type === 'sig' ? y.width || 1 : -1) - (x.type === 'sig' ? x.width || 1 : -1));
   const off = Math.max(0, Math.trunc(+a.offset) || 0), n = Math.max(1, Math.trunc(+a.limit) || 200), page = all.slice(off, off + n);   // whole (B-50)
   const mark = r => { const c = v.cmpOf(r); return !c ? [] : c.spans.length ? ['≠'] : c.missing || c.omitted ? ['missing'] : []; };
-  return { total: all.length, rows: page.map(r => (r.bit != null ? [r.full, 1, 'bit'] :   // a bus's bits shown (bits; review 2026-11-05 B-20)
-    [r.full, r.type === 'group' ? (r.user ? 'group' : 'module') : r.width || 1, ...mark(r)])),
-    ...(off + n < all.length ? { next_offset: off + n } : {}) };
+  const state = a.view ? r => { const s = v.rowWhere(r); return s === 'in' ? [] : [s]; } : () => [];
+  return { total: all.length, rows: page.map(r => (r.bit != null ? [r.full, 1, 'bit', ...state(r)] :   // a bus's bits shown (bits; review 2026-11-05 B-20)
+    [r.full, r.type === 'group' ? (r.user ? 'group' : isStruct(r) ? r.kind : 'module') : r.width || 1, ...mark(r), ...state(r)])),
+    ...(a.view ? { in_view: all.filter(r => v.rowWhere(r) === 'in').length } : {}), ...(off + n < all.length ? { next_offset: off + n } : {}) };
 });
 const PICTURE_ROWS = 5000;   // a picture of 20 000 rows is 400 MB of text and 13 s
 command('picture', 'format? from? to? rows?', 'the waves as a picture: png (base64), svg or wavedrom (WaveJSON); rows: screen (default), all, ' +
@@ -800,6 +941,9 @@ command('picture', 'format? from? to? rows?', 'the waves as a picture: png (base
   if (a.rows != null) o.rows = ['screen', 'all', 'picked'].includes(a.rows) ? (a.rows === 'screen' ? undefined : a.rows) : sigsOf(v, pickRows(v, a.rows,
     { groups: true })).map(r => v.rowsL.find(x => x === r) || r).filter(r => v.shown(r));   // the ones in the view (Hide, Only)
   if (Array.isArray(o.rows) && o.rows.length > PICTURE_ROWS) fail(`${o.rows.length} rows: at most ${PICTURE_ROWS} in a picture: give fewer`);
+  // the gaps keep only their signals ("only them") and Only or Hide leave every one of them out: a picture of no signal, said (B-21)
+  if (o.rows === undefined) { const x = v.exportRows(); if (Array.isArray(x) && !x.length) fail('picture: the gaps keep only their signals (gaps ' +
+    'only) and Only or Hide leave them out of the view: no signal to draw (rows: "all", or the gaps\' only off)'); }
   await v.need(Array.isArray(o.rows) ? o.rows : o.rows === 'all' ? v.allRows(false, true) : o.rows === 'picked' ? [...v.picks.keys()] : v.vis);   // read
   if (f === 'wavedrom') {   // a large dump: the rows exact over the time first, else refused (review 2026-11-13 B-04)
     try { await v.wdExact(p, q, Array.isArray(o.rows) ? o.rows : null); } catch (e) { v.picHold = null; fail(e.message); }

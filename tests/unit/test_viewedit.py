@@ -1643,3 +1643,121 @@ class GapReview1123(unittest.TestCase):
         self.assertEqual(e.run([{'op': 'gaps', 'idle': '2us'}])[0]['error'], 'gaps: idle: these waves have no time: cycles (a number), not "2us"')
         self.assertEqual(e.run([{'op': 'gaps', 'keep': '1:2ns'}])[0]['error'], 'gaps: keep: these waves have no time: cycles (a number), not "1:2ns"')
         self.assertIsNone(e.run([{'op': 'gaps', 'idle': 3, 'keep': '1:2'}])[0].get('error'))
+
+
+class Review1201(unittest.TestCase):
+    """The review of 2026-12-01 (scopes and their signals) on a page's file, as the page's commands do it (the same ops live and on
+    a file: tests/review_1201_rest.py section twin): a signal set as an object (M-05), the command modules (M-06), rows of a module
+    (M-07), Only's modules as a text (B-18), a selection out of the view said (B-19)."""
+
+    def full(self, e, spec, **o):
+        return [r['full'] for r in e.m.pick(e.st, spec, **o)]
+
+    def test_a_signal_set_of_a_scope(self):
+        e = ed()
+        self.assertEqual(self.full(e, {'scope': 'tb.dut', 'own': True}), ['tb.dut.state', 'tb.dut.valid', 'tb.dut.data'])
+        self.assertEqual(self.full(e, {'scope': 'dut'}), ['tb.dut.state', 'tb.dut.valid', 'tb.dut.data'])   # a module as only takes one
+        # with the submodules: a packed struct is one signal of the pane (its group where a command takes modules, its fields elsewhere)
+        self.assertEqual(self.full(e, {'scope': 'tb'}, groups=True), ['tb.dut.state', 'tb.dut.valid', 'tb.dut.data', 'tb.other.state', 'tb.other.reg'])
+        self.assertEqual(self.full(e, {'scope': 'tb'})[-2:], ['tb.other.reg.lo', 'tb.other.reg.hi'])
+        self.assertEqual(self.full(e, {'scope': 'tb', 'pattern': '*.state'}), ['tb.dut.state', 'tb.other.state'])   # the name under the module
+        self.assertEqual(self.full(e, {'scope': 'tb', 'width': '>1'}), ['tb.dut.state', 'tb.dut.data'])   # (a struct has no width here)
+        self.assertEqual(self.full(e, {'scope': 'tb', 'width': '2..4'}), ['tb.dut.state'])
+        self.assertEqual(self.full(e, {'scope': 'tb', 'width': 8}), ['tb.dut.data'])
+        r = e.run([{'op': 'group', 'name': 'G', 'signals': {'scope': 'tb.other'}}, {'op': 'hide', 'signals': {'scope': 'tb.dut', 'width': 1}}])
+        self.assertEqual((e.st['groups'][0]['signals'], e.st['hidden'], r[1]['hidden']), (['tb.other.state', 'tb.other.reg.lo', 'tb.other.reg.hi'],
+                                                                                         ['tb.dut.valid'], 1))
+
+    def test_a_signal_set_of_exact_paths(self):
+        e = ed(doc={'signal': [['tb', {'name': 'u0', 'wave': '01'}, {'name': 'a*b', 'wave': '10'}, {'name': 'axb', 'wave': '10'},
+                                ['u0', {'name': 'x', 'wave': '01'}, {'name': 'y', 'wave': '01'}]]]})
+        # a signal named as the module beside it, a * in a name: that signal alone (B-05, B-06), in the order given
+        self.assertEqual(self.full(e, {'exact': ['tb.a*b', 'tb.u0']}, groups=True), ['tb.a*b', 'tb.u0'])
+        self.assertEqual(self.full(e, 'tb.a*b'), ['tb.a*b', 'tb.axb'])   # (a text with a * is a pattern)
+        e.run([{'op': 'group', 'name': 'Picked', 'add': {'exact': ['tb.u0']}}])
+        self.assertEqual(e.st['groups'][0]['signals'], ['tb.u0'])
+        # Hide of that signal leaves the module, Hide of the module leaves the signal: the signal's key "=tb.u0" (B-05)
+        r = e.run([{'op': 'hide', 'signals': {'exact': ['tb.u0']}}, {'op': 'rows', 'scope': 'tb'}])
+        self.assertEqual(e.st['hidden'], ['=tb.u0'])
+        self.assertEqual([x['full'] for x in e.ordered() if x['type'] == 'sig' and not x.get('ug')], ['tb.a*b', 'tb.axb', 'tb.u0.x', 'tb.u0.y'])
+        e.run([{'op': 'show', 'signals': {'exact': ['tb.u0']}}, {'op': 'hide', 'signals': 'tb.u0.*'}])
+        e.run([{'op': 'show'}, {'op': 'hide', 'signals': {'scope': 'tb.u0'}}])
+        self.assertEqual(e.st['hidden'], ['tb.u0.x', 'tb.u0.y'])
+        e.run([{'op': 'show'}])
+        e.st['hidden'] = ['tb.u0']   # a state's key of the path: the module (the signal stays)
+        self.assertEqual([x['full'] for x in e.ordered() if x['type'] == 'sig' and not x.get('ug')], ['tb.u0', 'tb.a*b', 'tb.axb'])
+        self.assertEqual(e.missing({'hidden': ['=tb.u0', '=tb.nope']}), ['tb.nope'])
+
+    def test_a_signal_set_refused_in_words(self):
+        e = ed()
+        for spec, said in (({'scope': 'tb.nope'}, 'no module "tb.nope"'), ({'exact': ['tb.nope']}, 'no signal "tb.nope" (exact'),
+                           ({'bogus': 1}, 'a signal set takes exact, scope, own, pattern, width, not bogus'),
+                           ({'exact': ['clk'], 'scope': 'tb'}, 'exact: the paths alone'), ({'own': True}, 'a signal set: {exact'),
+                           ({'scope': 'tb', 'width': 'wide'}, 'width: 8, "1"'), ({'scope': 'tb', 'pattern': 'zz*'}, 'no signal of tb matches "zz*"'),
+                           ({'scope': 'tb', 'width': True}, 'width: 8')):
+            with self.assertRaisesRegex(V.WaveError, re.escape(said)):
+                e.m.pick(e.st, spec)
+        self.assertIn('not an object', e.run([{'op': 'only', 'modules': {'scope': 'tb'}}])[0]['error'])
+
+    def test_the_command_modules_on_a_file(self):
+        e = ed()
+        a = e.run([{'op': 'modules', 'module': 'dut'}])[0]
+        self.assertEqual(e.st['modules'], {'open': True, 'module': 'tb.dut', 'filter': '', 'signals': '', 'submodules': False})
+        self.assertEqual((a['open'], a['module'], a['kind'], a['own'], a['all'], a['signals']['rows'], a['tree']),
+                         (True, 'tb.dut', 'module', 3, 3, [['state', 2], ['valid', 1], ['data', 8]], {'modules': 3}))
+        a = e.run([{'op': 'modules', 'module': 'tb', 'submodules': True, 'sort': 'name', 'signals': 'st'}])[0]
+        self.assertEqual((a['signals']['rows'], a['all'], a['own'], e.st['modules']['sort']), ([['dut.state', 2], ['other.state', 1]], 5, 0, 'name'))
+        a = e.run([{'op': 'modules', 'sort': 'width', 'signals': '', 'submodules': True}])[0]
+        self.assertEqual([x[0] for x in a['signals']['rows']], ['dut.data', 'other.reg', 'dut.state', 'dut.valid', 'other.state'])
+        self.assertEqual(a['signals']['rows'][1], ['other.reg', 'struct'])
+        # the marks: hidden, left out by Only
+        e.run([{'op': 'hide', 'signals': 'tb.dut.valid'}, {'op': 'only', 'modules': 'tb.other'}])
+        a = e.run([{'op': 'modules', 'module': 'tb.dut', 'submodules': False, 'sort': 'decl'}])[0]
+        self.assertEqual(a['signals']['rows'], [['state', 2, 'out'], ['valid', 1, 'hidden'], ['data', 8, 'out']])
+        # the tree's filter: the module it hides goes to the first row; given with it, an error; the picked and moves are the live page's
+        a = e.run([{'op': 'modules', 'filter': 'oth'}])[0]
+        self.assertEqual((a['module'], e.st['modules']['filter']), ('tb', 'oth'))
+        self.assertIn('not in the tree under the filter "oth"', e.run([{'op': 'modules', 'module': 'tb.dut', 'filter': 'oth'}])[0]['error'])
+        self.assertEqual(e.st['modules']['module'], 'tb')   # (nothing written by the error)
+        for x in ({'pick': 'all'}, {'add': True}, {'go': True}):
+            self.assertIn('run in the page only (live)', e.run([dict(op='modules', **x)])[0]['error'])
+        self.assertIn('are of the panel open', e.run([{'op': 'modules', 'off': True, 'module': 'tb'}])[0]['error'])
+        self.assertIn('sort: decl, name, width', e.run([{'op': 'modules', 'sort': 'size'}])[0]['error'])
+        self.assertEqual(e.run([{'op': 'modules', 'off': True}])[0], {'op': 'modules', 'open': False, 'modules': 3,
+                                                                       'only': {'modules': ['tb.other'], 'on': True}})
+        self.assertIsNone(e.st['modules'])
+        self.assertIn('no modules on these waves', ed(doc={'signal': [{'name': 'a', 'wave': '01'}]}).run([{'op': 'modules'}])[0]['error'])
+
+    def test_rows_of_a_module_and_where_they_are(self):
+        e = ed()   # (the page folds tb.other)
+        rows = lambda **a: e.run([dict(op='rows', **a)])[0]
+        self.assertEqual([r[0] for r in rows(scope='tb.dut', own=True)['rows']], ['tb.dut.state', 'tb.dut.valid', 'tb.dut.data'])
+        self.assertEqual([r[0] for r in rows(scope='tb', own=True)['rows']], [])   # (its own: no signal; its modules are not its own)
+        self.assertEqual([r[0] for r in rows(scope='tb.other')['rows']], ['tb.other.state', 'tb.other.reg', 'tb.other.reg.lo', 'tb.other.reg.hi'])
+        self.assertEqual(rows(kind='struct')['rows'], [['tb.other.reg', 'struct']])   # B-22: a packed struct is no module
+        self.assertEqual([r[0] for r in rows(kind='module')['rows']], ['tb', 'tb.dut', 'tb.other'])
+        self.assertEqual([r[0] for r in rows(kind='signal', sort='width', limit=3)['rows']], ['tb.dut.data', 'tb.other.reg.lo', 'tb.other.reg.hi'])
+        self.assertEqual([r[0] for r in rows(scope='tb.dut', sort='name')['rows']], ['tb.dut.data', 'tb.dut.state', 'tb.dut.valid'])
+        e.run([{'op': 'hide', 'signals': 'tb.dut.valid'}, {'op': 'only', 'modules': 'tb.other', 'open': False}])   # (its folding kept)
+        r = rows(view=True, kind='signal')
+        self.assertEqual((r['rows'][:4], r['in_view']), ([['clk', 1, 'out'], ['tb.dut.state', 2, 'out'], ['tb.dut.valid', 1, 'hidden'],
+                                                          ['tb.dut.data', 8, 'out']], 0))   # (tb.other's signals: folded)
+        self.assertEqual(r['rows'][4], ['tb.other.state', 1, 'folded'])
+        self.assertEqual(rows()['rows'][:2], [['clk', 1], ['tb', 'module']])   # without view: the shape of before
+        self.assertIn('kind: signal, module, group, struct', e.run([{'op': 'rows', 'kind': 'bus'}])[0]['error'])
+        self.assertIn('scope: one module, not 2', e.run([{'op': 'rows', 'scope': 'tb.*'}])[0]['error'])
+
+    def test_a_states_only_and_modules(self):
+        e = ed()
+        r = e.run([{'op': 'set_state', 'state': {'wavelens': 'state', 'only': {'modules': 'tb.dut, tb.nope'}}}])[0]   # B-18: a text, as the command
+        self.assertEqual((e.st['only'], r['missing']), ({'modules': ['tb.dut'], 'on': True}, ['tb.nope']))
+        for k in ('only', 'fsm', 'modules'):
+            self.assertIn(f'"{k}" is not an object', e.run([{'op': 'set_state', 'state': {'wavelens': 'state', k: 'tb.dut'}}])[0]['error'])
+        r = e.run([{'op': 'set_state', 'state': {'wavelens': 'state', 'modules': {'open': True, 'module': 'tb.gone', 'filter': ''}}}])[0]
+        self.assertEqual((r['missing'], e.st['modules']['module']), (['tb.gone'], 'tb.gone'))
+
+    def test_a_selection_out_of_the_view_said(self):
+        e = ed()
+        r = e.run([{'op': 'hide', 'signals': 'tb.dut.valid'}, {'op': 'select', 'signal': 'tb.dut.valid'}])[1]   # B-19
+        self.assertEqual(r, {'op': 'select', 'select': None, 'note': 'tb.dut.valid is hidden (or left out by Only): not selected'})
+        self.assertEqual(e.run([{'op': 'select', 'signal': 'tb.dut.data'}])[0], {'op': 'select', 'select': 'tb.dut.data'})

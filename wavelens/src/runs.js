@@ -35,8 +35,10 @@ function runsMerge(st, snap, miss) {
     if (!h) { if ((g.signals || []).length && g.signals.every(lost)) gs.push(Object.assign({}, g)); continue; }
     (g.signals || []).forEach((p, i) => { if (lost(p) && !h.signals.includes(p)) h.signals.splice(Math.min(i, h.signals.length), 0, p); }); }
   st.groups = gs;
-  if (snap.only && st.only) { const ms = st.only.modules || []; st.only = Object.assign({}, st.only,
-    { modules: ms.concat((snap.only.modules || []).filter(p => lost(p) && !ms.includes(p))) }); }
+  // Only: its modules these waves lacked back in it; none of them here, so none in the set of now: the set back as it was (B-04)
+  if (snap.only) { const ms = (st.only && st.only.modules) || [], back = (snap.only.modules || []).filter(p => lost(p) && !ms.includes(p));
+    if (st.only) st.only = Object.assign({}, st.only, { modules: ms.concat(back) });
+    else if (back.length) st.only = Object.assign({}, snap.only, { modules: back }); }
   // a mark whose signal these waves lacked went to the top: the same mark (its place in the list, its label) takes it back
   for (const k of ['markers', 'bookmarks']) (st[k] || []).forEach((x, i) => { const o = (snap[k] || [])[i];
     if (!o || (o.label || '') !== (x.label || '') || (o.text || '') !== (x.text || '')) return;

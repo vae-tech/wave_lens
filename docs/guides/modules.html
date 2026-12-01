@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -57,14 +57,20 @@
 <p>Under the tree, <span class="ui">Signals</span> lists the signals of the module the tree's focus is on — with
   <span class="ui">submodules</span> ticked, theirs too — with a filter of its own that reads names as the find does
   (<code>core1.s3</code>: <code>s3</code> of a module like <code>core1</code>). A click picks a signal, <kbd>ctrl</kbd>+click one
-  more, <kbd>shift</kbd>+click a run; a double click or <kbd>Enter</kbd> goes to it on the waves.</p>
+  more, <kbd>shift</kbd>+click a run (<kbd>↑ ↓ Home End PageUp PageDown</kbd> in the list, with <kbd>shift</kbd> a run); a double
+  click or <kbd>Enter</kbd> goes to it on the waves. A packed struct is one signal there (its fields go with it). At most 500 are
+  drawn: the filter finds the others (the command <code>modules</code> picks every one it leaves, <code>pick: "all"</code>).</p>
 <ul>
   <li><span class="ui">Add to waves</span> (<kbd>a</kbd>) puts the picked signals into your group <b>Picked</b> at the top of the
     waves, the way GTKWave adds a signal to its wave list. On a dump of hundreds of thousands of signals this is how you build the
     view you want: pick a few in each module, they gather at the top, and each is read only when it is shown.</li>
   <li><span class="ui">Show</span> and <span class="ui">Hide</span> take the picked ones into the view and out of it (the bar's
     <span class="ui">Hidden: N ✕</span> brings them back).</li>
+  <li><span class="ui">Window</span> opens the waves in a window of their own with the picked signals in its <b>Picked</b> at the
+    top, its time following this one (each window its own: the bus in one, the FSM in the other).</li>
 </ul>
+<p>The panel — open, its module, both filters — is in the saved state and Save page; ⟳ keeps it with its picked. A script or an
+  agent does the same with the command <a href="commands.html#modules"><code>modules</code></a>.</p>
 <figure><img src="img/modules-signals.png" alt="the Modules panel: u_master picked in the tree, its write channel's signals picked in the list under it and added to the waves: your group Picked at the top" loading="lazy">
   <figcaption><b>Signals of <code>u_master</code>.</b> Its write channel picked under the tree and added: they stand in
   <b>Picked</b> at the top of the waves, the modules below folded.</figcaption></figure>
@@ -135,7 +141,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.71 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.72 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

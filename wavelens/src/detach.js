@@ -8,6 +8,9 @@
 // second walk: the File is posted, not copied), with this view's state; the rows asked (the selected ones, the Modules
 // panel's picked) in your group Picked at its top. A VS Code tab's large dump is read by the extension: no window of it.
 const WIN_SRC = /(^|\/)(wavelens\.config|wavelens|sva\.wasm|fst\.wasm|bus|sva)\.js([?#]|$)/;
+// the windows this page opened: each stores its view under a name of its own (B-01 of 2026-12-01: two windows of one view
+// took each other's Picked through one name); a counter of the page, not of a viewer (⟳ makes a new viewer, its windows stay)
+let WIN_SEQ = 0;
 const WIN_TEXT = new RegExp('^\\s*(/\\*\\s*(wavelens/)?(wavelens\\.config|wavelens|sva\\.wasm|fst\\.wasm|bus|sva)\\.js\\b|' +
   'window\\.(WAVELENS_CONFIG|WAVELENS_BUILD|SVA|WAVELENS_FST_WASM)\\s*=)');
 // the walk and the FST reader of a viewer's dump (dumpSource: opts.dumpSrc), null when its dump has none (the window, the tests)
@@ -41,9 +44,11 @@ Object.assign(WaveView.prototype, {
       '"window" && window.WaveLens) WaveLens.internal.windowTake(document.querySelector(".wl-wave"), e.data, o); }); if (o) o.postMessage({ wavelens: ' +
       '"window-ready" }, "*"); })();</script></body></html>');
     w.document.close();
-    const pick = (rows || []).map(r => r.orig || r).filter(r => r.type === 'sig').map(r => r.full);
-    // its own name to store its bookmarks and view under (not this one's: what is done there stays there)
-    const st = this.state(), msg = { wavelens: 'window', title, state: st, pick, key: `${this.storeId}#window`, settings: winSettings(this) };
+    // the signals asked by their exact paths (a packed struct or union: the pane's one signal, its fields in the window: B-07)
+    const pick = (rows || []).map(r => r.orig || r).filter(r => r.type === 'sig' || (r.type === 'group' && (r.kind === 'struct' || r.kind === 'union')))
+      .map(r => r.full);
+    // its own name to store its bookmarks and view under (not this one's, nor another window's: what is done there stays there)
+    const st = this.state(), msg = { wavelens: 'window', title, state: st, pick, key: `${this.storeId}#window-${++WIN_SEQ}`, settings: winSettings(this) };
     // the File as it was picked (not the header the viewer reads: a window of a window reads the dump itself); the walk's
     // notes only once the walk is done (while it runs, the window walks the File itself: its notes so far are not the dump)
     if (big) { msg.file = src.file; const notes = src.notes(); if (notes) msg.big = notes; }
@@ -94,9 +99,14 @@ async function windowTake(el, m, other) {
     v = nv;
   } else v = new WaveView(el, m.doc, o);
   await v.ready;
-  if (m.state) { const st = Object.assign({}, m.state); delete st.title; try { await v.setState(st); } catch (e) { v.logError(e, 'the view: ' + e.message); } }
+  if (m.state) { const st = Object.assign({}, m.state); delete st.title; delete st.modules;   // (the Modules panel: the opener's)
+    try { await v.setState(st); } catch (e) { v.logError(e, 'the view: ' + e.message); } }
   if (m.pick && m.pick.length) {
-    await v.run([{ op: 'group', name: 'Picked', signals: m.pick, move: 'top' }]);
+    // Only with your groups by module (not whole): the signals asked would be left out of Picked; this window keeps them whole (B-12)
+    const grp = v.only && !v.onlyGroups() ? [{ op: 'only', groups: true }] : [];
+    // by their exact paths: a name that is also a module's or holds a * is that signal (M-05)
+    await v.run([...grp, { op: 'group', name: 'Picked', signals: { exact: m.pick }, move: 'top' }]);
+    if (grp.length) v.toast('Only: your groups whole in this window (the signals asked in sight)');
     v.collapseAll(); if (v.mods) v.mods.close();   // the window of some signals: they alone in sight, Picked open
     const ug = v.allRows().find(r => r.user && r.name === 'Picked');
     if (ug) { v.collapsed.delete(ug.id); v.foldTouched = true; v.renderNamesNow(); v.centerRow(ug); }

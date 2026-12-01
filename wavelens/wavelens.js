@@ -1756,6 +1756,8 @@ function* vcdRead(opts = {}, size = 0) {
   const omitted = {};   // past the budget: in the dump, not in the page (its find says so), by scope
   if (!only) for (const v of vars) if (!keep.has(v)) (omitted[v.scope.join('.')] ||= []).push(v.name);
   if (Object.keys(omitted).length) doc.meta = { omitted: { why: 'dumpBudget', paths: omitted } };
+  // opts.only: the variables not asked for, by their paths (Compare says what only B has: review 2026-12-01 B-20)
+  if (only) { const out = vars.filter(v => !keep.has(v)).map(v => v.path); if (out.length) doc.meta = { unasked: out }; }
   return { doc, shown: shownVars.length, total: vars.length, changes: used, info,
     log: log.map(x => Object.assign({ level: x.level, text: x.msg }, x.line != null ? { line: x.line } : {})) };
 }
@@ -4389,7 +4391,7 @@ const GAP_COUNTS = ['off', 'clock', 'edges', 'rise', 'fall', 'any'];   // gapCou
 // the kinds of a state's keys (null: each may be): a state with a key of another kind is applied in nothing (set_state, Load…;
 // tools/viewedit.py state_kinds) -> the first such key said, or null
 const STATE_LISTS = ['bookmarks', 'arrows', 'markers', 'groups', 'spans', 'hidden', 'dups', 'bits', 'exprs'];
-const STATE_MAPS = ['config', 'paint', 'radix', 'analog', 'folds', 'order'], STATE_TIMES = ['from', 'to', 'cursor', 'cursor2'];
+const STATE_MAPS = ['config', 'paint', 'radix', 'analog', 'folds', 'order', 'only', 'fsm', 'modules'], STATE_TIMES = ['from', 'to', 'cursor', 'cursor2'];
 function stateKinds(st) {
   for (const [k, v] of Object.entries(st)) {
     const what = v == null ? null : STATE_LISTS.includes(k) && !Array.isArray(v) ? 'a list'
@@ -4504,13 +4506,13 @@ class WaveView {
     // the page's edits (tools/viewedit.py), then undo starts from the page as it opens; a live page: the agent hears of this viewer
     this.ready = this.applyEdits().finally(() => this.undoTick(true)); liveHello(); liveShow();   // (a link to a moment goes after it)
     // the Modules panel open at once: a dump read as it is needed (its modules folded, nothing read: where to start), or always
-    // (⟳ of these waves, opts.modsAgain: open or closed as it was, its filter, B-21)
+    // (⟳ of these waves, types applied, Forget: opts.modsAgain, the panel as it was — open or closed, its module, filters, opened
+    // modules and picked: B-21 of 2026-11-28, B-03 and B-14 of 2026-12-01)
     const mo = this.S.modulesOpen, ma = this.opts.modsAgain; if (ma) this.opts.modsAgain = null;   // (once: not the next viewer's)
     if (ma ? ma.open : mo === true || (mo === 'large' && this.lazy)) this.ready.then(() => {
       if (!VIEWS.has(this) || this.mods || !this.scopes().length) return;
       this.modules(true);
-      const p = this.mods; if (!ma || !p) return;
-      p.sub = !!ma.sub; p.subEl.checked = p.sub; p.sq = ma.sq || ''; p.sqEl.value = p.sq; p.render();
+      if (ma && this.mods) this.mods.take(ma);
     });
     const ds = M.src && M.src.meta && M.src.meta.stats;   // the dump's statistics (mkhtml.py): a line of the log, the busiest under it
     if (ds) this.log('info', `the dump: ${ds.signals} signals, ${ds.changing} change, ${ds.dead} never change` + (ds.busiest && ds.busiest[0] ?
@@ -4827,7 +4829,7 @@ class WaveView {
     // a bus's bits go with it through Hide, Only, the FSM layer and the Mask: under every bus kept (a bit hidden by its path stays out)
     const bits = list => (this.bitsOpen.size ? this.withBits(list.filter(r => r.bit == null), H) : list);
     this.rowsStale = false;
-    this.rowsHid = H.size ? rows.filter(r => (add && F(r)) || (!(r.type !== 'space' && r.type !== 'lane' && r.full && !r.ug && H.has(r.full)) &&
+    this.rowsHid = H.size ? rows.filter(r => (add && F(r)) || (!(r.type !== 'space' && r.type !== 'lane' && r.full && !r.ug && H.has(this.hidKey(r))) &&
       !r.anc.some(id => ids.has(id)))) : rows;
     if (F && !add) { const kept = bits(this.rowsHid.filter(this.fsmKeep())); return unmasked ? kept : (this.rowsAll = kept); }
     const rows2 = also(this.rowsHid, this.onlyOn() ? this.onlyKeep(this.rowsHid) : this.rowsHid);
@@ -5140,7 +5142,7 @@ class WaveView {
     for (const g of this.ugroups) { const rm = out.filter(r => r.ug.name === g.name).map(r => r.full);
       if (rm.length) g.signals = g.signals.filter(f => !rm.includes(f)); }
     if (out.length) this.ugMemo = null;
-    for (const r of [].concat(rows)) { const p = typeof r === 'string' ? r : r && !r.ug && (r.full || r.path); if (p) this.hiddenRows.add(p); }
+    for (const r of [].concat(rows)) { const p = typeof r === 'string' ? r : r && !r.ug && (r.full ? this.hidKey(r) : r.path); if (p) this.hiddenRows.add(p); }
     this.allRows(); this.onlyFix();   // the selection, the run, the anchors, the range's signal: what is shown (a row out of your group: gone)
     this.saveRows(); this.renderNames(); this.draw(); return this;
   }
@@ -5170,6 +5172,7 @@ class WaveView {
         bookmarks: this.bookmarks(), arrows: this.arrowList(),
         markers: this.markList(), spans: this.spanList(),
         groups: this.groupList(), only: this.onlyState(), fsm: this.fsmState(), compare: this.cmpState(), compareShow: this.cmp ? this.cmpRun : null,
+        modules: this.mods ? this.mods.keep() : null,   // the Modules panel (null: closed)
         runsOver: this.runsWin ? Object.assign({}, this.runsWin) : null, runsMode: this.runsMode === 'open' ? 'open' : 'compare' };
     // none is said (null, the kind "any"): a state loaded later clears what is there then (a key left out keeps it)
     st.cursor2 = this.cursor2 ?? null;
@@ -5267,13 +5270,16 @@ class WaveView {
     }
     if (st.radix !== undefined || st.analog !== undefined) this.saveRows();   // once (renderNames and draw: find() below)
     if (st.order !== undefined) { this.order = ownOrder(st.order); this.orderWas = null; this.rowsStale = true; this.saveRows(); }
-    if (st.hidden !== undefined) { this.hiddenRows = new Set((st.hidden || []).filter(p => seen(p))); this.rowsStale = true; this.saveRows(); }
+    if (st.hidden !== undefined) {   // ("=path": the signal of a module's path, B-05)
+      this.hiddenRows = new Set((st.hidden || []).filter(p => seen(typeof p === 'string' && p[0] === '=' ? p.slice(1) : p)));
+      this.rowsStale = true; this.saveRows(); }
     // the highlight after the bits (a bit of a bus shown bit by bit: its row); a path not found (a bit of a bus folded) left out, said
     if (C.highlight !== undefined) { const pk = this.picks = hlPick(M, C.highlight, this.rowPool().concat(this.ugRows().filter(r => r.type === 'group')));
       const got = new Set([...pk.keys()].flatMap(r => [r.full, r.name]));
       prefixes(C.highlight).filter(p => !p.includes('*')).forEach(p => { if (seen(p) && !got.has(p)) miss.add(p); }); }
     // "only": {modules: [paths], on} (on left out: on), null: every module; a path not of a module here: left out (said)
-    if (st.only !== undefined) { const o = st.only && typeof st.only === 'object' ? st.only : null, ms = o && Array.isArray(o.modules) ? o.modules : [];
+    // (modules as a text, as the command takes them: "tb.u1, tb.u2" — B-18: not an Only of no module)
+    if (st.only !== undefined) { const o = st.only && typeof st.only === 'object' ? st.only : null, ms = o ? prefixes(o.modules) : [];
       ms.forEach(p => { if (!this.scopeOf(p)) miss.add(String(p)); });
       const mods = this.onlyNorm(ms);   // (modules named, none here: no Only, not one that leaves no row)
       this.only = o && (mods.length || !ms.length) ? { modules: mods, on: o.on !== false } : null; this.onlyMemo = null;
@@ -5284,6 +5290,8 @@ class WaveView {
       const have = new Set(this.fsms().map(r => r.full)); ps.forEach(p => { if (!have.has(p)) miss.add(p); });
       const sigs = ps.filter(p => have.has(p));
       this.fsm = o && sigs.length ? { mode: FSM_MODES.includes(o.mode) ? o.mode : 'only', signals: sigs } : null; this.fsmMemo = null; this.fsmShow(); }
+    // "modules": the Modules panel {open, module, filter, signals, submodules, sort}; null (or open false): closed
+    if (st.modules !== undefined) { const k = st.modules; if (k && k.module && !this.scopeOf(String(k.module))) miss.add(String(k.module)); this.modsSet(k); }
     if (st.bookmarks !== undefined || st.arrows !== undefined) {
       const bms = (Array.isArray(st.bookmarks) ? st.bookmarks : []).filter(b => b && typeof b === 'object')
         .filter(b => !b.signal || seen(b.signal) || (b.signal = null, true));   // on the time axis when its signal is not here
@@ -5444,6 +5452,7 @@ class WaveView {
     if (G.indexedDB) await stateDb('readwrite', s => s.delete('last')).catch(() => { /* none kept */ });
     this.root.dispatchEvent(new CustomEvent('wavelens:forget', { bubbles: true, detail: { keys: gone } }));
     const root = this.root, opts = this.opts, doc = this.doc, panelBox = this.panelBox;
+    opts.modsAgain = this.modsKeep();   // the Modules panel as it was (B-14; taken once by the new viewer)
     if (this.runsP) this.runsP.close(true);
     this.destroy(); root.innerHTML = '';
     const v = new WaveView(root, doc, opts); v.panelBox = panelBox;
@@ -5532,7 +5541,7 @@ class WaveView {
       const st = keep ? this.runsKeep() : null, root = this.root, opts = Object.assign({}, this.opts,
         { title: file.name, dumpSrc: src, dumpDate: r.info.date, svWhy: why, svRun: run,
           loadCodes: src.load,
-          modsAgain: keep && !this.modsAsSet ? { open: !!this.mods, sq: this.mods ? this.mods.sq : '', sub: this.mods ? this.mods.sub : false } : null,
+          modsAgain: keep && !this.modsAsSet ? this.modsKeep() : null,
           evalSva: src.eval }),
         panel = keep && this.fsmPanelOf(), runs = keep && this.runsOf();
       this.runsTo = undefined;
@@ -5545,7 +5554,8 @@ class WaveView {
       this.destroy(); root.innerHTML = '';
       const v = new WaveView(root, r.doc, opts); v.panelBox = this.panelBox;   // the panels open where they were
       if (st) { await v.ready;   // its own undo base first (the page's edits), then the state kept, then the history of before: ctrl+Z
-        delete st.title; if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); v.undoTake(this); }
+        delete st.title; delete st.modules;   // (the panel: modsAgain, with its opened modules and picked; or as now set: modsAsSet)
+        if (cmpAgain) { delete st.compare; delete st.compareShow; } v.runsMiss = await v.setState(st); v.undoTake(this); }
       else if (piece) {
         try { await v.setState(Object.assign({}, piece, { wavelens: 'state' })); } catch (e) { v.logError(e, `${file.name}: its view: ${e.message}`); } }
       if (cmpAgain) v.comparePick({ file: cmpAgain.file, name: cmpAgain.name, show: cmpAgain.run });   // B picked again: Compare compares it (as shown)
@@ -5623,7 +5633,9 @@ class WaveView {
       if (!quiet && (ne || nf || np)) this.toast(`${what}: no signal of these ${np ? 'paths' : 'names'} without labels${log.length ? ' · ' + log[0] : said}`);
       return this; }
     const st = this.state(), root = this.root, opts = this.opts, panel = this.fsmPanelOf();
+    opts.modsAgain = this.modsKeep();   // (taken once by the new viewer)
     this.destroy(); root.innerHTML = '';
+    delete st.modules;   // (the panel: modsAgain, with its opened modules and picked)
     const v = new WaveView(root, doc, opts); v.panelBox = this.panelBox; delete st.title; await v.ready; await v.setState(st); v.undoTake(this);
     v.fsmPanelAgain(panel);   // the FSM panel: its new FSMs
     v.toast(`${what}: labels or fields for ${n} signal${n === 1 ? '' : 's'}${said}`); v.log('ok', `labels or fields for ${n} signal${n === 1 ? '' : 's'}`);
@@ -6193,7 +6205,8 @@ class WaveView {
     const s = b.signal ? this.sigByPath(b.signal) : null;
     if (s) { if (s.bit != null && !this.bitsOpen.has(s.of.full)) { this.setBits(s.of, true, true); this.saveRows(); }   // a bit of a bus folded: shown
       if (s.anc.some(id => this.collapsed.has(id))) { s.anc.forEach(id => this.collapsed.delete(id)); this.foldTouched = true; }
-      this.sel = s; }
+      // a signal out of the view (Hide, Only): not selected, said; the selection as it was (B-19: answered as selected, then dropped)
+      if (this.shown(s)) this.sel = s; else this.toast(`${s.full} is hidden (or left out by Only): not selected`); }
     this.renderNamesNow(); if (s && this.shown(s)) this.rangeFollow(s);   // the range counted on it as on a select
     this.draw();
     if (!this.topTo(b.top) && s && this.vis.includes(s) && !this.inSight(s)) this.centerRow(s);
@@ -9161,18 +9174,24 @@ const gluedPath = p => p.replace(/\.+\[/g, '[');
 // path, a longer path ending with one, a bit of a bus; an array element either way; of several the one nearest the top;
 // o.groups: modules and your groups too; o.scopes: the modules only (not a struct, your groups or a plugin's); o.one: one
 function pickRows(v, spec, o = {}) {
+  if (spec && typeof spec === 'object' && !Array.isArray(spec)) return pickSet(v, spec, o);   // {exact} or {scope, own, pattern, width}
   const list = prefixes(spec), M = v.M, what = o.scopes ? 'module' : o.groups ? 'signal or module' : 'signal';
   if (!list.length) fail(`no ${o.scopes ? 'modules' : o.groups ? 'signals or modules' : 'signals'} given`);
   // your groups as they are now (one made by a command before this one in the same run is there too)
   const pool = o.scopes ? v.scopes() : v.sigPool().filter(r => r.type === 'sig' && r.tr).concat(o.groups ?
     Object.values(M.groups).filter(g => g.full && !g.user) : [], o.groups ? v.ugRows().filter(r => r.type === 'group') : []);
-  const out = [];
+  // the rows by their path, made once (B-17: not a scan of the pool per name); the ones taken in a Set (not a scan of them per hit)
+  let byFull = null;
+  const ofFull = s => {
+    if (!byFull) { byFull = new Map(); for (const r of pool) { const l = byFull.get(r.full); if (l) l.push(r); else byFull.set(r.full, [r]); } }
+    return (byFull.get(s) || []).slice(); };
+  const out = [], seen = new Set();
   for (const s of list) {
     let hit;
     if (s.includes('*')) { const rx = glob(s); hit = pool.filter(r => rx.test(r.full)); }
     else {
       const g = gluedPath(s), G = r => gluedPath(r.full);
-      hit = pool.filter(r => r.full === s);
+      hit = ofFull(s);
       if (!hit.length && s.includes('[')) hit = pool.filter(r => G(r) === g);
       if (!hit.length) hit = pool.filter(r => r.name === s);
       if (!hit.length) hit = pool.filter(r => G(r).endsWith('.' + g));
@@ -9192,15 +9211,61 @@ function pickRows(v, spec, o = {}) {
     }
     if (!s.includes('*') && fulls.length > 1) fail(`"${s}" is ambiguous: ${fulls.slice(0, 6).join(', ')}${fulls.length > 6 ? ` (+${fulls.length - 6})` : ''}` +
       ' — give more of its path, or a * pattern for all of them');
-    for (const r of hit) if (!out.includes(r)) out.push(r);
+    for (const r of hit) if (!seen.has(r)) { seen.add(r); out.push(r); }
   }
   if (o.one && out.length !== 1) fail(`one signal, not ${out.length} (${out.slice(0, 4).map(r => r.full).join(', ')})`);
   return out;
 }
+// A signal set as an object, wherever a command takes signals (review 2026-12-01 M-05; tools/viewedit.py Model.pick_set the same):
+// {exact: [paths]}: those signals (a packed struct or union: its row, the Modules pane's one signal) by their full paths as the page
+// has them — no pattern, never a module of that path (B-05, B-06; the Modules pane and a window's picked use it); {scope, own,
+// pattern, width}: a module's signals as the pane lists them (scopeSignals) — with its submodules' (own true: its own only), a *
+// pattern of the name under the module (the case kept), a width (8, "1", ">1", ">=32", "<8", "8..16"; a struct has none)
+const SET_KEYS = ['exact', 'scope', 'own', 'pattern', 'width'];
+const isStruct = r => r.type === 'group' && (r.kind === 'struct' || r.kind === 'union');
+// a width filter of a signal set -> a test of a width
+function widthTest(x) {
+  const s = String(x).trim(), m = /^(>=|<=|>|<|=)?\s*(\d+)$/.exec(s), r = /^(\d+)\s*\.\.\s*(\d+)$/.exec(s);
+  if (typeof x !== 'number' && typeof x !== 'string') fail(`width: 8, "1", ">1", ">=32", "<8" or "8..16", not ${JSON.stringify(x)}`);
+  if (r) return w => w >= +r[1] && w <= +r[2];
+  if (!m) fail(`width: 8, "1", ">1", ">=32", "<8" or "8..16", not ${JSON.stringify(x)}`);
+  const n = +m[2];
+  return { '>=': w => w >= n, '<=': w => w <= n, '>': w => w > n, '<': w => w < n }[m[1]] || (w => w === n);
+}
+function pickSet(v, a, o) {
+  if (o.scopes) fail('modules: names, * patterns or a list of them, not an object');
+  const bad = Object.keys(a).filter(k => !SET_KEYS.includes(k));
+  if (bad.length) fail(`a signal set takes ${SET_KEYS.join(', ')}, not ${bad.join(', ')}`);
+  let rows;
+  if (a.exact != null) {
+    if (SET_KEYS.slice(1).some(k => a[k] != null)) fail('exact: the paths alone, not with scope, own, pattern or width');
+    const by = new Map();
+    for (const r of v.sigPool()) if (((r.type === 'sig' && r.tr) || (isStruct(r) && v.M.groups[r.id] === r)) && !by.has(r.full)) by.set(r.full, r);
+    rows = prefixes(Array.isArray(a.exact) ? a.exact : [a.exact]).map(p => by.get(p) || v.sigByPath(p) ||
+      fail(`no signal "${p}" (exact: its full path as the page has it)`));
+  } else {
+    if (a.scope == null) fail('a signal set: {exact: [paths]}, or {scope: a module, own, pattern, width}');
+    const gs = pickRows(v, a.scope, { scopes: true });
+    if (gs.length !== 1) fail(`scope: one module, not ${gs.length} (${gs.slice(0, 4).map(g => g.path).join(', ')})`);
+    const nd = v.scopeNodes().nodes.get(gs[0].id);
+    rows = v.scopeSignals(gs[0], { own: a.own === true });
+    if (a.pattern != null) { const rx = glob(String(a.pattern)); rows = rows.filter(r => rx.test(scopeRel(v, nd, r))); }
+    if (a.width != null) { const ok = widthTest(a.width); rows = rows.filter(r => r.type === 'sig' && ok(r.width || 1)); }
+    if (!rows.length) fail(`no signal of ${gs[0].path}${a.own === true ? ' (its own)' : ''}${a.pattern != null ? ` matches "${a.pattern}"` : ''}` +
+      `${a.width != null ? ` of width ${a.width}` : ''}`);
+  }
+  // a command that takes signals alone (not modules): a struct's fields
+  if (!o.groups) rows = rows.flatMap(r => (isStruct(r) ? v.M.rows.filter(x => x.type === 'sig' && x.tr && x.anc.includes(r.id)) : [r]));
+  rows = [...new Set(rows)];
+  if (o.one && rows.length !== 1) fail(`one signal, not ${rows.length} (${rows.slice(0, 4).map(r => r.full).join(', ')})`);
+  return rows;
+}
 // the signals of rows: a module's below it, your group's in it, a signal itself
-const sigsOf = (v, rows) => [...new Set(rows.flatMap(r => (r.type !== 'group' ? [r] : r.user
-  ? (v.ugroups.find(g => '@' + g.name === r.full) || { signals: [] }).signals.map(f => v.sigPool().find(x => x.type === 'sig' && x.full === f)).filter(Boolean)
-  : v.M.rows.filter(x => x.type === 'sig' && x.tr && x.anc.includes(r.id)))))];
+const sigsOf = (v, rows) => { let by = null;   // (the signals by path, made once: B-17)
+  const sig = f => (by || (by = new Map(v.sigPool().filter(x => x.type === 'sig').reverse().map(x => [x.full, x])))).get(f);
+  return [...new Set(rows.flatMap(r => (r.type !== 'group' ? [r] : r.user
+    ? (v.ugroups.find(g => '@' + g.name === r.full) || { signals: [] }).signals.map(sig).filter(Boolean)
+    : v.M.rows.filter(x => x.type === 'sig' && x.tr && x.anc.includes(r.id)))))]; };
 const nums = v => v.bms.map(b => b.n).join(', ') || 'none';
 // a number as listed (1, 2 …): a positive integer (2.0 is 2) or its digits as a text; not true, not 1.5 (as viewedit.py)
 const isNum = x => (typeof x === 'number' ? Number.isInteger(x) && x > 0 : typeof x === 'string' && /^\d+$/.test(x) && +x > 0);
@@ -9391,10 +9456,11 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
   }
   // the signal first: a name that is none moves nothing — but with a time the time is gone to and the name said (a log's line names
   // a module, a word of the text, another root: the link moved nothing at all, check 2026-11-23 L-01)
-  let s = null, missing = null;
+  let s = null, missing = null, out = null;   // out: the bookmark's signal out of the view (B-19)
   if (a.sel != null) { try { s = pickRows(w, a.sel, { one: true })[0]; } catch (e) { if (a.t == null) throw e; missing = e.message; } }
   if (a.bm != null) { if (!isNum(a.bm)) fail(`bm: a bookmark number (1, 2 …), not ${JSON.stringify(a.bm)}`);
-    const b = w.bms.find(x => x.n === +a.bm); if (!b) fail(`no bookmark ${a.bm} (there are: ${nums(w)})`); w.goBm(b); }
+    const b = w.bms.find(x => x.n === +a.bm); if (!b) fail(`no bookmark ${a.bm} (there are: ${nums(w)})`); w.goBm(b);
+    const bs = b.signal && w.sigByPath(b.signal); if (bs && !w.shown(bs)) out = `${bs.full} is hidden (or left out by Only): not selected`; }
   if (a.t != null) { const t = Math.min(Math.max(cmdIn(w, a.t), w.M.t0), w.M.t1); w.cursor = t; w.center(t); }   // before the waves: their start (B-74)
   if (missing) w.toast(`${missing}: the cursor at ${w.when(w.cursor)}, the selection as it was`);
   if (s) {
@@ -9407,7 +9473,7 @@ command('goto', 't? sel? view? bm?', 'a moment of the page, as a link to it says
   // a large dump: the rows at the cursor that the window holds only as a summary ("…") read zoomed in (L-02)
   if (a.t != null && w.lazy) w.zoomExact(w.cursor);
   w.draw();
-  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null, ...(missing ? { note: missing } : {}) };
+  return { view: w.editKey(), t: w.cursor, sel: w.sel ? w.sel.full : null, ...(missing || out ? { note: missing || out } : {}) };
 });
 // the transfers of the buses (wavelens/bus.js, the list under the waves)
 command('bus_list', 'port? kind? from? to? limit?', 'the transfers of the buses of the page (bus.js): ports [{name, proto, summary}], transactions ' +
@@ -9572,8 +9638,9 @@ command('group', 'name signals? add? remove? color? rename? delete? go? move? di
     v.ugroups.splice(i, 1); v.ugroups.splice(Math.min(Math.max(j, 0), n - 1), 0, g);
   }
   if (set) g.signals = set;
-  for (const f of add) if (!g.signals.includes(f)) g.signals.push(f);
-  if (rm.length) g.signals = g.signals.filter(f => !rm.includes(f));
+  const has = new Set(g.signals);   // (Sets: a list of thousands, B-17)
+  for (const f of add) if (!has.has(f)) { has.add(f); g.signals.push(f); }
+  if (rm.length) { const out = new Set(rm); g.signals = g.signals.filter(f => !out.has(f)); }
   if (a.color !== undefined) g.color = cmdColor(a);
   if (to && to !== name && v.hiddenRows.delete('@' + name)) { v.hiddenRows.add('@' + to); v.rowsStale = true; }   // hidden under its new name
   if (to) g.name = to;
@@ -9603,7 +9670,10 @@ command('select', 'signal? signals?', 'the selected signal (edge search, new boo
   'several (the right button and Paint take them all)', (v, a) => {
   if (a.signals != null) { const rows = pickRows(v, a.signals).filter(r => v.shown(r) || !(v.onlyOn() || v.hiddenRows.size));   // the ones in the view
     v.select(rows[rows.length - 1] || null); v.selRun = new Set(rows); v.selAnchor = rows[0] || null; }
-  else v.select(a.signal ? pickRows(v, a.signal, { one: true })[0] : null);
+  else { const r = a.signal ? pickRows(v, a.signal, { one: true })[0] : null;
+    if (r && !v.shown(r)) {   // out of the view: none selected (as the draw does), said (B-19)
+      const note = `${r.full} is hidden (or left out by Only): not selected`; v.select(null); v.toast(note); return { select: null, note }; }
+    v.select(r); }
   return { select: v.sel ? v.sel.full : null };
 });
 command('only', 'modules? on? clear? open? groups?', 'only these modules on the waves, with their submodules (the way to them as headers; the ' +
@@ -9619,6 +9689,73 @@ command('only', 'modules? on? clear? open? groups?', 'only these modules on the 
   } else if (a.on != null) { if (!v.only) fail('only: no set to pause or resume (modules: […] first)'); v.setOnly({ on: !!a.on }); }
   return { only: v.onlyState(), groups: v.onlyGroups() };
 });
+const MOD_SETS = ['module', 'go', 'filter', 'signals', 'submodules', 'sort', 'pick', 'add'];   // what the panel open takes
+command('modules', 'open? off? module? go? filter? signals? submodules? sort? pick? add? limit? offset?', 'the Modules panel (t), its tree and its ' +
+  'signals pane: open true opens it, off true (or open false) closes it; module: the tree\'s focus on that module, the way to it opened (go: the ' +
+  'waves go there too, as a click does); filter: the tree\'s filter; signals: the pane\'s filter; submodules: their signals too; sort: the ' +
+  'pane\'s order (decl, name, width); pick: the pane\'s picked — names under the module, a * pattern, "all" (every one the filter leaves, past ' +
+  'the 500 drawn), [] none; add: the picked into your group Picked (a name: that group of yours); each of these opens the panel; none given: ' +
+  'the answer only -> {open, module, kind, own, all, filter, submodules, sort, only, tree: {modules, shown}, signals: {filter, total, rows: ' +
+  '[[name under the module, width | "struct" | "union", mark?]]}, picked, next_offset?}; mark: the first of picked, hidden, out (left out by ' +
+  'Only), missing, ≠ (a dump compared), lazy (not read yet). The panel is in the state ("modules"); the picked are not', async (v, a) => {
+  if (!v.scopes().length) fail('no modules on these waves');
+  const sets = MOD_SETS.filter(k => a[k] !== undefined), off = a.off === true || a.open === false;
+  if (a.sort !== undefined && !SIG_SORTS.includes(a.sort)) fail(`sort: ${SIG_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
+  if (off) { if (sets.length) fail(`modules: ${sets.join(', ')} are of the panel open (off closes it)`); v.modsSet(null); }
+  else if (a.open || sets.length) {
+    const gs = a.module != null ? pickRows(v, a.module, { scopes: true }) : null;
+    if (gs && gs.length !== 1) fail(`module: one module, not ${gs.length} (${gs.slice(0, 4).map(g => g.path).join(', ')})`);
+    const k = { open: true }, txt = (x, w) => cmdStr(x, w);
+    if (a.filter !== undefined) k.filter = txt(a.filter, 'filter');
+    if (a.signals !== undefined) k.signals = txt(a.signals, 'signals');
+    if (a.submodules !== undefined) k.submodules = !!a.submodules;
+    if (a.sort !== undefined) k.sort = a.sort;
+    // a command that fails leaves the panel as it was (the file's twin writes nothing then)
+    const before = v.modsKeep(); v.modsSet(k);
+    const m = v.mods;
+    try {
+      // the module: in the tree as its filter leaves it (a filter given with it that hides it: an error; one there before: cleared)
+      if (gs && !m.focusOn(gs[0], a.filter !== undefined)) fail(`module ${gs[0].path}: not in the tree under the filter "${m.q}"`);
+      const { nd, all } = m.sigList();
+      if (!nd && (a.pick !== undefined || a.go || a.add)) fail(`modules: no module in the tree (its filter "${m.q}" leaves none)`);
+      if (a.pick !== undefined) {
+        let got = new Set(all);
+        if (a.pick !== 'all') {
+          got = new Set();
+          for (const p of prefixes(a.pick)) {
+            const rx = p.includes('*') ? glob(p) : null;
+            const hit = all.filter(r => { const n = scopeRel(v, nd, r); return rx ? rx.test(n) || rx.test(r.full) : n === p || r.full === p; });
+            if (!hit.length) fail(`pick: no signal "${p}" in the list of ${nd.g.path}${m.sq.trim() ? ` (its filter "${m.sq}")` : ''}`);
+            hit.forEach(r => got.add(r));
+          }
+        }
+        m.ssel = got; m.sanchor = null; m.renderSigs();
+      }
+      if (a.add && !m.ssel.size) fail('add: nothing picked (pick first)');
+      if (a.go) v.goScope(nd.g);
+      if (a.add) { const r = await m.sigAct('sadd', typeof a.add === 'string' ? a.add : 'Picked'); if (r && r.error) fail(r.error); }
+    } catch (e) { if (v.mods) v.mods.close(); v.modsSet(before.open ? before : null); throw e; }
+  }
+  return modsAnswer(v, a);
+});
+// what the Modules panel shows, for the command modules (closed: its modules' count and Only only)
+function modsAnswer(v, a) {
+  const m = v.mods, only = v.onlyState(), n = v.scopes().length;
+  if (!m) return { open: false, modules: n, only };
+  const { nd, all } = m.sigList(), H = v.hiddenRows;
+  const off = Math.max(0, Math.trunc(+a.offset) || 0), lim = Math.max(1, Math.trunc(+a.limit) || 200);
+  const hid = r => H.has(v.hidKey(r)) || r.anc.some(id => H.has((v.M.groups[id] || {}).path));
+  const mark = r => { const c = r.type === 'sig' ? v.cmpOf(r) : null;
+    const k = m.ssel.has(r) ? 'picked' : hid(r) ? 'hidden' : !v.shown(r) ? 'out' : c && (c.missing || c.omitted) ? 'missing' : c && c.spans.length ? '≠' :
+      r.lazy ? 'lazy' : null;
+    return k ? [k] : []; };
+  const ps = [...m.ssel].map(r => r.full);
+  return { open: true, module: nd ? nd.g.path : null, kind: nd ? nd.g.kind || 'module' : null, own: nd ? nd.own : 0, all: nd ? nd.all : 0,
+    filter: m.q, submodules: m.sub, sort: m.sort, only, tree: { modules: n, shown: m.rows.length },
+    signals: { filter: m.sq, total: all.length, rows: all.slice(off, off + lim).map(r => [nd ? scopeRel(v, nd, r) : r.name,
+      r.type === 'group' ? r.kind : r.width || 1, ...mark(r)]) }, ...(off + lim < all.length ? { next_offset: off + lim } : {}),
+    picked: ps.slice(0, 200), ...(ps.length > 200 ? { picked_total: ps.length } : {}) };
+}
 command('fsm', 'mode? signals? fields? clear?', 'the state machines (signals with enum labels; the FSM panel): mode only — the waves ' +
   'keep these FSMs (the modules on the way as headers), add — they join the view as Hide, Only and the find\'s Mask leave it; signals: ' +
   'which ones (patterns; left out: the ones it has, none yet: every FSM, with fields the fields of structs too); clear: off; none given: ' +
@@ -9682,7 +9819,7 @@ command('hide', 'signals', 'signals, modules or your groups out of the view (a d
   v.hide(pickRows(v, a.signals, { groups: true }).filter(r => r.cls !== 'ugdiv'));
   return { hidden: v.hiddenRows.size }; });
 command('show', 'signals?', 'hidden ones back (none given: every one)', (v, a) => {
-  v.unhide(a.signals == null ? undefined : pickRows(v, a.signals, { groups: true }).map(r => r.full)); return { hidden: v.hiddenRows.size };
+  v.unhide(a.signals == null ? undefined : pickRows(v, a.signals, { groups: true }).map(r => v.hidKey(r))); return { hidden: v.hiddenRows.size };
 });
 for (const [name, on] of [['fold', true], ['unfold', false]]) {
   command(name, 'groups? all?', `modules (and your groups) ${on ? 'folded' : 'opened'}; all: every one`, (v, a) => {
@@ -9897,18 +10034,35 @@ command('state', '', 'the viewer\'s state (what Save writes)', v => ({ state: v.
 command('set_state', 'state', 'a state back (what Load… does); every key it has replaces this viewer\'s; one of another kind: an error, ' +
   'nothing applied', async (v, a) =>
   ({ missing: await v.setState(a.state) }));
-command('rows', 'pattern? limit? offset?', 'the signals and modules of the page in display order: [full path, width | "module" | "group"], ' +
-  'hidden and folded ones too; a dump compared: "≠" (it differs) or "missing" (not in it) third; a bus shown bit by bit (bits): its bits ' +
-  'under it, [path[i], 1, "bit"]', (v, a) => {
+const ROW_KINDS = ['signal', 'module', 'group', 'struct'], ROW_SORTS = ['view', 'name', 'width'];
+command('rows', 'pattern? limit? offset? scope? own? kind? sort? view?', 'the signals, modules and your groups of the page in display order: ' +
+  '[full path, width | "module" | "group" | "struct" | "union"], hidden, folded and left out by Only ones too; a dump compared: "≠" (it ' +
+  'differs) or "missing" (not in it) third; a bus shown bit by bit (bits): its bits under it, [path[i], 1, "bit"]; pattern: a part of the ' +
+  'path (any case) or a * pattern of it (the case kept); scope: a module\'s rows (own: its own, not its submodules\'); kind: signal, module, ' +
+  'group or struct; sort: view (the order of the names), name, width (the widest first); view: each row\'s state last — "hidden", "out" ' +
+  '(left out by Only), "folded" (under a folded module or group), none: in the view — and in_view (their count) -> {total, rows, in_view?, ' +
+  'next_offset?}', (v, a) => {
+  if (a.kind != null && !ROW_KINDS.includes(a.kind)) fail(`kind: ${ROW_KINDS.join(', ')}, not ${JSON.stringify(a.kind)}`);
+  if (a.sort != null && !ROW_SORTS.includes(a.sort)) fail(`sort: ${ROW_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
+  const sc = a.scope != null ? pickRows(v, a.scope, { scopes: true }) : null;
+  if (sc && sc.length !== 1) fail(`scope: one module, not ${sc.length} (${sc.slice(0, 4).map(g => g.path).join(', ')})`);
+  const g = sc && sc[0], under = r => (a.own ? v.scopeOfRow(r) === g && r !== g : (r.orig || r).anc.includes(g.id));   // (a bit: its bus's)
   const rx = a.pattern ? (String(a.pattern).includes('*') ? glob(String(a.pattern)) : null) : null, low = String(a.pattern || '').toLowerCase();
-  const all = v.allRows(true)   // the hidden ones too (a signal under a hidden module), where they would be
+  // what a row is: a word of the second column (a packed struct or union is no module: B-22)
+  const what = r => (r.type !== 'group' ? 'signal' : r.user ? 'group' : isStruct(r) ? 'struct' : 'module');
+  let all = v.allRows(true)   // the hidden ones too (a signal under a hidden module), where they would be
     .filter(r => (r.type === 'sig' && r.tr && !r.ug && !(r.bit != null && r.orig)) || (r.type === 'group' && r.full))   // a bit of your group's copy: its bus's
-    .filter(r => !a.pattern || (rx ? rx.test(r.full) : r.full.toLowerCase().includes(low)));
+    .filter(r => !a.pattern || (rx ? rx.test(r.full) : r.full.toLowerCase().includes(low)))
+    .filter(r => (!g || (!r.user && under(r))) && (a.kind == null || what(r) === a.kind));
+  if (a.sort === 'name') { const C = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    all = all.slice().sort((x, y) => C.compare(x.full, y.full)); }
+  else if (a.sort === 'width') all = all.slice().sort((x, y) => (y.type === 'sig' ? y.width || 1 : -1) - (x.type === 'sig' ? x.width || 1 : -1));
   const off = Math.max(0, Math.trunc(+a.offset) || 0), n = Math.max(1, Math.trunc(+a.limit) || 200), page = all.slice(off, off + n);   // whole (B-50)
   const mark = r => { const c = v.cmpOf(r); return !c ? [] : c.spans.length ? ['≠'] : c.missing || c.omitted ? ['missing'] : []; };
-  return { total: all.length, rows: page.map(r => (r.bit != null ? [r.full, 1, 'bit'] :   // a bus's bits shown (bits; review 2026-11-05 B-20)
-    [r.full, r.type === 'group' ? (r.user ? 'group' : 'module') : r.width || 1, ...mark(r)])),
-    ...(off + n < all.length ? { next_offset: off + n } : {}) };
+  const state = a.view ? r => { const s = v.rowWhere(r); return s === 'in' ? [] : [s]; } : () => [];
+  return { total: all.length, rows: page.map(r => (r.bit != null ? [r.full, 1, 'bit', ...state(r)] :   // a bus's bits shown (bits; review 2026-11-05 B-20)
+    [r.full, r.type === 'group' ? (r.user ? 'group' : isStruct(r) ? r.kind : 'module') : r.width || 1, ...mark(r), ...state(r)])),
+    ...(a.view ? { in_view: all.filter(r => v.rowWhere(r) === 'in').length } : {}), ...(off + n < all.length ? { next_offset: off + n } : {}) };
 });
 const PICTURE_ROWS = 5000;   // a picture of 20 000 rows is 400 MB of text and 13 s
 command('picture', 'format? from? to? rows?', 'the waves as a picture: png (base64), svg or wavedrom (WaveJSON); rows: screen (default), all, ' +
@@ -9922,6 +10076,9 @@ command('picture', 'format? from? to? rows?', 'the waves as a picture: png (base
   if (a.rows != null) o.rows = ['screen', 'all', 'picked'].includes(a.rows) ? (a.rows === 'screen' ? undefined : a.rows) : sigsOf(v, pickRows(v, a.rows,
     { groups: true })).map(r => v.rowsL.find(x => x === r) || r).filter(r => v.shown(r));   // the ones in the view (Hide, Only)
   if (Array.isArray(o.rows) && o.rows.length > PICTURE_ROWS) fail(`${o.rows.length} rows: at most ${PICTURE_ROWS} in a picture: give fewer`);
+  // the gaps keep only their signals ("only them") and Only or Hide leave every one of them out: a picture of no signal, said (B-21)
+  if (o.rows === undefined) { const x = v.exportRows(); if (Array.isArray(x) && !x.length) fail('picture: the gaps keep only their signals (gaps ' +
+    'only) and Only or Hide leave them out of the view: no signal to draw (rows: "all", or the gaps\' only off)'); }
   await v.need(Array.isArray(o.rows) ? o.rows : o.rows === 'all' ? v.allRows(false, true) : o.rows === 'picked' ? [...v.picks.keys()] : v.vis);   // read
   if (f === 'wavedrom') {   // a large dump: the rows exact over the time first, else refused (review 2026-11-13 B-04)
     try { await v.wdExact(p, q, Array.isArray(o.rows) ? o.rows : null); } catch (e) { v.picHold = null; fail(e.message); }
@@ -10718,13 +10875,14 @@ Object.assign(WaveView.prototype, {
     if (!brows.some(r => r.tr.length)) {   // as sva diff: a dump with no value change has nothing to compare (B-31 of review 2026-11-22)
       this.picHold = null; return fail(`${nm}: no value change in it: nothing compared${still()}`); }
     this.cmpBack();   // these rows' own values again: compared with B, or the one before
-    let differ = 0, missing = 0, omitted = 0; const byName = [];
+    let differ = 0, missing = 0, omitted = 0; const byName = [], used = new Set();
     for (const a of mine) {
       // left out of B by its reader: under any name it could have there (then not looked for under another one)
       const ns = [(a.src && a.src.path) || a.path, scope && scope + '.' + a.full, scope && scope + '.' + a.name, a.full, a.name].filter(Boolean);
       const out = ns.some(n => left.has(n) && !bs.has(n)) || (!ns.some(n => bs.has(n)) && (leftLeaf.get(String(a.name).split('.').pop()) || [])
         .some(p => p.endsWith('.' + a.name) || p.endsWith('.' + a.full)));
       const hit = out ? null : cmpFind(bs, byLeaf, a, scope), b = hit && hit.b;
+      if (b) used.add(b);
       if (!b) { rows.set(a, { missing: !out, omitted: out, spans: [] }); if (out) omitted++; else missing++; continue; }
       const other = cmpText(a) !== cmpText(b) || (!cmpText(a) && (a.width || 1) !== (b.width || 1));
       const spans = other ? [[from, to]] : diffSpans(a, b, from, to), by = hit.byName ? cmpPath(b) : null;
@@ -10733,18 +10891,26 @@ Object.assign(WaveView.prototype, {
       if (spans.length) differ++;
     }
     this.picHold = null;
+    // what only B has (B-20): its signals not asked for (no name of these rows) and the ones read that no row took — when these waves
+    // are their dump whole; a page made of a dump by the tools (meta.waves: a view, its signals a pick of the dump's) cannot tell
+    // what only B has from what the view left out: none said
+    const view = !!(this.M.src && this.M.src.meta && this.M.src.meta.waves);
+    const onlyB = view ? [] : ((doc.meta && doc.meta.unasked) || []).concat(brows.filter(r => !used.has(r)).map(r => r.path || r.full));
     this.cmp = { name: nm, rows, differ, missing, omitted, compared: rows.size - missing - omitted, from, to, starts: cmpStarts(rows), first: cmpFirst(rows),
-      byName, waves: true, a: this.runsA(), asked: win ? { from: w0, to: w1 } : null };
+      byName, onlyB, waves: true, a: this.runsA(), asked: win ? { from: w0, to: w1 } : null };
     this.cmpSrc = { file, name: nm };   // what ⟳ reads again (openDump), Compare compares again over another window
     if (this.cmpPick && this.cmpPick.file === file) this.cmpPick = null;   // the pick is the compare now (a later pick stays)
     this.cmpMarks(); this.cmpShow(); this.draw();
     const c = this.cmp, who = this.cmpWho();
     const said = `${nm}: ${differ} of ${c.compared} signals differ${c.first == null ? '' : `, the first at ${f(c.first)}`}${who}` +
       (missing ? ` · ${missing} not in it` : '') + (omitted ? ` · ${omitted} not read (dumpBudget)` : '') +
+      (onlyB.length ? ` · ${onlyB.length} only in ${nm}` : '') +
       (from > this.M.t0 || to < this.M.t1 ? ` · compared ${f(from)} … ${f(to)}${win ? '' : ' (both dumps)'}` : '') +
       (byName.length ? ' · ' + cmpByName(c) : '');
     this.toast(said + (differ ? ' · ]d [d go to them' : '')); this.log('ok', 'compared with ' + said);
-    return { name: nm, compared: c.compared, differ, missing, omitted, first: c.first, from, to, byName: byName.length, rank: c.rank,
+    if (onlyB.length) this.log('info', `only in ${nm} (${onlyB.length}): ${onlyB.slice(0, 40).join(', ')}` +
+      (onlyB.length > 40 ? ` … +${onlyB.length - 40}` : ''));
+    return { name: nm, compared: c.compared, differ, missing, omitted, onlyB: onlyB.length, first: c.first, from, to, byName: byName.length, rank: c.rank,
       ...(c.asked ? { asked: c.asked } : {}) };
   },
   // who differed first and what followed (the compare's rank), for its toast: " · first PSEL, then PENABLE +10 ns"
@@ -10830,6 +10996,7 @@ Object.assign(WaveView.prototype, {
     const pb = this.cmpPicked().b, pickTxt = pb ? `B: ${this.cmpPendName()}` : `A: ${this.runName(this.runPickA)}`;
     b.hidden = !this.cmp && !pend; b.textContent = this.cmp ? `≠ ${this.cmp.differ} ✕` : `${pickTxt} ✕`;
     b.title = this.cmp ? `${this.cmp.name}: ${this.cmp.differ} of ${this.cmp.compared} signals differ${this.cmp.missing ? `, ${this.cmp.missing} not in it` :
+      ''}${this.cmp.onlyB && this.cmp.onlyB.length ? `, ${this.cmp.onlyB.length} only in it (the log names them)` :
       ''}${this.cmp.byName.length ? `; ${cmpByName(this.cmp)}` : ''}; ]d [d go to the differences; click: compare no more` :
       pend ? (pb ? `${this.cmpPendName()} picked, not compared yet: Compare (g=) compares it; click: drop it` : `A ${this.runName(this.runPickA)} ` +
         'picked: Compare (g=) opens its waves here (pick B too: a run in the Runs panel); click: drop it') : '';
@@ -11087,6 +11254,12 @@ Object.assign(WaveView.prototype, {
     if (!this.scopeL) this.scopeL = this.M.rows.filter(r => r.type === 'group' && this.M.groups[r.id] === r && r.kind !== 'struct' && r.kind !== 'union');
     return this.scopeL;
   },
+  // the key Hide keeps for a row: its path; a signal whose path is a module's too ("tb.u0" both): "=" and its path, so hiding the
+  // signal leaves the module and hiding the module leaves the signal (review 2026-12-01 B-05)
+  hidKey(r) {
+    if (!this.gPaths) this.gPaths = new Set(Object.values(this.M.groups).map(g => g.path));
+    return r.type === 'sig' && this.gPaths.has(r.full) ? '=' + r.full : r.full;
+  },
   scopeOf(path) { if (!this.scopeBy) this.scopeBy = new Map(this.scopes().map(g => [g.path, g])); return this.scopeBy.get(path) || null; },
   // the scope a row is in (a copy: the one of the signal it shows), the nearest one above it; null: none
   scopeOfRow(r) {
@@ -11095,6 +11268,64 @@ Object.assign(WaveView.prototype, {
     if (s.type === 'group' && ids.has(s.id)) return s;
     for (let i = s.anc.length - 1; i >= 0; i--) if (ids.has(s.anc[i])) return this.M.groups[s.anc[i]];
     return null;
+  },
+  // The tree of the page's modules, made once: M.rows is never changed after the model is built, so this tree, scopes(), scopeOf()
+  // and scopeOfRow()'s caches hold for the viewer's life (a new dump, ⟳, types: a new viewer) -> {nodes: Map(group id -> node), roots};
+  // a node {g, up, kids, own, all, sigs}: its module (the group), parent and child modules, its own signals (a packed struct or
+  // union one, its row the group's) and their count with its submodules (the Modules panel, the command modules, scopeTree)
+  scopeNodes() {
+    if (this.scopeN) return this.scopeN;
+    const sc = this.scopes(), ids = new Set(sc.map(g => g.id)), G = this.M.groups, sw = new Map();
+    const nodes = new Map(sc.map(g => [g.id, { g, up: null, kids: [], own: 0, all: 0, sigs: [] }]));
+    for (const n of nodes.values()) { const a = n.g.anc.filter(id => ids.has(id)); n.up = a.length ? nodes.get(a[a.length - 1]) : null;
+      if (n.up) n.up.kids.push(n); }
+    const struct = id => G[id] && (G[id].kind === 'struct' || G[id].kind === 'union');
+    for (const r of this.M.rows) {
+      const own = r.anc.length ? r.anc[r.anc.length - 1] : null;   // a struct's field: its width counted into the struct's (union: the widest)
+      if (r.type === 'sig' && own != null && struct(own)) { const w = sw.get(own) || 0;
+        sw.set(own, G[own].kind === 'union' ? Math.max(w, r.width || 1) : w + (r.width || 1)); }
+      if (!((r.type === 'sig' && r.tr) || (r.type === 'group' && struct(r.id))) || r.anc.some(struct)) continue;   // a struct: one signal
+      const up = own != null && nodes.get(own); if (up) { up.own++; up.sigs.push(r); }
+    }
+    const roots = [...nodes.values()].filter(n => !n.up), sum = n => (n.all = n.own + n.kids.reduce((t, k) => t + sum(k), 0));
+    roots.forEach(sum);
+    return (this.scopeN = { nodes, roots, sw });
+  },
+  // the signals above every module (a $var before the first $scope or after the last $upscope; a dump with no scope: all of them) as
+  // a node of the Modules panel, "(top)": no module (not in scopeTree, Only refuses it), its signals in the pane; null: none (review
+  // 2026-12-01 B-09)
+  topNode() {
+    if (this.topN !== undefined) return this.topN;
+    const ids = new Set(this.scopes().map(g => g.id)), G = this.M.groups, struct = id => G[id] && (G[id].kind === 'struct' || G[id].kind === 'union');
+    const sigs = this.M.rows.filter(r => ((r.type === 'sig' && r.tr) || (r.type === 'group' && struct(r.id))) && !r.anc.some(struct) &&
+      !r.anc.some(id => ids.has(id)));
+    const g = { id: -1, path: '', name: '(top)', kind: 'top', anc: [], top: true };
+    return (this.topN = sigs.length ? { g, up: null, kids: [], own: sigs.length, all: sigs.length, sigs } : null);
+  },
+  // the width of a row of a module's signals: a signal's, a packed struct's (its own row's, else its fields' together; a union: the widest)
+  scopeWidth(r) { return r.type === 'group' ? (r.sig && r.sig.width) || this.scopeNodes().sw.get(r.id) || 1 : r.width || 1; },
+  // the modules as data (the API; the command modules): [{path, name, kind, parent, own, all, kids: [their paths]}] in the model's order
+  scopeTree() {
+    return [...this.scopeNodes().nodes.values()].map(n => ({ path: n.g.path, name: n.g.name, kind: n.g.kind || 'module', parent: n.up ? n.up.g.path : null,
+      own: n.own, all: n.all, kids: n.kids.map(k => k.g.path) }));
+  },
+  // a module's signals as the Modules panel lists them (its signals pane): the rows (a packed struct or union: its group), its own
+  // (own false: with its submodules'), the filter's matches (as the find: parts of a name, a module before a dot), in the order sort:
+  // decl (the dump's), name (the name under the module, numbers by value), width (the widest first) -> rows, or null: no such module
+  scopeSignals(path, o = {}) {
+    const g = typeof path === 'string' ? this.scopeOf(path) : path, nd = g && (g.top ? this.topNode() : this.scopeNodes().nodes.get(g.id));
+    if (!nd) return null;
+    let all = nd.sigs;
+    if (o.own === false) { all = []; const walk = n => { for (const r of n.sigs) all.push(r); n.kids.forEach(walk); }; walk(nd); }
+    const terms = String(o.filter ?? '').trim().split(/\s+/).filter(Boolean);
+    all = terms.length ? all.filter(r => findRow(r, terms, this.M)) : all.slice();
+    const sort = o.sort || 'decl';
+    if (!SIG_SORTS.includes(sort)) throw new Error(`sort: ${SIG_SORTS.join(', ')}, not ${JSON.stringify(sort)}`);
+    if (sort === 'name') { const C = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+      const k = new Map(all.map(r => [r, scopeRel(this, nd, r)]));
+      all.sort((a, b) => C.compare(k.get(a), k.get(b))); }
+    else if (sort === 'width') all.sort((a, b) => this.scopeWidth(b) - this.scopeWidth(a));   // (stable: the dump's order within a width)
+    return all;
   },
   // module paths as Only keeps them: the known ones, in the model's order, none under another one of them
   onlyNorm(paths) {
@@ -11134,6 +11365,13 @@ Object.assign(WaveView.prototype, {
     if (this.rowsStale) this.allRows();   // Hide changed in a run (its drawing held back)
     if (this.shownOf !== this.rowsAll) { this.shownOf = this.rowsAll; this.shownS = new Set(this.rowsAll || []); }
     return !!r && this.shownS.has(r);
+  },
+  // where a row is (review 2026-12-01 A-05; the command rows' view): 'in' the view, 'folded' (in it, under a folded module or group),
+  // 'hidden' (Hide: itself, a module above it, your group of a copy), 'out' (left out by Only, the FSM layer, the find's Mask)
+  rowWhere(r) {
+    if (this.shown(r)) return r.anc.some(id => this.collapsed.has(id)) ? 'folded' : 'in';
+    const H = this.hiddenRows, x = r.orig || r;
+    return H.size && (H.has(this.hidKey(x)) || x.anc.some(id => H.has((this.M.groups[id] || {}).path)) || (r.ug && H.has(r.ug.full))) ? 'hidden' : 'out';
   },
   // Only set: {modules: [paths]} (they replace the set and turn it on, unless on says otherwise), {on: bool} (pause /
   // resume the set there is), {groups: bool} (your groups whole or by their signals' modules; kept with no set too);
@@ -11197,6 +11435,7 @@ Object.assign(WaveView.prototype, {
   // a module (its path or row) on the waves: opened with the modules above it, shown when hidden, its first signal (its
   // own, else of a submodule) selected in the middle; outside Only: Only paused (kept) to show it
   goScope(path) {
+    if (path && path.top) { const t = this.topNode(); return t ? this.goSignal(t.sigs[0]) : this; }   // "(top)": its first signal (B-09)
     const g = typeof path === 'string' ? this.scopeOf(path) : path, M = this.M;
     if (!g) { this.toast(`no module "${path}"`); return this; }
     let why = '';
@@ -11224,7 +11463,7 @@ Object.assign(WaveView.prototype, {
     if (r.type === 'group') { const i = this.M.rows.indexOf(r); this.collapsed.delete(r.id);
       return this.goSignal(this.M.rows.slice(i + 1).find(x => x.type === 'sig' && x.anc.includes(r.id))); }
     const M = this.M; let un = false;
-    for (const p of [...r.anc.map(id => M.groups[id] && M.groups[id].path).filter(Boolean), r.full]) if (this.hiddenRows.delete(p)) un = true;
+    for (const p of [...r.anc.map(id => M.groups[id] && M.groups[id].path).filter(Boolean), this.hidKey(r)]) if (this.hiddenRows.delete(p)) un = true;
     if (un) { this.rowsStale = true; this.saveRows(); }
     if (this.onlyOn() && !this.shown(r)) {
       this.only.on = false; this.onlyMemo = null; this.onlyShow(); this.toast(`${r.full} · Only paused to show it (▶ in the bar)`); }
@@ -11236,10 +11475,19 @@ Object.assign(WaveView.prototype, {
   // the Modules panel: open (and the selected signal's module found in it), closed (false), or as it is toggled
   modules(on = !this.mods, locate = false) {
     if (!on) { if (this.mods) this.mods.close(); return this; }
-    if (!this.scopes().length) { this.toast('no modules on these waves'); return this; }
+    if (!this.scopes().length && !this.topNode()) { this.toast('no modules on these waves'); return this; }
     if (!this.mods) this.mods = new Mods(this);
     if (locate) this.mods.locate(); else this.mods.focusRow();
     return this;
+  },
+  // the panel for a viewer made again over these waves (⟳, types applied, Forget: opts.modsAgain): all of it, or {open: false}
+  modsKeep() { return this.mods ? this.mods.keep(true) : { open: false }; },
+  // a state's "modules" (Mods.keep) on this viewer: the panel opened as it says, or closed (null, open false); no modules here: nothing
+  modsSet(k) {
+    if (!k || k.open === false) { if (this.mods) this.mods.close(); return this; }
+    if (!this.scopes().length && !this.topNode()) return this;
+    if (!this.mods) this.mods = new Mods(this);
+    this.mods.take(k); return this;
   },
 });
 
@@ -11316,23 +11564,19 @@ function panelFrame(p, kind) {
 // Enter go, Space, shift+↑ ↓, / the filter, t the selected signal's module, Esc closes it (a box: cancels it).
 const MOD_H = 22;   // a row of the tree, px (the box and the keys count rows by it)
 const SIG_SHOWN = 500;   // the signals pane draws at most this many (its filter finds the others)
+const SIG_SORTS = ['decl', 'name', 'width'];   // the orders of a module's signals (scopeSignals, the pane, the command modules)
+// a signal's name under a module of the tree (the pane's text): the names of the modules between, then its own (B-16: not its path
+// cut by the module's length, which a page whose groups are not the dump's scopes makes wrong)
+const scopeRel = (v, nd, r) => { const i = r.anc.indexOf(nd.g.id);
+  return i < 0 ? r.full : r.anc.slice(i + 1).map(id => (v.M.groups[id] || {}).name).concat(r.name).join('.'); };
 class Mods {
   constructor(v) {
     this.v = v; this.q = ''; this.fi = 0; this.anchor = null; this.key = ''; this.ac = new AbortController();   // a box's Esc on the document
-    const sc = v.scopes(), ids = new Set(sc.map(g => g.id)), G = v.M.groups;
-    // the tree: per module its parent module, its children, the signals of its own and with its submodules
-    this.nodes = new Map(sc.map(g => [g.id, { g, up: null, kids: [], own: 0, all: 0 }]));
-    for (const n of this.nodes.values()) { const a = n.g.anc.filter(id => ids.has(id)); n.up = a.length ? this.nodes.get(a[a.length - 1]) : null;
-      if (n.up) n.up.kids.push(n); }
-    const struct = id => G[id] && (G[id].kind === 'struct' || G[id].kind === 'union');
-    for (const r of v.M.rows) {
-      if (!((r.type === 'sig' && r.tr) || (r.type === 'group' && struct(r.id))) || r.anc.some(struct)) continue;   // a struct: one signal
-      const up = r.anc.length && this.nodes.get(r.anc[r.anc.length - 1]); if (up) { up.own++; (up.sigs || (up.sigs = [])).push(r); }
-    }
-    this.sq = ''; this.sub = false; this.ssel = new Set(); this.sanchor = null;   // the signals pane: its filter, submodules too, the picked
-    const sum = n => (n.all = n.own + n.kids.reduce((s, k) => s + sum(k), 0));
-    this.roots = [...this.nodes.values()].filter(n => !n.up); this.roots.forEach(sum);
-    this.open = new Set(sc.filter(g => !this.nodes.get(g.id).up || !this.nodes.get(g.id).up.up).map(g => g.id));   // two levels open
+    const T = v.scopeNodes(), top = v.topNode(); this.nodes = T.nodes; this.roots = T.roots;   // the tree: the viewer's (scopeNodes)
+    if (top) { this.nodes = new Map(T.nodes).set(top.g.id, top); this.roots = T.roots.concat(top); }   // and "(top)", last (B-09)
+    // the signals pane: its filter, submodules too, its order, the picked
+    this.sq = ''; this.sub = false; this.sort = 'decl'; this.ssel = new Set(); this.sanchor = null;
+    this.open = new Set([...this.nodes.values()].filter(n => !n.up || !n.up.up).map(n => n.g.id));   // two levels open
     const el = this.el = document.createElement('div'); el.className = 'wv-mods'; el.setAttribute('role', 'dialog');
     el.setAttribute('aria-label', 'modules');
     el.innerHTML = (`<div class="mh"><b>Modules</b><span class="mt">${esc(v.opts.title || v.M.title || '')}</span><button type="button" data-a="loc" ` +
@@ -11363,6 +11607,44 @@ class Mods {
   }
   close() { panelKeep(this, 'mods'); this.ac.abort(); this.el.remove(); this.v.closeMenu();
     if (this.v.mods === this) this.v.mods = null; this.v.refocus(); }
+  // the panel as it is: the state's "modules" {open, module (the tree's focus), filter (the tree's), signals (the pane's filter),
+  // submodules, sort (not decl only)}; full (⟳, types, Forget: the viewer made again) with the tree's opened modules and the picked too
+  keep(full = false) {
+    const nd = this.rows && this.rows[this.fi] && this.rows[this.fi][0];
+    const k = { open: true, module: nd ? nd.g.path : null, filter: this.q, signals: this.sq, submodules: this.sub,
+      ...(this.sort !== 'decl' ? { sort: this.sort } : {}) };
+    if (full) Object.assign(k, { opened: [...this.open].map(id => this.v.M.groups[id] && this.v.M.groups[id].path).filter(Boolean),
+      picked: [...this.ssel].map(r => r.full) });
+    return k;
+  }
+  // a panel kept (keep) back on these waves: the filters, the box, the order, the module focused (the way to it opened; one these
+  // waves lack: the first), the tree's opened modules, the picked that its list has
+  take(k) {
+    const v = this.v, txt = x => (x == null ? '' : String(x)), was = this.rows && this.rows[this.fi] && this.rows[this.fi][0];
+    if (Array.isArray(k.opened)) { this.open = new Set(k.opened.map(p => v.scopeOf(String(p))).filter(Boolean).map(g => g.id));
+      this.openGen = (this.openGen || 0) + 1; }
+    if (k.filter !== undefined) this.q = this.qEl.value = txt(k.filter);
+    if (k.signals !== undefined) this.sq = this.sqEl.value = txt(k.signals);
+    if (k.submodules !== undefined) this.sub = this.subEl.checked = !!k.submodules;
+    if (k.sort !== undefined) this.sort = SIG_SORTS.includes(k.sort) ? k.sort : 'decl';
+    this.render(true);
+    // the module asked, else the one the focus was on; not in the tree as its filter leaves it: the first row (viewedit.py the same)
+    const g = k.module ? v.scopeOf(String(k.module)) : was ? was.g : null;
+    if (!g || !this.focusOn(g, true)) { this.fi = 0; this.render(); }
+    if (Array.isArray(k.picked) && k.picked.length) { const by = new Set(k.picked.map(String));
+      this.ssel = new Set(this.sigList().all.filter(r => by.has(r.full)));
+      this.renderSigs(); }
+    return this;
+  }
+  // a module the tree's focus: the way to it opened, a tree filter that hides it cleared (keep: kept, the focus where it was) -> whether it is
+  focusOn(g, keep = false) {
+    const nd = this.nodes.get(g.id); if (!nd) return false;
+    if (!keep && this.hits && !this.hits.includes(nd)) this.q = this.qEl.value = '';
+    for (let u = nd.up; u; u = u.up) this.open.add(u.g.id);
+    this.openGen = (this.openGen || 0) + 1; this.render();
+    const i = this.rows.findIndex(([x]) => x === nd); if (i < 0) return false;
+    this.fi = i; this.render(); return true;
+  }
   // the rows of the tree as shown: the open ones (a filter: the matches and the way to them)
   list() {
     const out = [], terms = this.q.trim().split(/\s+/).filter(w => w.replace(/\./g, ''));
@@ -11376,39 +11658,70 @@ class Mods {
     this.roots.forEach(nd => walk(nd, 0));
     return out;
   }
-  // the panel drawn again when what it shows changed (force: anyway)
+  // the panel drawn again when what it shows changed (force: anyway); a change of the signals pane alone (its filter, submodules, order,
+  // picks, a lazy signal read) draws the pane only, the tree as it is (review 2026-12-01 B-15)
   render(force = false) {
-    const v = this.v, o = v.only, cur = v.scopeOfRow(v.sel);
+    const v = this.v, o = v.only, top = this.nodes.get(-1), cur = v.scopeOfRow(v.sel) || (v.sel && top && top.sigs.includes(v.sel) ? top.g : null);
     this.gwEl.checked = v.onlyGroups();
-    const key = JSON.stringify([o, [...v.hiddenRows].join('\n'), cur && cur.id, this.q, [...this.open].length, this.openGen || 0, this.fi, this.pv || null,
-      this.sq, this.sub, this.ssel.size, v.M.rows.filter(r => r.lazy).length]);
-    if (!force && key === this.key) return;
-    this.key = key;
-    const L = this.rows = this.list(), { sel, inn, path } = v.onlyIds(), H = v.hiddenRows;
+    const key = JSON.stringify([o, [...v.hiddenRows].join('\n'), cur && cur.id, this.q, [...this.open].length, this.openGen || 0, this.fi, this.pv || null]);
+    const sKey = JSON.stringify([this.sq, this.sub, this.sort, v.M.rows.filter(r => r.lazy).length]);   // (a pick marks its rows: markSigs)
+    if (!force && key === this.key) { if (sKey !== this.sKeyR) { this.sKeyR = sKey; this.renderSigs(); } return; }
+    this.key = key; this.sKeyR = sKey;
+    const L = this.rows = this.list(), { sel, inn, path } = v.onlyIds();
     this.fi = Math.min(Math.max(this.fi, 0), Math.max(0, L.length - 1));
-    const pv = this.pv ? new Set(L.slice(this.pv[0], this.pv[1] + 1).map(([nd]) => nd)) : null;
-    const hid = g => H.has(g.path) || g.anc.some(id => H.has((v.M.groups[id] || {}).path));
+    this.rc = { o, cur, sel, inn, path, pv: this.pv ? new Set(L.slice(this.pv[0], this.pv[1] + 1).map(([nd]) => nd)) : null,
+      hits: this.hits && new Set(this.hits) };
     this.rowsEl.style.height = L.length * MOD_H + 'px';
+    this.drawRows(true);
+    this.renderHead();
+  }
+  // the tree's rows in sight (and some around them, the focused one always) in the DOM: a tree of 100 000 modules draws a few
+  // hundred (B-15); placed by their index (top: i × MOD_H), so the box and the keys count rows as before. A scroll past them: drawn again
+  drawRows(force = false) {
+    const L = this.rows, n = L.length, T = this.tree, h = T.clientHeight || 600, s = T.scrollTop;
+    const a = Math.max(0, Math.floor(s / MOD_H)), b = Math.min(n, Math.ceil((s + h) / MOD_H) + 1);
+    if (!force && this.drawn && a >= this.drawn[0] && b <= this.drawn[1]) return;
+    const A = Math.max(0, a - 100), B = Math.min(n, b + 100), idx = [];
+    if (this.fi < A && this.fi < n) idx.push(this.fi);   // (a filter that leaves no row: none)
+    for (let i = A; i < B; i++) idx.push(i);
+    if (this.fi >= B && this.fi < n) idx.push(this.fi);
+    this.drawn = [A, B];
     const had = this.rowsEl.contains(document.activeElement);   // the rows made again: the focus stays on the row
-    this.rowsEl.innerHTML = L.map(([nd, d], i) => {
-      const g = nd.g, open = this.hits || this.open.has(g.id), on = o && sel.has(g.id), via = o && !on && inn.has(g.id), way = o && path.has(g.id);
-      const cls = (on ? ' on' : via ? ' inc' : way ? ' way' : '') + (cur === g ? ' cur' : '') + (hid(g) ? ' hid' : '') + (pv && pv.has(nd) ? ' pv' : '') +
-        (this.hits && this.hits.includes(nd) ? ' hit' : '');
-      const kd = hasKey(KIND_MARK, g.kind) ? `<span class="kd" title="${esc(g.kind)}">${KIND_MARK[g.kind]}</span>` : '';
-      const tip = `${g.path}: ${nd.own} signal${nd.own === 1 ? '' : 's'} of its own, ${nd.all} with its submodules` + (on ? ' · Only keeps it' : via ?
-        ' · Only keeps it (its module is picked)' : way ? ' · on the way to the modules Only keeps: its header only' : '') +
-        (hid(g) ? ' · hidden (Hidden: N ✕ in the bar shows it)' : '');
-      return `<div class="mn${cls}" role="treeitem" data-i="${i}" aria-level="${d + 1}"${nd.kids.length ? ` aria-expanded="${!!open}"` : ''} ` +
-        `aria-selected="${!!on}" tabindex="${i === this.fi ? 0 : -1}" style="top:${i * MOD_H}px;padding-left:${4 + d * 14}px" title="${esc(tip)}">` +
-        `<span class="tw">${nd.kids.length ? (open ? '▾' : '▸') : ''}</span>${kd}<span class="nm">${esc(g.name)}</span>` +
-        `<span class="ct">${nd.kids.length ? `${nd.own} / ${nd.all}` : nd.own}</span></div>`;
-    }).join('');
+    this.rowsEl.innerHTML = idx.map(i => this.rowHtml(i)).join('');
     if (had) this.rowAt(this.fi)?.focus({ preventScroll: true });
+  }
+  rowHtml(i) {
+    const v = this.v, H = v.hiddenRows, { o, cur, sel, inn, path, pv, hits } = this.rc, [nd, d] = this.rows[i];
+    const hid = g => H.size > 0 && (H.has(g.path) || g.anc.some(id => H.has((v.M.groups[id] || {}).path)));
+    const g = nd.g, open = this.hits || this.open.has(g.id), on = o && sel.has(g.id), via = o && !on && inn.has(g.id), way = o && path.has(g.id);
+    const cls = (on ? ' on' : via ? ' inc' : way ? ' way' : '') + (cur === g ? ' cur' : '') + (hid(g) ? ' hid' : '') + (pv && pv.has(nd) ? ' pv' : '') +
+      (hits && hits.has(nd) ? ' hit' : '');
+    const kd = hasKey(KIND_MARK, g.kind) ? `<span class="kd" title="${esc(g.kind)}">${KIND_MARK[g.kind]}</span>` : '', sN = `signal${nd.own === 1 ? '' : 's'}`;
+    const tip = g.top ? `${nd.own} ${sN} above every module (no module: Only keeps modules)` : `${g.path}: ${nd.own} ${sN} of its own, ${nd.all} ` +
+      'with its submodules' + (on ? ' · Only keeps it' : via ? ' · Only keeps it (its module is picked)' : way ?
+        ' · on the way to the modules Only keeps: its header only' : '') + (hid(g) ? ' · hidden (Hidden: N ✕ in the bar shows it)' : '');
+    return `<div class="mn${cls}" role="treeitem" data-i="${i}" aria-level="${d + 1}"${nd.kids.length ? ` aria-expanded="${!!open}"` : ''} ` +
+      `aria-selected="${!!on}" tabindex="${i === this.fi ? 0 : -1}" style="top:${i * MOD_H}px;padding-left:${4 + d * 14}px" title="${esc(tip)}">` +
+      `<span class="tw">${nd.kids.length ? (open ? '▾' : '▸') : ''}</span>${kd}<span class="nm">${esc(g.name)}</span>` +
+      `<span class="ct">${nd.kids.length ? `${nd.own} / ${nd.all}` : nd.own}</span></div>`;
+  }
+  // the line over the tree (Only, what is left out of the page), the button of the matches, the signals pane
+  renderHead() {
+    const v = this.v, { o } = this.rc, L = this.rows;
     const n = o ? o.modules.length : 0, out = o && this.hits ? o.modules.filter(p => !L.some(([nd]) => nd.g.path === p)).length : 0;
     const tip = 'with their submodules; the modules on the way to them: their headers';
     this.stEl.innerHTML = o ? (`<span title="${tip}">${o.on ? 'Only' : 'Only paused'}: ${n} module${n === 1 ? '' : 's'}` +
         `${out ? ` (${out} not in the filter)` : ''}</span><button type="button" data-a="op">${o.on ? '‖ Pause' : '▶ Resume'}</button>` +
         '<button type="button" data-a="ox">Clear</button>') : '<span>Click: go there · drag over names: Only those (with submodules)</span>';
+    // signals of the dump left out of the page are in no module here, and the counts are of the ones in it (B-13): by its reader's
+    // dumpBudget, or by the page's config ("show": false, vcd2wavedrom.py: why "config")
+    const left = v.M.src && v.M.src.meta && v.M.src.meta.omitted, nom = left && left.paths ? Object.values(left.paths).reduce((t, l) => t + l.length, 0) : 0;
+    const sN = `${nom} signal${nom === 1 ? '' : 's'}`;
+    if (nom) this.stEl.insertAdjacentHTML('beforeend', left.why === 'config'
+      ? `<span class="mom" title="left out by the page's config (&quot;show&quot;: false): in the dump, not in the page (the find says them)">` +
+        `${sN} left out by the config</span>`
+      : `<span class="mom" title="past the setting dumpBudget: in the dump, not read into the page ` +
+        `(the find says them; a larger dumpBudget, or the dump read as it is needed, has them)">${sN} not read (dumpBudget)</span>`);
     this.el.classList.toggle('paused', !!o && !o.on);
     const om = this.el.querySelector('button[data-a=om]'); om.disabled = !this.hits || !this.hits.length;
     om.textContent = this.hits ? `Only matches (${this.hits.length})` : 'Only matches';
@@ -11418,23 +11731,24 @@ class Mods {
   // matches, at most SIG_SHOWN drawn (the filter finds the rest); a click picks one (ctrl: one more, shift: a run),
   // Enter or a double click goes to it on the waves; Add to waves puts the picked into your group Picked at the top of the
   // waves (as a signal is added in GTKWave), Show / Hide take them into the view and out of it.
-  sigList() {
+  sigList() {   // kept while its module, filter, submodules and order are (a pick draws the pane again, not the list: B-15)
     const nd = this.rows[this.fi] && this.rows[this.fi][0]; if (!nd) return { nd: null, all: [] };
-    const all = this.sub ? (function walk(n) { return (n.sigs || []).concat(...n.kids.map(walk)); })(nd) : (nd.sigs || []);
-    const terms = this.sq.trim().split(/\s+/).filter(Boolean);
-    return { nd, all: terms.length ? all.filter(r => findRow(r, terms, this.v.M)) : all };
+    const key = [nd.g.id, this.sub, this.sq, this.sort].join('\n');
+    if (!this.sl || this.sl.key !== key || this.sl.nd !== nd) {
+      this.sl = { key, nd, all: this.v.scopeSignals(nd.g, { own: !this.sub, filter: this.sq, sort: this.sort }) }; }
+    return { nd, all: this.sl.all };
   }
   renderSigs() {
     const v = this.v, { nd, all } = this.sigList(), H = v.hiddenRows, shown = all.slice(0, SIG_SHOWN);
     this.sigs = shown;
-    for (const r of [...this.ssel]) if (!all.includes(r)) this.ssel.delete(r);
+    if (this.ssel.size) { const has = new Set(all); for (const r of [...this.ssel]) if (!has.has(r)) this.ssel.delete(r); }
     // another list (the filter, the module, submodules too): the anchor of shift and the place of ↑ ↓ start again (B-19)
     const key = `${nd ? nd.g.id : ''}\n${this.sq}\n${this.sub}`;
     if (key !== this.sKey) { this.sKey = key; this.sanchor = null; this.si = null; }
     this.el.querySelector('.msm').textContent = nd ? nd.g.path : '';
-    const hid = r => H.has(r.full) || r.anc.some(id => H.has((v.M.groups[id] || {}).path));
+    const hid = r => H.has(v.hidKey(r)) || r.anc.some(id => H.has((v.M.groups[id] || {}).path));
     this.sEl.innerHTML = shown.map((r, i) => {
-      const w = r.width > 1 ? ` [${r.width - 1}:0]` : '', rel = nd && r.anc[r.anc.length - 1] !== nd.g.id ? r.full.slice(nd.g.path.length + 1) : r.name;
+      const w = r.width > 1 ? ` [${r.width - 1}:0]` : '', rel = nd ? scopeRel(v, nd, r) : r.name;
       const st = r.lazy ? ' · not read yet' : r.sum ? ' · busy: a summary, exact when zoomed in' : '';
       return `<div class="msr${this.ssel.has(r) ? ' on' : ''}${hid(r) ? ' hid' : ''}${r.lazy ? ' lz' : ''}" role="option" data-i="${i}" ` +
         `aria-selected="${this.ssel.has(r)}" title="${esc(r.full + w + st + (hid(r) ? ' · hidden' : ''))}"><span class="nm">${esc(rel)}</span>` +
@@ -11442,31 +11756,57 @@ class Mods {
     }).join('') + (all.length > shown.length ? `<div class="msx">${all.length - shown.length} more: the filter narrows them</div>` : '') +
       (nd && !all.length ? `<div class="msx">${this.sq.trim() ? 'no signal matches' : 'no signal of its own' + (nd.kids.length ? ': submodules' : '')}` +
         '</div>' : '');
-    const n = this.ssel.size;
-    this.el.querySelector('.msn').textContent = n ? `${n} picked` : `${all.length} signal${all.length === 1 ? '' : 's'}`;
-    for (const a of ['sadd', 'sshow', 'shide', 'swin']) this.el.querySelector(`button[data-a=${a}]`).disabled = !n;
+    this.sayPicked(all.length);
   }
   pickSig(i, e) {   // a click on a signal of the pane: it alone, one more (ctrl), a run (shift)
     const r = this.sigs[i]; if (!r) return;
     if (e && (e.ctrlKey || e.metaKey)) { if (this.ssel.has(r)) this.ssel.delete(r); else this.ssel.add(r); this.sanchor = i; }
     else if (e && e.shiftKey && this.sanchor != null) { this.ssel = new Set(this.sigs.slice(Math.min(this.sanchor, i), Math.max(this.sanchor, i) + 1)); }
     else { this.ssel = new Set([r]); this.sanchor = i; }
-    this.si = i; this.renderSigs();
+    this.si = i; this.markSigs();
     this.sEl.querySelector(`.msr[data-i="${i}"]`)?.scrollIntoView({ block: 'nearest' });
   }
-  async sigAct(a) {   // the picked signals: into Picked, shown, hidden (the viewer's commands: undo takes them back)
-    const v = this.v, ps = [...this.ssel].map(r => r.full); if (!ps.length) return;
+  // the picks marked on the rows there are, not drawn again: a row made again under the pointer between its mousedown and mouseup
+  // gets no click, so no double click either (review 2026-12-01 T-02)
+  markSigs() {
+    for (const el of this.sEl.querySelectorAll('.msr')) { const on = this.ssel.has(this.sigs[+el.dataset.i]);
+      el.classList.toggle('on', on); el.setAttribute('aria-selected', on); }
+    this.sayPicked(this.sl ? this.sl.all.length : this.sigs.length);
+  }
+  sayPicked(all) {
+    const n = this.ssel.size;
+    this.el.querySelector('.msn').textContent = n ? `${n} picked` : `${all} signal${all === 1 ? '' : 's'}`;
+    for (const a of ['sadd', 'sshow', 'shide', 'swin']) this.el.querySelector(`button[data-a=${a}]`).disabled = !n;
+  }
+  // the picked signals into your group (Picked; name: another of yours), shown, hidden: the viewer's commands (undo takes them back),
+  // the signals by their exact paths (M-05: a name that is a module's too, or holds a *, is that signal: B-05, B-06) -> its answer
+  async sigAct(a, name = 'Picked') {
+    const v = this.v, ps = [...this.ssel].map(r => r.full); if (!ps.length) return null;
+    const set = { exact: ps };
     if (a === 'sadd') {
-      const [r] = await v.run([{ op: 'group', name: 'Picked', add: ps, move: 'top' }]);
-      if (r && r.error) { v.toast(r.error); return; }
-      v.toast(`Picked: ${r.signals} signal${r.signals === 1 ? '' : 's'}, at the top of the waves`);
-      const g = v.M.rows.find(x => x.user && x.name === 'Picked'); if (g) v.centerRow(g);
+      const g0 = v.ugroups.find(g => g.name === name);
+      if (g0 && g0.divider) {   // B-11
+        const t = `"${name}" is a divider of yours, no group: nothing added (rename or delete it)`; v.toast(t); return { error: t }; }
+      const had = new Set(g0 ? g0.signals : []), ops = [{ op: 'group', name, add: set, move: 'top' }];
+      if (v.hiddenRows.has('@' + name)) ops.push({ op: 'show', signals: '@' + name });   // the group hidden: shown (B-08)
+      const [r] = await v.run(ops);
+      if (r && r.error) { v.toast(r.error); return r; }
+      const g = v.ugroups.find(x => x.name === name), row = v.allRows().find(x => x.user && x.name === name);
+      if (row && v.collapsed.delete(row.id)) { v.foldTouched = true; v.renderNamesNow(); }   // folded: opened (B-08)
+      // what was added, said in rows of these waves (B-10: not the group's names of other waves); what Only leaves out of it, said
+      const here = new Set(v.sigPool().map(x => x.full)), on = g.signals.filter(f => here.has(f)).length, far = g.signals.length - on;
+      const want = sigsOf(v, pickRows(v, set, { groups: true })).map(x => x.full), again = want.filter(f => had.has(f)).length;
+      const shown = new Set(v.allRows().filter(x => row && x.ug === row).map(x => x.orig.full)), out = want.filter(f => !shown.has(f)).length;
+      v.toast(`${name}: ${on} signal${on === 1 ? '' : 's'}${far ? ` (+${far} of other waves)` : ''} · ${want.length - again} added` +
+        `${again ? `, ${again} there already` : ''}` + (out ? ` · ${out} left out by Only (Your groups whole: off)` : ' · at the top of the waves'));
+      if (row) v.centerRow(row);
     } else {
-      const [r] = await v.run([{ op: a === 'sshow' ? 'show' : 'hide', signals: ps }]);
-      if (r && r.error) { v.toast(r.error); return; }
+      const [r] = await v.run([{ op: a === 'sshow' ? 'show' : 'hide', signals: set }]);
+      if (r && r.error) { v.toast(r.error); return r; }
       if (a === 'sshow') v.goSignal([...this.ssel][0]); else v.toast(`${ps.length} hidden (Hidden ✕ in the bar: back)`);
     }
     this.render(true);
+    return { picked: ps };
   }
   rowAt(i) { return this.rowsEl.querySelector(`.mn[data-i="${i}"]`); }
   focusRow(i = this.fi) {
@@ -11475,20 +11815,20 @@ class Mods {
   }
   // the module of a row (the selected signal's): the way to it opened in the tree, in sight, with the focus (the waves as they are)
   locate(row = this.v.sel) {
-    const g = this.v.scopeOfRow(row);
+    const top = this.nodes.get(-1), g = this.v.scopeOfRow(row) || (row && top && top.sigs.includes(row) ? top.g : null);
     if (!g) { this.v.toast('select a signal: t finds its module in the tree'); this.focusRow(); return; }
-    if (this.hits && !this.hits.some(nd => nd.g === g)) { this.q = this.qEl.value = ''; }
-    for (let u = this.nodes.get(g.id).up; u; u = u.up) this.open.add(u.g.id);
-    this.openGen = (this.openGen || 0) + 1; this.render();
-    this.focusRow(this.rows.findIndex(([nd]) => nd.g === g));
+    this.focusOn(g); this.focusRow();
   }
   fold(nd, on) { if (on) this.open.delete(nd.g.id); else this.open.add(nd.g.id); this.openGen = (this.openGen || 0) + 1; this.render(); }
   subtree(nd, on) { const all = n => [n, ...n.kids.flatMap(all)]; for (const k of all(nd)) if (on) this.open.add(k.g.id); else this.open.delete(k.g.id);
     this.openGen = (this.openGen || 0) + 1; this.render(); }
   // Only: these modules (replacing the set), or one in / out of it (ctrl+click, Space); the toast says what is kept
   // the modules named are opened on the waves (all of them: a box's nested ones too), the set keeps the outermost
-  only(nds) { const ps = nds.map(nd => nd.g.path); this.v.setOnly({ modules: ps, open: ps }); this.said(); }
+  only(nds) {
+    const mods = nds.filter(nd => !nd.g.top); if (mods.length < nds.length) this.topSaid(); if (!mods.length) return;
+    const ps = mods.map(nd => nd.g.path); this.v.setOnly({ modules: ps, open: ps }); this.said(); }
   toggle(nd) {   // in: it opens; out: the folding stays; under a picked one: it opens, the set as it is
+    if (nd.g.top) { this.topSaid(); return; }
     const v = this.v, o = v.only, cur = o ? [...o.modules] : [], { sel, inn } = v.onlyIds();
     if (o && !sel.has(nd.g.id) && inn.has(nd.g.id)) { const up = nd.g.anc.map(id => v.M.groups[id]).find(g => sel.has(g.id));
       v.setOnly({ on: true, open: [nd.g.path] });
@@ -11497,6 +11837,7 @@ class Mods {
     const out = sel.has(nd.g.id);
     v.setOnly({ modules: out ? cur.filter(p => p !== nd.g.path) : cur.concat(nd.g.path), on: true, open: out ? null : [nd.g.path] }); this.said();
   }
+  topSaid() { this.v.toast('(top): the signals above every module, no module: Only keeps modules (Add to waves or Window takes its signals)'); }
   said() { const v = this.v, o = v.only, n = o ? o.modules.length : 0, note = v.onlyNote || ''; v.onlyNote = '';
     v.toast((n ? `Only: ${o.modules.slice(0, 3).join(', ')}${n > 3 ? ` +${n - 3}` : ''} (✕ in the bar: every module)` : 'Only: no module') + note); }
   // the rows of the tree from y0 to y1 (client px): their first and last index
@@ -11528,11 +11869,17 @@ class Mods {
     this.subEl.addEventListener('change', () => { this.sub = this.subEl.checked; this.ssel.clear(); this.render(); });
     this.sEl.addEventListener('mousedown', e => {
       const r = e.target.closest('.msr'); if (!r) return; e.preventDefault(); this.sEl.focus(); this.pickSig(+r.dataset.i, e); });
-    this.sEl.addEventListener('dblclick', e => { const r = e.target.closest('.msr'); if (r) v.goSignal(this.sigs[+r.dataset.i]); });
+    // a double click: its first click picked the row and drew the list again, so the second may land on no row: the one picked
+    // (review 2026-12-01 T-02)
+    this.sEl.addEventListener('dblclick', e => { const r = e.target.closest('.msr'), i = r ? +r.dataset.i : this.si;
+      if (i != null && this.sigs[i]) v.goSignal(this.sigs[i]); });
     this.sEl.addEventListener('keydown', e => {
       const n = this.sigs.length, i = this.si ?? -1;
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopPropagation();
-        const j = Math.min(Math.max(i + (e.key === 'ArrowDown' ? 1 : -1), 0), n - 1);
+      // ↑ ↓, Home End, PageUp PageDown (a box of rows): in the list (not the tree's: B-02), shift: a run
+      const page = Math.max(1, Math.floor(this.sEl.clientHeight / ((this.sEl.querySelector('.msr') || {}).offsetHeight || 20)) - 1);
+      const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: n - 1, PageDown: i + page, PageUp: i - page }[e.key];
+      if (to !== undefined && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); e.stopPropagation();
+        const j = Math.min(Math.max(to, 0), n - 1);
         if (j >= 0) this.pickSig(j, e.shiftKey ? { shiftKey: true } : null); }
       else if (e.key === 'Enter' && this.sigs[i]) { e.preventDefault(); e.stopPropagation(); v.goSignal(this.sigs[i]); }
       else if (e.key === 'a' && !e.ctrlKey && !e.metaKey && this.ssel.size) { e.preventDefault(); e.stopPropagation(); this.sigAct('sadd'); }
@@ -11588,6 +11935,7 @@ class Mods {
       Object.assign(this.box.style, { top: y0 - r.top + 'px', height: Math.max(2, y1 - y0) + 'px' }); this.box.hidden = false;
       const s = this.span(d.y, e.clientY); this.pv = s; this.render();
     });
+    T.addEventListener('scroll', () => { if (this.rows) this.drawRows(); });   // the rows come into sight: drawn (B-15)
     T.addEventListener('pointerup', e => end(e, true));
     T.addEventListener('pointercancel', e => end(e, false));
     T.addEventListener('lostpointercapture', e => { if (d && d.on) end(e, false); });
@@ -11634,7 +11982,8 @@ class Mods {
       `${key ? `<span class="kk">${key}</span>` : ''}</button>`;
     const up = via && g.anc.map(id => v.M.groups[id]).find(x => sel.has(x.id));
     const el = document.createElement('div'); el.className = 'wv-menu'; el.setAttribute('role', 'menu');
-    el.innerHTML = `<div class="mh">${esc(g.path)}</div>` + b('go', 'Go to waves', 'Enter') + '<hr>' + b('only', 'Only this subtree') +
+    el.innerHTML = g.top ? '<div class="mh">(top): no module</div>' + b('go', 'Go to waves', 'Enter') :
+      `<div class="mh">${esc(g.path)}</div>` + b('go', 'Go to waves', 'Enter') + '<hr>' + b('only', 'Only this subtree') +
       (o && !on && !via ? b('add', 'Also include this subtree', 'ctrl+click') : '') + (on ? b('rm', 'Remove this subtree from Only', 'Space') : '') +
       (via ? `<div class="mh">included by ${esc(up ? up.path : 'its module')}</div>` : '') + '<hr>' +
       (nd.kids.length ? b('open', 'Expand subtree') + b('shut', 'Collapse subtree') : '') + b('copy', 'Copy scope path');
@@ -11669,6 +12018,9 @@ class Mods {
 // second walk: the File is posted, not copied), with this view's state; the rows asked (the selected ones, the Modules
 // panel's picked) in your group Picked at its top. A VS Code tab's large dump is read by the extension: no window of it.
 const WIN_SRC = /(^|\/)(wavelens\.config|wavelens|sva\.wasm|fst\.wasm|bus|sva)\.js([?#]|$)/;
+// the windows this page opened: each stores its view under a name of its own (B-01 of 2026-12-01: two windows of one view
+// took each other's Picked through one name); a counter of the page, not of a viewer (⟳ makes a new viewer, its windows stay)
+let WIN_SEQ = 0;
 const WIN_TEXT = new RegExp('^\\s*(/\\*\\s*(wavelens/)?(wavelens\\.config|wavelens|sva\\.wasm|fst\\.wasm|bus|sva)\\.js\\b|' +
   'window\\.(WAVELENS_CONFIG|WAVELENS_BUILD|SVA|WAVELENS_FST_WASM)\\s*=)');
 // the walk and the FST reader of a viewer's dump (dumpSource: opts.dumpSrc), null when its dump has none (the window, the tests)
@@ -11702,9 +12054,11 @@ Object.assign(WaveView.prototype, {
       '"window" && window.WaveLens) WaveLens.internal.windowTake(document.querySelector(".wl-wave"), e.data, o); }); if (o) o.postMessage({ wavelens: ' +
       '"window-ready" }, "*"); })();</script></body></html>');
     w.document.close();
-    const pick = (rows || []).map(r => r.orig || r).filter(r => r.type === 'sig').map(r => r.full);
-    // its own name to store its bookmarks and view under (not this one's: what is done there stays there)
-    const st = this.state(), msg = { wavelens: 'window', title, state: st, pick, key: `${this.storeId}#window`, settings: winSettings(this) };
+    // the signals asked by their exact paths (a packed struct or union: the pane's one signal, its fields in the window: B-07)
+    const pick = (rows || []).map(r => r.orig || r).filter(r => r.type === 'sig' || (r.type === 'group' && (r.kind === 'struct' || r.kind === 'union')))
+      .map(r => r.full);
+    // its own name to store its bookmarks and view under (not this one's, nor another window's: what is done there stays there)
+    const st = this.state(), msg = { wavelens: 'window', title, state: st, pick, key: `${this.storeId}#window-${++WIN_SEQ}`, settings: winSettings(this) };
     // the File as it was picked (not the header the viewer reads: a window of a window reads the dump itself); the walk's
     // notes only once the walk is done (while it runs, the window walks the File itself: its notes so far are not the dump)
     if (big) { msg.file = src.file; const notes = src.notes(); if (notes) msg.big = notes; }
@@ -11755,9 +12109,14 @@ async function windowTake(el, m, other) {
     v = nv;
   } else v = new WaveView(el, m.doc, o);
   await v.ready;
-  if (m.state) { const st = Object.assign({}, m.state); delete st.title; try { await v.setState(st); } catch (e) { v.logError(e, 'the view: ' + e.message); } }
+  if (m.state) { const st = Object.assign({}, m.state); delete st.title; delete st.modules;   // (the Modules panel: the opener's)
+    try { await v.setState(st); } catch (e) { v.logError(e, 'the view: ' + e.message); } }
   if (m.pick && m.pick.length) {
-    await v.run([{ op: 'group', name: 'Picked', signals: m.pick, move: 'top' }]);
+    // Only with your groups by module (not whole): the signals asked would be left out of Picked; this window keeps them whole (B-12)
+    const grp = v.only && !v.onlyGroups() ? [{ op: 'only', groups: true }] : [];
+    // by their exact paths: a name that is also a module's or holds a * is that signal (M-05)
+    await v.run([...grp, { op: 'group', name: 'Picked', signals: { exact: m.pick }, move: 'top' }]);
+    if (grp.length) v.toast('Only: your groups whole in this window (the signals asked in sight)');
     v.collapseAll(); if (v.mods) v.mods.close();   // the window of some signals: they alone in sight, Picked open
     const ug = v.allRows().find(r => r.user && r.name === 'Picked');
     if (ug) { v.collapsed.delete(ug.id); v.foldTouched = true; v.renderNamesNow(); v.centerRow(ug); }
@@ -11879,7 +12238,7 @@ Object.assign(WaveView.prototype, {
   goFsm(r) {
     if (typeof r === 'string') { const p = r; r = this.fsms().find(x => x.full === p); if (!r) { this.toast(`no state machine "${p}"`); return this; } }
     let why = '', un = false;
-    for (const p of [...r.anc.map(id => this.M.groups[id] && this.M.groups[id].path), r.full]) if (p && this.hiddenRows.delete(p)) un = true;
+    for (const p of [...r.anc.map(id => this.M.groups[id] && this.M.groups[id].path), this.hidKey(r)]) if (p && this.hiddenRows.delete(p)) un = true;
     if (un) { this.rowsStale = true; this.saveRows(); this.allRows(); why = ' · shown again (it was hidden)'; }
     if (!this.shown(r)) {
       const mode = this.fsm ? this.fsm.mode : 'add';
@@ -12432,8 +12791,10 @@ function runsMerge(st, snap, miss) {
     if (!h) { if ((g.signals || []).length && g.signals.every(lost)) gs.push(Object.assign({}, g)); continue; }
     (g.signals || []).forEach((p, i) => { if (lost(p) && !h.signals.includes(p)) h.signals.splice(Math.min(i, h.signals.length), 0, p); }); }
   st.groups = gs;
-  if (snap.only && st.only) { const ms = st.only.modules || []; st.only = Object.assign({}, st.only,
-    { modules: ms.concat((snap.only.modules || []).filter(p => lost(p) && !ms.includes(p))) }); }
+  // Only: its modules these waves lacked back in it; none of them here, so none in the set of now: the set back as it was (B-04)
+  if (snap.only) { const ms = (st.only && st.only.modules) || [], back = (snap.only.modules || []).filter(p => lost(p) && !ms.includes(p));
+    if (st.only) st.only = Object.assign({}, st.only, { modules: ms.concat(back) });
+    else if (back.length) st.only = Object.assign({}, snap.only, { modules: back }); }
   // a mark whose signal these waves lacked went to the top: the same mark (its place in the list, its label) takes it back
   for (const k of ['markers', 'bookmarks']) (st[k] || []).forEach((x, i) => { const o = (snap[k] || [])[i];
     if (!o || (o.label || '') !== (x.label || '') || (o.text || '') !== (x.text || '')) return;
@@ -13662,7 +14023,7 @@ const tips = { add: map => Object.assign(TIPS, map), of: tipOf };
 const plugin = fn => { PLUGINS.push(fn); VIEWS.forEach(v => { if (v.root.isConnected) try { fn(v); } catch (e) { console.error('wavelens plugin:', e); } }); };
 // static SVGs: fn(model, settings, opts) -> extraRows functions; the SVGs already drawn are drawn again
 const svgPlugin = fn => { SVG_PLUGINS.push(fn); redrawSvgs(); };
-G.WaveLens = { version: '0.71',   // the project's version: VERSION (make check compares them)
+G.WaveLens = { version: '0.72',   // the project's version: VERSION (make check compares them)
   rowId: () => ++XID, parse, fromTV, vcdToWave, vcdToWaveFile, svTables, svApply, svTypes, WaveView, WaveSVG, upgrade, redrawAll, redrawSvgs, setTheme,
   setColors,
   configure, savePage, pageText,

@@ -377,6 +377,8 @@ function* vcdRead(opts = {}, size = 0) {
   const omitted = {};   // past the budget: in the dump, not in the page (its find says so), by scope
   if (!only) for (const v of vars) if (!keep.has(v)) (omitted[v.scope.join('.')] ||= []).push(v.name);
   if (Object.keys(omitted).length) doc.meta = { omitted: { why: 'dumpBudget', paths: omitted } };
+  // opts.only: the variables not asked for, by their paths (Compare says what only B has: review 2026-12-01 B-20)
+  if (only) { const out = vars.filter(v => !keep.has(v)).map(v => v.path); if (out.length) doc.meta = { unasked: out }; }
   return { doc, shown: shownVars.length, total: vars.length, changes: used, info,
     log: log.map(x => Object.assign({ level: x.level, text: x.msg }, x.line != null ? { line: x.line } : {})) };
 }

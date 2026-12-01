@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -82,7 +82,20 @@ await v.run([
   <li><b>A signal</b> is its full path, its name, the end of its path (<code>u_regs.PSEL</code>), or a <code>*</code> pattern
     (<code>'P*DATA'</code>), alone, in a list or as a text with commas. A name that several signals have takes the one nearest the
     top when only one is there (a net seen at several levels); else it is an error that names them — give more of the path, or a
-    <code>*</code> pattern for all of them.</li>
+    <code>*</code> pattern for all of them. A pattern here is a <code>*</code> glob of the whole path, the case kept.</li>
+  <li id="sets"><b>A signal set as an object</b>, wherever signals are taken: <code>{exact: ['tb.u0', 'tb.\\a*b']}</code> — those signals by
+    their full paths, as they are (no pattern, never a module of that path: what the Modules pane and a window's picked use);
+    <code>{scope: 'tb.u_soc.u_ram', own: true, pattern: '*valid', width: 1}</code> — a module's signals as the Modules pane lists them
+    (<code>own</code>: its own only, else with its submodules'), <code>pattern</code> a <code>*</code> glob of the name under the module,
+    <code>width</code> <code>8</code>, <code>'&gt;1'</code>, <code>'&gt;=32'</code>, <code>'8..16'</code>. <code>{op: 'hide', signals: {scope: 'tb.dut', width: 1}}</code>
+    hides every one-bit signal of <code>tb.dut</code> and its submodules.</li>
+  <li id="modules"><b>The Modules panel</b>: <code>{op: 'modules', module: 'u_ram', signals: 'valid', pick: 'all', add: true}</code> opens the
+    panel on <code>u_ram</code>, filters its signals, picks every one the filter leaves (past the 500 drawn) and adds them to your group
+    Picked; <code>off: true</code> closes it, <code>filter</code> is the tree's filter, <code>submodules</code> and <code>sort</code>
+    (<code>decl</code>, <code>name</code>, <code>width</code>) the pane's; with nothing it answers what the pane lists:
+    <code>{open, module, own, all, signals: {total, rows: [[name, width, mark]]}, picked}</code>, a mark <code>picked</code>,
+    <code>hidden</code>, <code>out</code> (Only), <code>missing</code>, <code>≠</code> or <code>lazy</code>. The panel is in the saved state;
+    on a file the command writes it there (the page opens with the panel so), <code>pick</code> and <code>add</code> are a live page's.</li>
   <li id="exprs"><b>Expressions</b>: <code>{op: 'expr', text: 'PSEL &amp;&amp; !PREADY', label: 'wait', color: '#c03030', mark: 'line'}</code> adds one to the
     <a href="sva.html#expressions">list</a> and answers what it found (<code>n</code>, <code>time</code>, <code>share</code>, <code>first</code>, <code>last</code>,
     <code>min</code>, <code>max</code>); a text that does not value is refused, nothing changes (in a file it is not checked: the page shows the error). <code>id</code> changes one (<code>label</code>, <code>color</code>,
@@ -107,8 +120,11 @@ await v.run([
   <li><b>Spans</b>: <code>{op: 'span', from: '45ns', to: '65ns', label: 'write', color: 'c7'}</code> shades a stretch of time
     across the rows (<code>signals</code>: only those), with its label; changed by <code>id</code>, deleted as a marker is.</li>
 </ul>
-<p>The commands that only read: <code>state</code> (what <span class="ui">Save</span> writes), <code>rows</code> (the signals in
-  display order), <code>picture</code> (PNG as base64, SVG or WaveDrom). <code>find</code> answers its matches too, but it sets the
+<p>The commands that only read: <code>state</code> (what <span class="ui">Save</span> writes), <code>rows</code> (the signals,
+  modules and your groups in display order; <code>scope</code>: a module's, <code>own</code>: not its submodules', <code>kind</code>:
+  <code>signal</code>, <code>module</code>, <code>group</code> or <code>struct</code>, <code>sort</code>: <code>name</code> or <code>width</code>,
+  <code>view: true</code>: each row's place last — <code>hidden</code>, <code>out</code> of Only, <code>folded</code> — and
+  <code>in_view</code>), <code>picture</code> (PNG as base64, SVG or WaveDrom). <code>find</code> answers its matches too, but it sets the
   find field and its options as typing there does. A command that reads the rows as laid
   out sees what the ones before it in the list did: a <code>picture</code> after a <code>hide</code> is without that row.</p>
 
@@ -143,7 +159,7 @@ python3 -I tools/viewedit.py saved.view.json --model page.html --ops '[{"op": "b
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.71 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.72 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

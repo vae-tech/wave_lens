@@ -1,22 +1,46 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>WaveLens guides</title>
+<title>WaveLens — waveforms in the browser</title>
+<meta name="description" content="WaveLens: a VCD or FST simulator dump as one self-contained HTML page — an interactive wave viewer, bus transactions, SystemVerilog assertions, expressions, gaps, a VS Code extension and an MCP server for AI agents.">
+<meta property="og:title" content="WaveLens — waveforms in the browser">
+<meta property="og:description" content="A VCD or FST as one self-contained HTML page: bus transactions, SystemVerilog assertions, expressions, gaps. Each one live on an AXI4 run.">
+<meta property="og:type" content="website">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;600;700&display=swap" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="../../wavelens/wavelens.css">
 <link rel="stylesheet" href="guide.css">
 <style>
-/* the index: the AXI4 example first, live, then the guides */
-.example .live { padding: 8px; }
+/* the index: what WaveLens does best, a live viewer each (features.js: the same AXI4 run set up per feature), then the guides */
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 20px 0 0; padding: 0; list-style: none; }
+.chips a { display: inline-block; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel);
+  color: var(--fg); text-decoration: none; font-size: 14px; }
+.chips a:hover { border-color: var(--acc); color: var(--acc); }
+.run { font-size: 15px; color: var(--muted); max-width: 860px; }
+.facts { display: flex; flex-wrap: wrap; gap: 6px 28px; font-size: 13.5px; margin: 10px 0 0; }
+.facts b { display: block; font-weight: 600; color: var(--fg); }
+.feature { margin-top: 56px; padding-top: 16px; border-top: 1px solid var(--line); }
+.feature > h2 { margin: 0 0 8px; padding: 0; border: 0; display: flex; align-items: baseline; gap: 12px; }
+.feature > h2 .n { font: 600 13px var(--mono); color: var(--acc); letter-spacing: 0.06em; }
+.feature .pitch { font-size: 17px; max-width: 860px; margin: 0 0 10px; }
+.feature .tryit { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 2px 28px; max-width: 100%; margin: 8px 0;
+  padding-left: 20px; font-size: 14.5px; }
+.feature .tryit li { margin: 3px 0; }
+.feature .guide { font-weight: 600; font-size: 15px; }
+.feature .bar2 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: 14px; margin: 12px 0 0; }
+.feature .bar2 button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--panel); color: var(--fg);
+  border-radius: 5px; padding: 3px 12px; cursor: pointer; }
+.feature .bar2 button:hover { border-color: var(--acc); color: var(--acc); }
+.feature .bar2 .said { color: var(--muted); }
+.demo { border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--panel); margin: 10px 0 0; min-height: 120px; }
+.demo .wait { color: var(--muted); font-size: 14px; padding: 12px; margin: 0; }
+/* the bookmarks' and markers' editing list under the waves: left out here, the waves are the point (Marks… in the bar lists them) */
+#demo-marks .notes { display: none; }
 /* wider than the column: the viewer and its lists want the room (centred on the column, at most the window less a margin) */
-@media (min-width: 1180px) { .example .live { max-width: none; width: min(calc(100vw - 48px), 1560px); margin-left: calc((100% - min(calc(100vw - 48px), 1560px)) / 2); } }
-.look { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 4px 24px; max-width: 100%; margin: 12px 0 4px; padding: 0;
-  list-style: none; font-size: 15px; }
-.look li { margin: 4px 0; }
-.look b { display: block; }
+@media (min-width: 1180px) { .demo { max-width: none; width: min(calc(100vw - 48px), 1560px);
+  margin-left: calc((100% - min(calc(100vw - 48px), 1560px)) / 2); } }
 .go { font-size: 15px; }
 </style>
 </head>
@@ -28,42 +52,132 @@
   <a href="buses.html">Bus transactions</a> <a href="wavedrom.html">WaveDrom</a> <a href="vscode.html">VS Code</a>
   <a href="runs.html">Runs</a> <a href="large.html">Large dumps</a> <a href="keys.html">Keys</a>
   <a href="commands.html">Commands</a> <a href="cocotb.html">cocotb tests</a> <a href="mcp.html">AI agents (MCP)</a> <a href="../index.html">Reference</a>
+  <a href="https://github.com/vae-tech/wave_lens">GitHub</a>
 </nav></header>
 <div class="page">
 <main>
 <header class="hero">
-  <div class="kicker">WaveLens 0.71</div>
+  <div class="kicker">WaveLens 0.72</div>
   <h1>WaveLens</h1>
   <p class="lead">A simulator dump (VCD or FST) or a <a href="https://wavedrom.com">WaveDrom</a> diagram as one
-    self-contained HTML page: an interactive wave viewer, bus transactions, SystemVerilog assertions checked over the waves,
-    static figures for documents. Nothing to install, nothing to build: the page opens from <code>file://</code> or a web
-    server alike, as the example below does.</p>
+    self-contained HTML page: an interactive wave viewer that reads the bus, checks your assertions and cuts out the idle time.
+    Nothing to install, nothing to build: the page opens from <code>file://</code> or a web server alike, as every viewer below does.</p>
+  <p class="go"><a href="https://github.com/vae-tech/wave_lens">Source on GitHub</a> · <a href="https://github.com/vae-tech/wave_lens/tags">Releases</a>
+    (the VS Code extension: <code>bin/wavelens.vsix</code> in the repository) · <b><a href="../../wavelens/viewer.html">Open your own dump</a></b></p>
+  <ul class="chips" aria-label="The features below">
+    <li><a href="#bus">⇄ Bus transactions</a></li><li><a href="#sva">Assertions</a></li><li><a href="#expr">ƒ Expressions</a></li>
+    <li><a href="#gaps">✂ Gaps</a></li><li><a href="#marks">① Bookmarks and measures</a></li><li><a href="#find">Find and highlight</a></li>
+    <li><a href="#guides">All the guides</a></li>
+  </ul>
 </header>
 
-<section class="example">
-<h2 id="example">An example: an AXI4 system</h2>
-<p>A master runs single accesses and bursts of 2, 4 and 8 beats through a crossbar to a RAM that stalls now and then and to a
-  register block that answers one write with an error and raises an interrupt. Verilator simulated it; everything else
-  happens in this page.</p>
-<ul class="look">
-  <li><b>⇄ Transactions</b>The three ports read as transfers, writes blue, reads green, errors red; the channels in shades of
-    the same: click a box, <kbd>]t</kbd> for the next.</li>
-  <li><b>Single beats and bursts</b>The expressions <i>ƒ single</i> and <i>ƒ burst</i> mark the address handshakes with
-    AxLEN 0 and above; <kbd>]x</kbd> steps through them.</li>
-  <li><b>① – ⑧ Bookmarks</b>In lanes of their own over and under their signals: a stall, WLAST, a read inside a write, the
-    SLVERRs, the interrupt. <kbd>1</kbd>…<kbd>8</kbd> go there.</li>
-  <li><b>Assertions</b>Ten checks and two covers with <code>throughout</code>, <code>intersect</code> and
-    <code>within</code>; one fails on purpose: <span class="ui">SVA ×1</span> in the bar.</li>
-  <li><b>Gaps</b>The expression <i>ƒ bus busy</i> cuts the idle bus out: the run of 5.8 µs shows as the time the bus
-    works, every cut marked on the axis.</li>
+<section class="intro" id="run">
+<p class="run">Each viewer below is the same run, set up to show one feature at its best: an AXI4 master runs single accesses and
+  bursts of 2, 4 and 8 beats through a crossbar to a RAM that stalls now and then and to a register block that answers one write
+  and one read with an error and raises an interrupt. Verilator simulated it; everything else happens in this page. Click into a
+  viewer and its keys are live (<kbd>?</kbd> lists them).</p>
+<div class="facts" id="facts"></div>
+</section>
+
+<section class="feature" id="bus">
+<h2><span class="n">01</span>Bus transactions</h2>
+<p class="pitch">The ports are read as transfers. WaveLens finds AXI, AXI-Stream, APB, AHB, Avalon, Wishbone and OBI ports by
+  their signals' names and draws each as a row of its own: a box per transaction, writes blue, reads green, errors red, the
+  channels' signals in the same hues. The list under the waves has every one with its address, data, beats and latency.</p>
+<ul class="tryit">
+  <li>Click a box on a <b>⇄</b> row: the cursor goes to it, its length is measured, its signals light up.</li>
+  <li><kbd>]t</kbd> / <kbd>[t</kbd> step through the transactions; a row of the list goes to one.</li>
+  <li>In the list pick <b>errors</b>: the write and the read answered SLVERR, on the master and on the registers.</li>
 </ul>
-<div class="live"><div data-wave="AXI4_WAVES.system" data-theme="light" id="axi4"></div></div>
-<p class="go"><b><a href="../../wavelens/viewer.html">Open your own dump</a></b> — a VCD or an FST of any size, read where it is
-  (nothing is uploaded): its modules at once, each signal read when you open it; your assertions with
-  <span class="ui">SVA → Load file…</span> ·
-  <a href="../axi4.html">the example on a page of its own</a> (with its checks' source) ·
-  how it is made: <a href="../../examples/axi4/README.md">examples/axi4</a> · your own dump: <a href="pages.html">From a dump
-  to a page</a></p>
+<p><a class="guide" href="buses.html">Guide: Bus transactions →</a></p>
+<div class="demo"><div data-demo="bus" id="demo-bus"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+</section>
+
+<section class="feature" id="sva">
+<h2><span class="n">02</span>SystemVerilog assertions, checked on the waves</h2>
+<p class="pitch">Your checker file, bound to an instance, is evaluated in the page (the engine is Rust compiled to WebAssembly):
+  every attempt is a bar on the waves, a failure says why, cycle by cycle. Sequences with <code>##</code>, repetitions,
+  <code>throughout</code>, <code>intersect</code>, <code>within</code>, <code>$past</code>, <code>$stable</code>, covers; the
+  same results from the command line for CI.</p>
+<ul class="tryit">
+  <li>Three checks of <code>axi4.sva</code> on the first write burst, each a row of attempts and a row per step, a cycle's
+    arrow <b>1T</b> between steps: <code>throughout</code> holds WVALID beat by beat, <code>intersect</code> bounds the burst.</li>
+  <li>An attempt of <code>axi_aw_hold</code> is picked: the dashed arrow <b>$stable</b> goes back to the cycle whose AWID,
+    AWADDR and AWLEN it compared. Click another attempt's bar to pick it.</li>
+  <li><b>▸ Assertions</b> opens the panel: <b>Why</b> with the values cycle by cycle, the table, all twelve checks
+    (the search's <b>Mask</b> off); <kbd>]f</kbd> goes to the one that fails, <b>✎</b> edits a check in place.</li>
+</ul>
+<p><a class="guide" href="sva.html">Guide: Assertions →</a></p>
+<div class="demo"><div data-demo="sva" id="demo-sva"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+</section>
+
+<section class="feature" id="expr">
+<h2><span class="n">03</span>Expressions: search the waves by a condition</h2>
+<p class="pitch">A condition over the signals, written as in SystemVerilog, is marked wherever it holds — a strip, a line at its
+  start or a band — gets a row of its own and is counted: how often, how long, the first and the last time. Here
+  <b>ƒ single</b> and <b>ƒ burst</b> tell the address handshakes apart by AxLEN, and <b>ƒ W stalled by the RAM</b> shades every stall.</p>
+<ul class="tryit">
+  <li>Pick an expression in the list, then <kbd>]x</kbd> / <kbd>[x</kbd> step through its matches.</li>
+  <li>Type your own in the list's field: <code>m_axi_rvalid &amp;&amp; m_axi_rlast</code>, Enter.</li>
+  <li><b>|Δ|</b> on an expression puts a marker at every match in sight, the Δ between them on the waves; <b>≡</b> lists the matches.</li>
+</ul>
+<p><a class="guide" href="sva.html#expressions">Guide: Expressions →</a></p>
+<div class="demo"><div data-demo="expr" id="demo-expr"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+</section>
+
+<section class="feature" id="gaps">
+<h2><span class="n">04</span>Gaps: the idle time cut out</h2>
+<p class="pitch">A long run mostly waits. The gaps cut out the stretches where nothing you care about happens — here every cycle
+  where no VALID is up (the expression <b>ƒ bus busy</b> with ✂) — and mark each cut on the time axis with the time it hides.
+  The cursor, the measures and the bookmarks keep the real times; a saved picture and the WaveDrom are cut the same way.</p>
+<ul class="tryit">
+  <li>The button below shows the whole run, its axis linear, and cuts it again; <kbd>g</kbd><kbd>v</kbd> in the viewer does the same.</li>
+  <li>Hover a cut on the axis: the time it hides.</li>
+  <li>✂ on another expression in the list keeps its matches too.</li>
+</ul>
+<p><a class="guide" href="gaps.html">Guide: Gaps →</a></p>
+<p class="bar2"><button type="button" id="gaps-btn">Show the whole run</button><span class="said" id="gaps-said"></span></p>
+<div class="demo"><div data-demo="gaps" id="demo-gaps"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+</section>
+
+<section class="feature" id="marks">
+<h2><span class="n">05</span>Bookmarks, arrows and measures</h2>
+<p class="pitch">The waves marked up for a review: numbered bookmarks with their text, each in a lane of its own just above or
+  under the signal it is about, never over the wave; arrows between them with the time; markers with the Δ between them, a
+  bound on it; spans of time shaded. They are saved with the page, in a state file, or as a link to the very moment.</p>
+<ul class="tryit">
+  <li>Nine bookmarks in the colour of what they are about, in lanes over and under their signals, ⑨ on the time axis;
+    <kbd>1</kbd>…<kbd>9</kbd> go to one, hover one for its text.</li>
+  <li>Three arrows, a shape and a line each: ①→③ the first burst, ③→⑧ to the single write, ⑥→⑦ the interrupt to the read error.</li>
+  <li>Two markers at the SLVERRs in the lanes of BRESP and RRESP; their Δ is bound to 2 µs, red because it is longer. A span shades the first burst.</li>
+  <li><kbd>m</kbd> puts a marker at the cursor, <kbd>b</kbd> a bookmark; drag one to move it; <b>Marks…</b> lists them all.</li>
+</ul>
+<p><a class="guide" href="viewer.html#bookmarks">Guide: Bookmarks and arrows →</a></p>
+<div class="demo"><div data-demo="marks" id="demo-marks"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+</section>
+
+<section class="feature" id="find">
+<h2><span class="n">06</span>Find and highlight</h2>
+<p class="pitch">Bring what matters to the front. The find field (<kbd>/</kbd>) matches letters in order, as fzf does
+  (<code>awvd</code> finds AWVALID), over names or full paths; <b>Mask</b> leaves only what it found on the waves, <b>Paint</b>
+  colours it. A highlight puts signals or a whole instance in front in their own colours while the rest dims but stays readable.</p>
+<ul class="tryit">
+  <li>Here <code>ready</code> is found with <b>Mask</b> on: the fifteen READYs of the three ports and nothing else; Paint has the W channel's in pink.</li>
+  <li>Esc ends the search: every row again. ctrl+click a name (or its ○): that signal in front, the rest dimmed; on a module, the whole instance.</li>
+  <li>The right button on a name: colour, radix, a copy of the row, a bus bit by bit.</li>
+</ul>
+<p><a class="guide" href="viewer.html#find">Guide: Find</a> · <a class="guide" href="viewer.html#highlight">Highlight →</a></p>
+<div class="demo"><div data-demo="find" id="demo-find"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+</section>
+
+<section class="feature" id="more">
+<h2><span class="n">07</span>And your own dump</h2>
+<p class="pitch">Every viewer above is a page made from a dump: <code>make html WAVES=run.fst</code> writes one
+  (<a href="pages.html">Dump → page</a>), the VS Code extension opens a dump of the remote host in a tab (<a href="vscode.html">VS Code</a>),
+  and <a href="../../wavelens/viewer.html">wavelens/viewer.html</a> opens a VCD or an FST of any size where it is — nothing is
+  uploaded, its modules at once, each signal read when you open it (<a href="large.html">Large dumps</a>). Two runs compared over one
+  another (<a href="compare.html">Compare</a>), an AI agent asking the dump questions (<a href="mcp.html">MCP</a>), and the whole
+  AXI4 example on <a href="../axi4.html">a page of its own</a> with its checks' source.</p>
 </section>
 
 <h2 id="guides">Guides</h2>
@@ -143,13 +257,14 @@
   (<code>tests/guide_shots.py</code>) from the examples' pages; the VS Code one by <code>make vscode-e2e</code>.</p>
 </main>
 </div>
-<footer>WaveLens 0.71 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
+<footer>WaveLens 0.72 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
 <script src="../../wavelens/wavelens.config.js"></script>
 <script src="../../wavelens/wavelens.js"></script>
 <script src="../../wavelens/sva.wasm.js"></script>
 <script src="../../wavelens/bus.js"></script>
 <script src="../../wavelens/sva.js"></script>
 <script src="../axi4_waves.js"></script>
+<script src="features.js"></script>
 <script src="guide.js"></script>
 </body>
 </html>

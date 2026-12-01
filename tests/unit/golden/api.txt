@@ -70,6 +70,7 @@ command highlight: add? remove? set? clear?
 command layout: scroll? height? tools? compact? bar? stripGroups? at? strip? stripAt? scrollbar?
 command marker: id? t? label? color? signal? lift? hidden? dmin? dmax? delete?
 command measures: 
+command modules: open? off? module? go? filter? signals? submodules? sort? pick? add? limit? offset?
 command only: modules? on? clear? open? groups?
 command order: signal? move? module? clear?
 command paint: signals? color? clear?
@@ -77,7 +78,7 @@ command picture: format? from? to? rows?
 command radix: signals radix
 command range: from? to? signal?
 command reset: 
-command rows: pattern? limit? offset?
+command rows: pattern? limit? offset? scope? own? kind? sort? view?
 command select: signal? signals?
 command set_state: state
 command show: signals?

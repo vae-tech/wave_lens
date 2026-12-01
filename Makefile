@@ -460,10 +460,13 @@ unit:
 check:
 	$(PY) tools/wavelenscat.py --check
 	@mkdir -p $(B) && cp wavelens/sva.wasm.js $(B)/sva.wasm.js.committed && cp wavelens/fst.wasm.js $(B)/fst.wasm.js.committed
+	@for f in $(DEMO_JS) $(APB_JS) $(AXI4_JS); do cp $$f $(B)/$$(basename $$f).committed; done
 	$(MAKE) sva-build
 	@cmp -s $(B)/sva.wasm.js.committed wavelens/sva.wasm.js || { echo 'check: wavelens/sva.wasm.js is not the build of sva/: commit the one sva-build wrote'; exit 1; }
 	@cmp -s $(B)/fst.wasm.js.committed wavelens/fst.wasm.js || { echo 'check: wavelens/fst.wasm.js is not the build of sva/: commit the one sva-build wrote'; exit 1; }
 	$(MAKE) examples cocotb demo demo-fst sva-spike html vsix
+	@# the site's demo data committed is the build of its sources (review 2026-12-01 B-43: a stale one went unseen)
+	@for f in $(DEMO_JS) $(APB_JS) $(AXI4_JS); do cmp -s $(B)/$$(basename $$f).committed $$f || { echo "check: $$f is not the build of its example: commit the one make demo wrote"; exit 1; }; done
 	$(MAKE) sva-test WAVELENS_STRICT=1
 	$(MAKE) unit WAVELENS_STRICT=1
 	$(MAKE) sva-verify mcp-bench

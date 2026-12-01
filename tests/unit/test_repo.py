@@ -267,13 +267,16 @@ class Docs(unittest.TestCase):
 
     def test_site_root(self):
         """index.html at the top, the site's root (GitHub Pages from the repository): it sends the reader to the guides'
-        index, which opens with the live example, by the meta refresh and the script alike; every link of it is there."""
+        index, which opens with the features, a live viewer of the example each, by the meta refresh and the script alike;
+        every link of it is there."""
         html = read('index.html')
         to = re.search(r'http-equiv="refresh" content="0; url=([^"]+)"', html)
         self.assertTrue(to, 'index.html: a meta refresh')
         self.assertEqual(to.group(1), 'docs/guides/index.html')
         self.assertIn(f"location.replace('{to.group(1)}'", html)
-        self.assertIn('id="example"', read('docs', 'guides', 'index.html'), 'the guides\' index opens with the example')
+        idx = read('docs', 'guides', 'index.html')
+        self.assertEqual(re.findall(r'data-demo="(\w+)"', idx), ['bus', 'sva', 'expr', 'gaps', 'marks', 'find'],
+                         'the guides\' index opens with the features, a viewer of the example each')
         links = re.findall(r'href="([^"#:]+)"', html)
         self.assertEqual([x for x in links if not os.path.exists(os.path.join(H.ROOT, x))], [])
 

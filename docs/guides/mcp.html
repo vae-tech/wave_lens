@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -40,7 +40,7 @@
 codex mcp add wavelens -- python3 -I /path/to/wavelens/tools/wavemcp.py      <span class="c"># Codex CLI</span>
 claude mcp add wavelens -- python3 -I /path/to/wavelens/tools/wavemcp.py --lean   <span class="c"># the short tool list: a third fewer characters per request</span></code></pre>
 <p>Any other MCP client: run <code>python3 -I tools/wavemcp.py</code> as a stdio server. The server tells the agent its conventions in
-  its <code>instructions</code> (start with <code>wave_info</code>, then <code>wave_signals</code> to find names …), so the agent needs no
+  its <code>instructions</code> (start with <code>wave_info</code>, walk the scopes with <code>wave_scopes</code>, list a scope's signals with <code>wave_signals</code> …), so the agent needs no
   prompt of yours to use it. The tools that only read are marked read-only (<code>readOnlyHint</code>); <code>wave_page</code>,
   <code>view_edit</code> and <code>view_live</code> write only the page you name (<code>view_edit</code> with <code>config</code>: that config), <code>wave_to_fst</code> the FST beside the VCD,
   <code>wave_cut</code> the VCD or FST you name (<code>destructiveHint: false</code>).</p>
@@ -54,10 +54,16 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
 <h2 id="tools">The tools</h2>
 <table>
   <tr><th>Tool</th><th>Answers</th></tr>
-  <tr><td><code>wave_info</code></td><td>the time span, the number of signals and changes, the scopes (three levels), the clocks with their
-    period (<code>estimated</code> from its count for a clock of a gigabyte's dump, more changes than the server holds), the resets</td></tr>
-  <tr><td><code>wave_signals</code></td><td>the signals by a substring or a <code>*</code> / <code>?</code> pattern, under a scope, to a
-    depth: path, width, number of changes</td></tr>
+  <tr><td><code>wave_info</code></td><td>the time span, the number of signals and changes (a net under several paths once), the scopes
+    (three levels breadth first, 40 at most, what is left out said), the clocks with their period (<code>estimated</code> from its count
+    for a clock of a gigabyte's dump, more changes than the server holds), the resets</td></tr>
+  <tr><td><code>wave_scopes</code></td><td>the scopes under a scope (none: the top ones): path, kind (module, interface, struct, task,
+    array …), its own signals, all with the scopes under, its child scopes, changes; sorted (<code>name</code>, <code>signals</code>,
+    <code>own</code>, <code>changes</code>), filtered (<code>pattern</code>, <code>kind</code>, <code>depth</code>), paged</td></tr>
+  <tr><td><code>wave_signals</code></td><td>the signals by a substring or a <code>*</code> / <code>?</code> pattern, under a scope
+    (<code>own</code>: its own only; <code>of</code>: a signal's scope), sorted (<code>name</code>, <code>width</code>,
+    <code>kind</code>, <code>changes</code>, <code>activity</code> in a window), filtered (<code>width</code>, <code>kind</code>,
+    <code>aliases</code>): path, width, number of changes, paged</td></tr>
   <tr><td><code>wave_values</code></td><td>the values of signals at one or more times (after the changes at that time, or
     <code>side: "before"</code>)</td></tr>
   <tr><td><code>wave_changes</code></td><td>the value at the start of a window and the changes in it, <code>limit</code> per signal</td></tr>
@@ -116,7 +122,7 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
     <code>config</code>: bookmarks, arrows, spans and the look (groups, radix, paint, markers … as its <code>"state"</code>) into a view of the page's config, so a
     rebuild keeps them; <code>from_page</code>: a page's view into it, in the config's form; the <code>measures</code> and <code>bus_list</code> commands (the
     Δ of the markers as a table, the transfers of the buses: a live page)</td></tr>
-  <tr><td><code>view_get</code></td><td>what a page shows, the person's own edits too (<code>full</code>: the whole state); its signals (<code>rows</code>: a pattern, <code>limit</code>, <code>offset</code>); a picture (live: the screen; a page's file: made in
+  <tr><td><code>view_get</code></td><td>what a page shows, the person's own edits too, Only and the FSM layer among them (<code>full</code>: the whole state); its signals (<code>rows</code>: a pattern, <code>limit</code>, <code>offset</code>, <code>scope</code>, <code>own</code>, <code>kind</code>, <code>sort</code>; each with its place in the view last — <code>hidden</code>, <code>out</code> of Only, <code>folded</code> — and <code>in_view</code>, their count); what the Modules panel shows (<code>modules</code>); a picture (live: the screen; a page's file: made in
     a headless Chromium by <code>tools/pageshot.py</code>, playwright); a dump compared, as <code>compare</code> in its answer; <code>measures</code>: the Δ of
     the markers, the page's own (<code>page: true</code>) too, with their bound and <code>ok</code></td></tr>
   <tr><td><code>view_live</code></td><td>connects a page to the agent: what it does there appears as it happens; <code>rotate</code>: a new key; <code>page</code> a dump: its VS Code
@@ -125,17 +131,47 @@ python3 -I tools/wavemcp.py --call wave_info '{"dump": "out/examples/apb/apb.vcd
 
 <h3 id="wave-info">wave_info — the dump at a glance</h3>
 <pre><code>--call wave_info '{"dump": "out/examples/apb/apb.vcd"}'
-{"file":"apb.vcd","unit":"ns","resolution_ns":0.001,"start":0,"end":205,"signals":61,"changes":346,
- "scopes":[["apb_tb",61],["apb_tb.u_count",6],["apb_tb.u_master",18],["apb_tb.u_regs",17],["apb_tb.u_regs.regs",4]],
+{"file":"apb.vcd","unit":"ns","resolution_ns":0.001,"start":0,"end":205,"signals":61,"changes":118,"aliases":34,
+ "scopes":[["apb_tb",61],["apb_tb.u_count",6],["apb_tb.u_master",18],["apb_tb.u_regs",17],["apb_tb.u_regs.regs",4]],"scopes_total":5,"depth":3,
  "clocks":[{"name":"apb_tb.PCLK","period":10,"mhz":100.0,"first_rise":5,"rises":21}],
  "resets":["apb_tb.PRESETn","apb_tb.u_count.PRESETn","apb_tb.u_master.PRESETn","apb_tb.u_regs.PRESETn"]}</code></pre>
+<p><code>scopes</code>: each scope with its signals and the scopes under it, three levels breadth first, 40 rows at most; past that a last
+  row <code>["…", n]</code> and <code>scopes_hidden</code> (<code>{parent: child scopes not listed}</code>). <code>changes</code> counts a
+  net once (here 34 paths are aliases of another: the same net in the master, the slave and the top); events are apart
+  (<code>events</code>).</p>
+
+<h3 id="wave-scopes">wave_scopes — walk the hierarchy</h3>
+<pre><code>--call wave_scopes '{"dump": "…/apb.vcd", "scope": "apb_tb", "sort": "signals"}'
+{"scope":"apb_tb","kind":"module","own":20,"all":61,"changes":346,"parents":[],"sort":"signals","total":3,
+ "columns":["path","kind","own","all","scopes","changes"],
+ "scopes":[["u_master","module",18,18,0,103],["u_regs","module",17,17,1,83],["u_count","module",6,6,0,53]]}</code></pre>
+<p>A scope's children: <code>own</code> its own signals, <code>all</code> with the scopes under, <code>scopes</code> its child scopes
+  (0: a leaf, stop there; <code>u_regs</code> has one, the array <code>regs</code>, kind <code>array</code>). <code>depth</code> goes further
+  down (with <code>pattern</code>, every level), <code>kind</code> keeps some (<code>"interface"</code>, <code>["struct", "union"]</code>),
+  <code>sort</code> <code>decl</code> (the dump's order) <code>name</code> <code>signals</code> <code>own</code> <code>changes</code>
+  (<code>desc</code> reverses), <code>empty: false</code> leaves out the scopes with no signal; <code>limit</code> (200) and
+  <code>offset</code> page it, and an answer too long for one reply is cut where it fits with <code>next_offset</code>. The scopes are the
+  dump's own <code>$scope</code> nesting: an escaped name (<code>\gen.blk[0]</code>) is one scope, an empty one is listed.</p>
 
 <h3 id="wave-signals">wave_signals — find the names</h3>
 <pre><code>--call wave_signals '{"dump": "…/apb.vcd", "pattern": "PADDR"}'
 {"total":3,"scope":null,"columns":["path","width","changes","extra"],
- "signals":[["apb_tb.PADDR",8,2,""],["apb_tb.u_master.PADDR",8,2,""],["apb_tb.u_regs.PADDR",8,2,""]]}</code></pre>
-<p>Also <code>scope</code>, <code>depth</code> (levels under it), <code>active</code> (only signals that change), <code>limit</code> /
-  <code>offset</code> for long lists.</p>
+ "signals":[["apb_tb.PADDR",8,2,""],["apb_tb.u_master.PADDR",8,2,""],["apb_tb.u_regs.PADDR",8,2,""]]}
+--call wave_signals '{"dump": "…/apb.vcd", "of": "u_regs.PADDR", "sort": "changes", "limit": 4}'
+{"total":17,"scope":"apb_tb.u_regs","of":"apb_tb.u_regs.PADDR","own":17,"all":17,"scopes":1,"sort":"changes",
+ "columns":["path","width","changes","extra"],
+ "signals":[["PCLK",1,41,""],["PSEL",1,6,""],["PENABLE",1,6,""],["PREADY",1,6,""]],"next_offset":4}</code></pre>
+<p>A <code>pattern</code> is a substring, or with <code>*</code> / <code>?</code> a glob of the path, the path under <code>scope</code> or the
+  name, in any case — never a regular expression. Also <code>scope</code> (with <code>own</code>: its own signals only; <code>depth</code>:
+  levels of scopes under it), <code>of</code> (a signal you have: the signals of its scope), <code>sort</code> (<code>name</code> natural,
+  <code>width</code>, <code>kind</code>, <code>changes</code>, <code>activity</code>: the changes within <code>from</code> … <code>to</code>,
+  400 signals at most), <code>width</code> (<code>8</code>, <code>"&gt;1"</code>, <code>"8..16"</code>), <code>kind</code>
+  (<code>reg</code>, <code>integer</code>, <code>enum</code> …), <code>aliases</code> (<code>first</code>: a net once; <code>mark</code>:
+  <code>"=its first path"</code> in <code>extra</code>), <code>active</code> (only signals that change), <code>count</code> (the totals
+  only), <code>limit</code> (200, 10 000 at most) / <code>offset</code> for long lists (the answer is cut to what fits, with
+  <code>next_offset</code>). A <code>scope</code> the dump has not got is an error that names what is near it:</p>
+<pre><code>--call wave_signals '{"dump": "…/apb.vcd", "scope": "apb_tb.u_reg"}'
+no scope apb_tb.u_reg in the dump (near it: apb_tb.u_regs)</code></pre>
 
 <h3 id="wave-values">wave_values — values at times</h3>
 <pre><code>--call wave_values '{"dump": "…/apb.vcd", "signals": ["PSEL", "PADDR", "PWDATA"], "at": ["55ns", 105]}'
@@ -400,7 +436,7 @@ make mcp-bench AGENT=codex TASKS=a1,b3                 <span class="c"># some ta
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.71 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.72 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

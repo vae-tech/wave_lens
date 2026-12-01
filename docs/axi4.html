@@ -34,6 +34,10 @@ header.top .sub { color: var(--muted); max-width: 92ch; font-size: 16px; }
 header.top nav { display: flex; flex-wrap: wrap; gap: 4px 18px; font-size: 14px; }
 .facts { display: flex; flex-wrap: wrap; gap: 8px 28px; font-size: 13.5px; }
 .facts b { font-weight: 600; display: block; }
+.cut { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; font-size: 13.5px; margin: 14px 0 0; padding: 6px 10px;
+  border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 4px; background: var(--panel); }
+.cut button { font: inherit; font-size: 12.5px; border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 4px; padding: 2px 10px; cursor: pointer; }
+.cut button:hover { border-color: var(--accent); color: var(--accent); }
 .bench { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 10px; margin-block: 8px 18px; min-width: 0; }
 .try { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 24px; }
 .try > div { min-width: 0; }
@@ -53,10 +57,14 @@ details.src > summary { cursor: pointer; font-weight: 600; }
     that answers one write with an error and raises an interrupt. Simulated with Verilator; everything below runs in this page:
     the bus decoded into transactions, the assertions evaluated, the gaps cut. Nothing to install.</p>
   <nav><a href="guides/index.html">Guides</a><a href="index.html">Format and API reference</a>
-    <a href="guides/buses.html">Bus transactions</a><a href="guides/sva.html">Assertions</a><a href="guides/gaps.html">Gaps</a></nav>
+    <a href="guides/buses.html">Bus transactions</a><a href="guides/sva.html">Assertions</a><a href="guides/gaps.html">Gaps</a>
+    <a href="../wavelens/viewer.html">Open your own dump</a><a href="https://github.com/vae-tech/wave_lens">GitHub</a></nav>
   <div class="facts" id="facts"></div>
 </header>
 
+<p class="cut" id="cut"><span id="cut-said">The time axis is <b>cut</b>: the idle stretches are left out, each cut marked on the axis with the
+  time it hides (<a href="guides/gaps.html">gaps</a>, kept where the expression <b>ƒ bus busy</b> holds).</span>
+  <button type="button" id="cut-btn">Show the whole run</button></p>
 <div class="bench"><div data-wave="AXI4_WAVES.system" id="axi4"></div></div>
 
 <h2>What to look at</h2>
@@ -145,6 +153,17 @@ axi_cov_overlap: cover property (
   let i = 1;   // the page opens light grey whatever the system's scheme (wavelens.config.js's theme null would make it auto)
   WaveLens.setTheme(modes[i]);
   b.addEventListener('click', () => { i = (i + 1) % modes.length; WaveLens.setTheme(modes[i]); b.textContent = 'Theme: ' + modes[i]; });
+})();
+(function cut() {   // the gaps are on at the start: said above the viewer, and a button for the whole run (review 2026-12-01 B-42)
+  const b = document.getElementById('cut-btn'), t = document.getElementById('cut-said'), said = t.innerHTML;
+  let on = true;
+  b.addEventListener('click', async () => {
+    const v = WaveLens.views()[0]; if (!v) return;
+    const rs = await v.run(on ? [{ op: 'gaps', view: false }] : [{ op: 'expr', id: 1, gap: true }, { op: 'gaps', view: true }]);
+    if (rs.some(r => r && r.error)) return;
+    on = !on; b.textContent = on ? 'Show the whole run' : 'Cut the idle stretches again';
+    t.innerHTML = on ? said : 'The whole run, its time axis linear: <b>ƒ bus busy</b> with ✂ (the button again) cuts its idle stretches out.';
+  });
 })();
 (function facts() {
   const m = AXI4_WAVES.system.meta;

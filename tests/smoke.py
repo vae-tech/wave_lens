@@ -1216,10 +1216,13 @@ def modules(page, P):
         const v = new WaveLens.WaveView(el, {signal: [mk(4, 0)]}), T = performance.now();
         v.modules(true); const t1 = performance.now(); v.mods.subtree(v.mods.roots[0], true); const t2 = performance.now();
         const n = [v.scopes().length, v.mods.rows.length, v.mods.el.querySelectorAll('.mn').length];
+        const T2 = v.mods.tree; T2.scrollTop = T2.scrollHeight; T2.dispatchEvent(new Event('scroll'));   // the rows in sight drawn (B-15)
+        const last = !!v.mods.rowAt(v.mods.rows.length - 1);
         v.mods.qEl.value = v.mods.q = 'm7 m3'; v.mods.render(); const t3 = performance.now();
-        v.destroy(); el.remove(); return [t1 - T, t2 - t1, t3 - t2, ...n]; })()""")
-    check(t[3] == 11111 and t[4] == 11111 and t[0] + t[1] + t[2] < 3000 * SCALE,
-          f'{t[3]} modules: the panel opens in {t[0]:.0f} ms, all of them open in {t[1]:.0f} ms ({t[5]} rows), a filter in {t[2]:.0f} ms')
+        v.destroy(); el.remove(); return [t1 - T, t2 - t1, t3 - t2, ...n, last]; })()""")
+    check(t[3] == 11111 and t[4] == 11111 and t[5] <= 400 and t[6] and t[0] + t[1] + t[2] < 3000 * SCALE,
+          f'{t[3]} modules: the panel opens in {t[0]:.0f} ms, all of them open in {t[1]:.0f} ms ({t[5]} rows in the DOM, the last drawn '
+          f'when scrolled to: {t[6]}), a filter in {t[2]:.0f} ms')
 
 
 def big(page):
@@ -1562,7 +1565,9 @@ def api_docs(page):
     check(not got['view'], f'docs § API: every viewer method it lists exists (missing: {got["view"]})')
     # the methods behind documented keys and menus (review 0.31 D11): a line each, so the table cannot drop one with the code
     public = ['diffStep', 'cmpFlip', 'cmpBoth', 'compareStop', 'compareView', 'setGaps', 'setCycles', 'setToolsHidden', 'followLink', 'typesBox', 'moveRows', 'spanList',
-              'logError']
+              'logError',
+              # the Modules panel's API (review 2026-12-01 M-06, D-04: listed and there)
+              'scopeTree', 'scopeSignals', 'goScope', 'goSignal', 'openWindow', 'onlyGroups', 'setOnly', 'onlyState', 'modules']
     gone = page.evaluate('names => names.filter(k => !(k in VIEW_API) || typeof WaveView.prototype[k] !== "function")', public)
     check(not gone, f'docs § API: the public methods {len(public)} there, in the code and the table (missing: {gone})')
     check(not got['settings'], f'docs § Settings names every default setting (missing: {got["settings"]})')
@@ -10962,21 +10967,87 @@ def demo_page(page):
     check(len(x['bms']) == 8 and lifts.count(True) == 3 and lifts.count('below') == 5, f'demo: eight bookmarks, each in a lane over or under its signal {x["bms"]}')
     check(x['gaps'] == [1] and x['cut'][0] == 2 and x['cut'][1] < x['cut'][2] / 4, f'demo: the gaps on the waves by the expression "bus busy" keep the busy bus only {x["gaps"]} {x["cut"]}')
     check('WaveLens' + VERSION in x['facts'] and 'axi4.vcd' in x['facts'], f'demo: the facts say the version and the dump {x["facts"]!r}')
+    if page.evaluate("!!document.getElementById('cut-btn')"):   # the strip above the viewer: the gaps said, the whole run a click away (B-42)
+        y = page.evaluate("""(async () => { const v = document.getElementById('axi4').waveView, b = document.getElementById('cut-btn'), o = [];
+          const st = async () => { const [g] = await v.run([{ op: 'gaps' }]); return [!!g.gaps.gapView, b.textContent, document.getElementById('cut-said').textContent, g.gaps.gapBy || null]; };
+          o.push(await st()); b.click(); await new Promise(r => setTimeout(r, 300)); o.push(await st()); b.click(); await new Promise(r => setTimeout(r, 300));
+          o.push(await st()); return o; })()""")
+        check([z[0] for z in y] == [True, False, True] and y[1][1] == 'Cut the idle stretches again' and 'cut' in y[0][2] and 'whole run' in y[1][2] and y[2][3] == [1],
+              f'demo: the strip says the axis is cut, its button shows the whole run and cuts it again {y}')
 
 def guides_index(page):
-    """docs/guides/index.html, the site's first page: the AXI4 example first (its text, then its viewer, light grey in any
-    scheme, with the demo's transactions), then a card per guide numbered in order, each to a guide that is there."""
-    x = page.evaluate("""(() => { const v = document.getElementById('axi4').waveView, h2 = [...document.querySelectorAll('main h2')].map(h => h.id);
-      const cards = [...document.querySelectorAll('.cards .card')];
-      return { h2, theme: v.root.closest('[data-theme]').dataset.theme, nums: cards.map(c => parseInt(c.querySelector('h3').textContent)),
-        hrefs: cards.map(c => c.getAttribute('href')), demo: !!document.querySelector('.example a[href="../axi4.html"]') }; })()""")
-    check(x['h2'][:2] == ['example', 'guides'] and x['demo'], f'guides index: the AXI4 example first, its page linked, then the guides {x["h2"]}')
-    check(x['theme'] == 'light', f'guides index: the example light grey whatever the scheme, its own data-theme ({x["theme"]})')
-    tr = page.evaluate("(async () => { const [b] = await document.getElementById('axi4').waveView.run([{ op: 'bus_list', limit: 1 }]); return b.ports.length; })()")
-    check(tr == 3, f'guides index: the example\'s three ports read as transactions ({tr})')
-    missing = [h for h in x['hrefs'] if not (ROOT / 'docs' / 'guides' / h).exists()]
-    check(x['nums'] == list(range(1, len(x['nums']) + 1)) and len(x['nums']) >= 16 and not missing,
-          f'guides index: the cards numbered in order, each to a guide there {x["nums"]} {missing}')
+    """docs/guides/index.html, the site's first page: light grey (every guide pinned to the viewer's light theme), then a
+    section per feature, each with its guide (a file there, its anchor in it) and a viewer of the same AXI4 run built when
+    it comes into sight and set up for that feature (docs/guides/features.js): the transactions listed, the checks' table
+    with the failure taken apart, the expressions' list, the gaps by "bus busy" with a button for the whole run, the
+    bookmarks with two markers and their Δ, the find "ready" masked; then a card per guide numbered in order."""
+    import re
+    x = page.evaluate("""(() => ({ theme: document.documentElement.dataset.theme,
+      secs: [...document.querySelectorAll('section.feature')].map(s => [s.id, [...s.querySelectorAll('a.guide')].map(a => a.getAttribute('href')),
+        (s.querySelector('[data-demo]') || {}).dataset ? s.querySelector('[data-demo]').dataset.demo : null]),
+      bg: getComputedStyle(document.body).backgroundColor, facts: document.getElementById('facts').textContent,
+      cards: [...document.querySelectorAll('.cards .card')].map(c => [parseInt(c.querySelector('h3').textContent), c.getAttribute('href')]) }))()""")
+    check(x['theme'] == 'light' and x['bg'] == 'rgb(213, 214, 217)', f'guides index: light grey, the viewer\'s light theme ({x["theme"]}, {x["bg"]})')
+    unpinned = [f.name for f in sorted((ROOT / 'docs' / 'guides').glob('*.html')) if '<html lang="en" data-theme="light">' not in f.read_text(encoding='utf-8')]
+    check(not unpinned, f'guides: every guide pinned to the light grey theme, whatever the system\'s scheme {unpinned}')
+    ids = [s[0] for s in x['secs']]
+    check(ids == ['bus', 'sva', 'expr', 'gaps', 'marks', 'find', 'more'] and all(s[2] == s[0] for s in x['secs'][:6]) and x['secs'][6][2] is None,
+          f'guides index: a section per feature, each with a viewer of its own, then your own dump {x["secs"]}')
+    bad = []
+    for sid, hrefs, _ in x['secs'][:6]:
+        for h in hrefs:
+            f, _, anchor = h.partition('#'); t = ROOT / 'docs' / 'guides' / f
+            if not t.exists() or (anchor and f'id="{anchor}"' not in t.read_text(encoding='utf-8')):
+                bad.append(h)
+        if not hrefs:
+            bad.append(sid + ': none')
+    check(not bad, f'guides index: each feature links its guide, the file and its anchor there {bad}')
+    check('WaveLens' + VERSION in x['facts'] and 'axi4.vcd · 5.82 µs' in x['facts'], f'guides index: the run\'s facts {x["facts"]!r}')
+    # each viewer: scrolled to, built, set up
+    page.evaluate("SVA.ready()")
+    got = page.evaluate("""(async () => { const o = {};
+      for (const el of document.querySelectorAll('[data-demo]')) {
+        el.scrollIntoView(); for (let i = 0; i < 100 && !el.featureReady; i++) await new Promise(r => setTimeout(r, 50));
+        await el.featureReady; const v = el.waveView, k = el.dataset.demo; if (!v) { o[k] = null; continue; }
+        if (k === 'sva') await SVA.ready();
+        const [bl, gp, em] = await v.run([{ op: 'bus_list', limit: 1 }, { op: 'gaps' }, { op: 'expr_matches' }]);   // (the find command ends a search)
+        const p = SVA.panels().find(q => q.v === v), tw = v.root.querySelector('[data-t="tw"]');
+        o[k] = { title: v.M.title || (v.M.head && v.M.head.text), ports: bl.ports.length, list: tw && tw.getAttribute('aria-expanded'),
+          gap: gp.gaps.gapView ? gp.cut.gaps : 0, exprs: (em.exprs || []).map(e => e.label),
+          binds: p ? p.bindings.length : 0, sel: p && p.selA ? p.selA.b.assert : null, panel: p ? !!p.open : null,
+          drawn: p ? p.bindings.filter(b => p.inView ? p.inView(b) : true).length : 0, hues: v.M.rows.filter(r => r.type === 'sig' && /^#/.test(r.stroke || '')).length,
+          arrows: (v.arrows || []).length, spans: (v.spans || []).length,
+          xopen: !!v.root.querySelector('[data-x="tw"][aria-expanded="true"]'), bms: v.bookmarks().length, marks: v.umarks.length, deltas: !!v.deltas,
+          find: v.qEl ? v.qEl.value : null, found: v.found ? v.found.size : 0,
+          mask: (v.root.querySelector('button[data-act=fmask]') || {}).ariaPressed === 'true' };
+      }
+      const b = document.getElementById('gaps-btn'), t = document.getElementById('gaps-said'), v = document.getElementById('demo-gaps').waveView;
+      const st = async () => { const [g] = await v.run([{ op: 'gaps' }]); return [!!g.gaps.gapView, b.textContent, t.textContent]; };
+      o.btn = [await st()]; b.click(); await new Promise(r => setTimeout(r, 300)); o.btn.push(await st());
+      b.click(); await new Promise(r => setTimeout(r, 300)); o.btn.push(await st());
+      return o; })()""")
+    for k in ('bus', 'sva', 'expr', 'gaps', 'marks', 'find'):   # each its own feature alone: the ports as transactions and their hues in the first only
+        check(got.get(k) is not None and got[k]['ports'] == (3 if k == 'bus' else 0) and (got[k]['hues'] > 0) == (k == 'bus'),
+              f'guides index {k}: its viewer built when scrolled to, the ports read as transactions and the channels\' hues in "bus" alone ({got.get(k)})')
+    g = {k: v for k, v in got.items() if k != 'btn' and v}
+    check(g['bus']['list'] == 'true' and g['bus']['binds'] == 0 and g['bus']['bms'] == 0 and not g['bus']['exprs'],
+          f'guides index bus: the transactions listed, no checks, bookmarks or expressions in the way {g["bus"]}')
+    check(g['sva']['binds'] == 12 and g['sva']['sel'] == 'axi_aw_hold' and g['sva']['panel'] is False and not g['sva']['exprs'],
+          f'guides index sva: the twelve checks bound, an attempt of axi_aw_hold picked ($stable), the panel folded {g["sva"]}')
+    check(g['expr']['exprs'] == ['bus busy', 'single', 'burst', 'W stalled by the RAM'] and g['expr']['xopen'] and g['expr']['binds'] == 0,
+          f'guides index expr: the four expressions, their list open {g["expr"]}')
+    check(g['gaps']['exprs'] == ['bus busy'] and g['gaps']['gap'] == 2, f'guides index gaps: cut by "bus busy" alone {g["gaps"]}')
+    check(g['marks']['bms'] == 9 and g['marks']['marks'] == 2 and g['marks']['deltas'] and g['marks']['arrows'] == 3 and g['marks']['spans'] == 1,
+          f'guides index marks: nine bookmarks, three arrows, two markers and their Δ, a span {g["marks"]}')
+    check(g['find']['find'] == 'ready' and g['find']['found'] == 15 and g['find']['mask'], f'guides index find: "ready" found with Mask, the fifteen READYs {g["find"]}')
+    btn = got['btn']
+    check([z[0] for z in btn] == [True, False, True] and btn[1][1] == 'Cut the idle time again' and 'whole run' in btn[1][2]
+          and re.match(r'2 cuts: the run of 5\.82 µs shown in \d+ ns', btn[0][2] or '') and btn[2][2] == btn[0][2],
+          f'guides index gaps: the line says the cut, the button shows the whole run and cuts it again {btn}')
+    missing = [h for _, h in x['cards'] if not (ROOT / 'docs' / 'guides' / h).exists()]
+    nums = [n for n, _ in x['cards']]
+    check(nums == list(range(1, len(nums) + 1)) and len(nums) >= 16 and not missing,
+          f'guides index: the cards numbered in order, each to a guide there {nums} {missing}')
 
 
 def conformance(page):
@@ -12836,23 +12907,38 @@ def dump_picker(browser, build):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# the least number of checks each review script prints (review 2026-12-01 T-05: a script that lost a section, or a page that no
+# longer opens, still passed with one ok); raised with the checks a script gains
+REVIEW_MIN = {'review_1128_big.py': 46, 'review_1128_lazy.py': 62, 'review_1128_window.py': 25, 'review_1128_window2.py': 2,
+              'review_1201_pane.py': 69, 'review_1201_rest.py': 155}
+# the scripts whose open findings stay in the gate as known (XFAIL, their id said; the report lists them): a fixed one not taken out
+# of the script's KNOWN (XPASS) still fails
+REVIEW_KNOWN = {'review_1201_pane.py', 'review_1201_rest.py'}
+
+
 def review_script(browser, build, *scripts):
-    """The checks of the review of 2026-11-28 (docs/reviews/review-2026-11-28-global), kept as scripts of their own (each runs
-    alone: python3 tests/review_1128_big.py [--only NAME] [-v]) and in the gate here (its T-14: a check outside the gate rots):
-    each script's lines `ok name` / `FAIL name: observed` / `skip name: why` are this section's checks and skips; a known bug
-    left (XFAIL) or one fixed and not taken in (XPASS) is a FAIL too. browser: not used (a script starts its own)."""
+    """The checks of the reviews of 2026-11-28 and 2026-12-01 (docs/reviews/review-2026-1*-global), kept as scripts of their own (each
+    runs alone: python3 tests/review_1128_big.py [--only NAME] [-v]) and in the gate here (2026-11-28 T-14, 2026-12-01 T-01: a check
+    outside the gate rots): each script's lines `ok name` / `FAIL name: observed` / `skip name: why` are this section's checks and
+    skips; a known bug left (XFAIL) is a FAIL too, but in a script of REVIEW_KNOWN (its id in the line); one fixed and not taken in
+    (XPASS) is a FAIL; fewer checks than REVIEW_MIN is a FAIL. browser: not used (a script starts its own)."""
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', SMOKE_TIME_SCALE=str(SCALE), BUILD=str(build))
     for sc in scripts:
         r = subprocess.run([sys.executable, str(ROOT / 'tests' / sc)], cwd=str(ROOT), capture_output=True, text=True, env=env,
                            timeout=900 * SCALE)
         lines = [ln for ln in r.stdout.splitlines() if re.match(r'(ok|FAIL|XFAIL|XPASS|skip) ', ln) and not re.match(r'ok \d+ · ', ln)]   # (not its sum)
+        known = 0
         for ln in lines:
             kind, rest = ln.split(' ', 1)
             if kind == 'skip':
                 skip(f'{sc}: {rest}', 'its line says what it needs')
+            elif kind == 'XFAIL' and sc in REVIEW_KNOWN:
+                known += 1; check(True, f'{sc}: known, open: {rest[:300]}')
             else:
                 check(kind == 'ok', f'{sc}: {rest[:300]}')
-        check(r.returncode == 0 and lines, f'{sc}: exit {r.returncode}, {len(lines)} checks' + (f'; {r.stderr.strip()[-300:]}' if r.returncode else ''))
+        n, least = len(lines), REVIEW_MIN.get(sc, 1)
+        check(r.returncode == 0 and n >= max(least, 1), f'{sc}: exit {r.returncode}, {n} checks (at least {least}), {known} known' +
+              (f'; {r.stderr.strip()[-300:]}' if r.returncode else ''))
 
 
 SECTIONS = {   # section: what it checks (smoke.py --list)
@@ -12869,6 +12955,10 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
     'review_big': 'the review of 2026-11-28 (tests/review_1128_big.py): odd dumps read as they are needed against the whole reader and sva vcd --codes, B-01 … B-17',
     'review_lazy': 'the review of 2026-11-28 (tests/review_1128_lazy.py): every feature on a page-lazy VCD as on the whole read, the walk, the signals pane',
     'review_window': 'the review of 2026-11-28 (tests/review_1128_window*.py): the waves\' window: Follow, two windows, ⟳, storage, settings, errors, FST',
+    'review_pane': 'the review of 2026-12-01 (tests/review_1201_pane.py): the Modules panel\'s tree and signals pane on odd dumps, whole = lazy = FST, '
+                   'Add / Hide / Window, its keys, ⟳, Picked, 6000 in a module',
+    'review_rest': 'the review of 2026-12-01 (tests/review_1201_rest.py): the panel, Only and Picked against compare, runs, the state, marks, the find, '
+                   'two windows, the commands (modules, rows, a signal set as an object) on a page and its file, the MCP live',
     'pageshot': 'tools/pageshot.py: a PNG per view and theme of a page in a headless Chromium, the manifest, a view by key, a view not there',
     'markup': 'markup on the waves: a bookmark lifted under its signal, its label by the circle, {dt} / {cycles} in arrow labels, spans; the SVG the same',
     'bookmark_view': 'going to a bookmark: the rows scrolled as when it was made, its time bookmarkLeft from the left (1–9, ]m, Markers…, the command)',
@@ -12877,7 +12967,7 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
               'the Runs panel (compare, Open mode, comments and tags, a slice\'s span, the directory and its ★)',
     'docs': 'docs/index.html: cursor, zoom, sorting, settings, styles, highlight, cursor fields, themes, bookmarks',
     'sva_docs': 'docs/index.html: the assertions section and the unit checks of wavelens/sva.js',
-    'demo_page': 'docs/axi4.html and docs/guides/index.html (the example first), the site\'s demo: light grey, the AXI channels in two hues, the AXI4 ports as transactions (singles and bursts), the checks of axi4.sva, the bookmarks in their lanes, the expressions, the gaps by one',
+    'demo_page': 'docs/axi4.html and docs/guides/index.html (a live viewer per feature), the site\'s demo: light grey, the AXI channels in two hues, the AXI4 ports as transactions (singles and bursts), the checks of axi4.sva, the bookmarks in their lanes, the expressions, the gaps by one',
     'conformance': 'tests/conformance.html against stock WaveDrom: lanes and texts per case',
     'hierarchy': 'the synthetic page (and work/test_stream_video.html): scopes as groups, highlight, Collapse / Expand, "same"',
     'find': 'the synthetic page (and work/test_stream_video.html): fuzzy find, Open, Paint, Copy, Esc, n / N',
@@ -13239,6 +13329,8 @@ def main():
         run('review_big', review_script, b, build, 'review_1128_big.py')
         run('review_lazy', review_script, b, build, 'review_1128_lazy.py')
         run('review_window', review_script, b, build, 'review_1128_window.py', 'review_1128_window2.py')
+        run('review_pane', review_script, b, build, 'review_1201_pane.py')
+        run('review_rest', review_script, b, build, 'review_1201_rest.py')
         if 'browsers' in ONLY:   # (asked only: make browsers; Firefox and WebKit are not what the gate installs)
             run('browsers', review_script, b, build, 'other_browsers.py')
         run('readers', readers, b, build)

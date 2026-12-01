@@ -5,6 +5,83 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.72 — 1 December 2026
+
+The review of 2026-12-01 fixed whole — the Modules panel (a node (top), the tree drawn in sight only), the MCP's and the
+page's API for scopes and signals, Compare's signals only in B —, and the site's first page made a live viewer per
+feature, the site light grey.
+
+The MCP and the Python tools on a dump's scopes and signals (review 2026-12-01: B-23 … B-39 but B-29, M-01 … M-04, M-09).
+
+- One tree of scopes from the reader's own `$scope` nesting (`dumpscan.py` `Dump.tree()`, a VCD and its FST alike): an
+  escaped scope (`\gen.blk[0]`) is one scope in `wave_info`, `wave_signals` and a page of `mkhtml.py` (it was three trees),
+  an empty scope is a scope, an unpacked array a scope of kind `array`.
+- A `scope` the dump has not got is an error in every tool that takes one, its hint the scopes near it (or "X is a signal
+  of the scope Y"), never signals; a dot at its end is dropped. A `*` / `?` pattern in `signals` stays under its `scope`
+  (it answered every match of the dump; high), and the 200 it may stand for are counted there.
+- New tool `wave_scopes`: the scopes under a scope with their kind, own and all signals, child scopes and changes; sort,
+  depth, pattern, kind, paging. `dumpscan.py --scopes [SCOPE]` / `--signals [SCOPE]` print the same rows from a shell.
+- `wave_signals` takes `own`, `of` (a signal: its scope's signals), `sort` (name, width, kind, changes, activity in a
+  window), `desc`, `width`, `kind`, `aliases`, `from` / `to`, `count`. **Answers changed**: with a scope the answer also
+  has `own`, `all`, `scopes`; `depth` counts the dump's scope levels (an array's element and an escaped name with a dot
+  are their scope's own; `depth: 0` is refused, it answered `total: 0`); a list too long for one answer is cut where it
+  fits (`next_offset`, `cut`) instead of refused; a bit of a vector declared bit by bit finds its vector.
+- `wave_info` **answers changed**: its scopes breadth first over three levels (a wide third level hid second-level
+  scopes), empty scopes listed, `scopes_total`, `depth`, `scopes_hidden`; `signals` without the events (`events: n`
+  apart), `changes` a net under several paths once (`aliases: n`).
+- `wave_find` / `wave_events`: a `signal` pattern of several is refused in words (a ValueError); `signals: "b [1]"` (the
+  dump's own spelling of a bit) is one name.
+- `dumpscan.py`: the rate "per µs" was 1000 times too small for a 1 ns dump (the page's log took it); a header cut off
+  names the file; `b0001` then `b1` is no change (as the dump's FST says).
+
+The review of 2026-12-01, the page's side: the Modules panel as commands, an API and a part of the state.
+
+- The command `modules` (and its twin in `tools/viewedit.py`): the panel opened or closed, a module focused, its filters,
+  the pane's order, its picked (`"all"`: past the 500 drawn) added to Picked; it answers what the pane lists, each row
+  marked (picked, hidden, out of Only, missing, ≠, not read yet). `view.scopeTree()` and `view.scopeSignals()` give the
+  tree and a module's list to a script.
+- The state has a new key `"modules"` (`{open, module, filter, signals, submodules, sort?}`, `null`: closed): Save page,
+  Load… and the page's edits open the panel so; ⟳, types applied and Forget keep the panel whole, its picked too.
+- A signal set as an object wherever a command takes signals: `{"exact": [paths]}` or
+  `{"scope", "own", "pattern", "width"}`.
+- **Answers that changed shape**: `rows` calls a packed struct or union `"struct"` / `"union"`, no longer `"module"`;
+  `rows` takes `scope`, `own`, `kind`, `sort`, and `view` (each row's place last: `"hidden"`, `"out"`, `"folded"`, and
+  `in_view`); `view_get`'s `rows` always asks `view` (a fourth element on rows not in sight, and `in_view` at the top);
+  `view_get`'s summary has `only`, `fsm` and `modules`; `select` and `goto` of a signal out of the view answer a `note`;
+  a state's `only`, `fsm` or `modules` of another kind is refused, `only.modules` as a text is a list.
+- Fixed: a second window from the pane took the first one's Picked (each window stores its view under a name of its own);
+  Home / End in the pane's list; Only after a run that had none of its modules; Add to waves (a hidden or folded Picked, its
+  counts, a divider named Picked, a name that is a module's too or holds a `*`); a window of a picked struct, or under Only
+  with your groups by module; a picture of no signal; the commands' names by Maps and Sets (a list of thousands).
+
+The rest of the review of 2026-12-01 (B-05, B-09, B-15, B-20, B-42; B-38 by design) and its tests T-02, T-04.
+
+- Hide of a signal named as the module beside it (`tb.u0` both) hides that signal alone: the state's `hidden` keeps it as
+  `"=tb.u0"` (`"tb.u0"` stays the module), in the page and in `tools/viewedit.py` alike.
+- The Modules panel has a node **(top)** for the signals above every module, and opens on a dump with no scope at all (it
+  said "no modules on these waves"); Only refuses it in words.
+- The panel's tree draws only the rows in sight (a key in a filter of a 100 000-signal dump: 82–98 ms → 2–12 ms, ↓ in the
+  tree 108 → 7 ms); a change of the signals pane draws the pane alone; a pick marks its rows without drawing the list again.
+- Fixed: a double click on a signal of the pane did nothing (its first click drew the list again under the pointer, so no
+  click and no double click came).
+- Compare says what only B has ("· N only in B" in its toast and the ≠ button's tooltip, their paths in the log, `onlyB` in
+  the answer of the command) when these waves are their dump whole (opened in a page, the VS Code tab); a page made of a
+  dump by the tools is a view, a pick of its signals: there it says nothing of B's others.
+- The AXI4 demo says over its viewer that the time axis is cut (gaps), with a button for the whole run and back.
+- `sva fst` writes a `$var port` as the wire of its width, by design (an FST's port is an extended VCD's 3n+2 bits): a test
+  says so instead of an expected failure.
+
+The site's first page, a live viewer per feature; the site light grey.
+
+- `docs/guides/index.html` shows what WaveLens does best, a section each — bus transactions, assertions, expressions, gaps,
+  bookmarks and measures, find and highlight — with what to try, its guide, and a viewer of the same AXI4 run with that
+  feature alone on it (`docs/guides/features.js`: built when it comes into sight; the ports as transactions and the
+  channels' hues in the first only; the transactions listed; three checks on the first burst, compact, their steps and
+  `$stable`'s arrow; the expressions' list; the gaps with a button for the whole run; nine bookmarks in colours, three
+  arrows, two markers with a bound on their Δ, a span; the find `ready` masked and painted); then the guides.
+- The guides are light grey, the viewer's light theme, whatever the system's scheme (`data-theme="light"` on every
+  guide, `guide.css`); `data-theme="dark"` still makes them dark.
+
 ## 0.71 — 29 November 2026
 
 The large dumps of the page tested in the gate and their structure made one: the review of 2026-11-28's tests and

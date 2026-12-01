@@ -938,8 +938,20 @@ def group(a, rd, specs, sig_json):
         node = {(): out}
         decl = getattr(rd, 'decl', None) or dumpscan.read(a.waves, None)
         types = decl.scopes if decl else {}   # struct / union / interface scopes (an FST through fst2vcd or sva vcd; a VCD that says so)
+        rp = decl.scope(a.scope.rstrip('.')) if decl and a.scope else None
+        rp = rp.parts if rp else tuple(svabuild.split_path(a.scope or ''))
         for s in specs:
-            parts = svabuild.split_path(s['abs'][len(root):] if s['abs'].startswith(root) else s['abs'])[:-1]
+            v = decl.vars.get(s['abs']) if decl else None
+            if v is not None:   # the dump's own $scope chain: an escaped scope (\gen.blk[0]) a group, as the page's reader makes it (review 2026-12-01 B-28)
+                parts = list(v.scope[len(rp):] if v.scope[:len(rp)] == rp else v.scope)
+                own = s['abs'][len('.'.join(v.scope)) + 1:] if v.scope else s['abs']
+                if not own.startswith('\\') and '.' in own:   # an array's element (mem.[1]): the array a group, as on the page
+                    parts += own.split('.')[:-1]
+                    own = own.split('.')[-1]
+                if v.scope and sig_json[s['abs']].get('name') == leaf_name(a, s['path']) != own:   # its shown name: the leaf the reader reads
+                    sig_json[s['abs']]['name'] = own
+            else:
+                parts = svabuild.split_path(s['abs'][len(root):] if s['abs'].startswith(root) else s['abs'])[:-1]
             for i in range(len(parts)):
                 key = tuple(parts[:i + 1])
                 if key not in node:

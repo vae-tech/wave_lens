@@ -68,7 +68,7 @@ Object.assign(WaveView.prototype, {
   goFsm(r) {
     if (typeof r === 'string') { const p = r; r = this.fsms().find(x => x.full === p); if (!r) { this.toast(`no state machine "${p}"`); return this; } }
     let why = '', un = false;
-    for (const p of [...r.anc.map(id => this.M.groups[id] && this.M.groups[id].path), r.full]) if (p && this.hiddenRows.delete(p)) un = true;
+    for (const p of [...r.anc.map(id => this.M.groups[id] && this.M.groups[id].path), this.hidKey(r)]) if (p && this.hiddenRows.delete(p)) un = true;
     if (un) { this.rowsStale = true; this.saveRows(); this.allRows(); why = ' · shown again (it was hidden)'; }
     if (!this.shown(r)) {
       const mode = this.fsm ? this.fsm.mode : 'add';

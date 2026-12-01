@@ -268,3 +268,43 @@ class Review1103(unittest.TestCase):
         d = self.scan('$timescale 1ns $end\n$scope module $end\n$scope module tb $end\n$var wire 1 ! a $end\n$upscope $end\n$upscope $end\n'
                       '$enddefinitions $end\n#0\n1!\n')
         self.assertEqual((sorted(d.vars), sorted(d.modules)), (['tb.a'], ['', 'tb']))
+
+
+class Hierarchy(unittest.TestCase):
+    """The tree of scopes from the reader's own $scope stack (review 2026-12-01 M-01) and the rows of --scopes / --signals (M-09)
+    on tests/unit/vcd/hier_odd.vcd."""
+
+    def test_the_tree(self):
+        d = read('hier_odd', 'count')
+        t = {x.path: x for x in d.tree()}
+        self.assertEqual(list(t)[:3], ['top', 'top.a', 'top.empty'])   # declaration order, an empty scope too
+        self.assertEqual(t['top.\\gen.blk[0]'].parts, ('top', '\\gen.blk[0]'))   # an escaped scope: one part (B-28)
+        self.assertEqual(d.vars['top.\\gen.blk[0].inside'].scope, ('top', '\\gen.blk[0]'))
+        self.assertEqual(d.vars['top.esc.\\foo.bar'].scope, ('top', 'esc'))   # an escaped leaf: its scope's own
+        self.assertEqual(d.vars['top.dots.mem.[1]'].scope, ('top', 'dots'))   # an array's element: its array's level (B-31)
+        self.assertEqual((t['top'].own, t['top'].all, t['top'].events, t['top'].scopes), (2, 19, 2, 14))
+        self.assertEqual((t['top.evonly'].all, t['top.evonly'].events, t['top.twice'].own), (0, 1, 2))
+        self.assertEqual((t['top.st.pkt'].kind, t['top.st.pkt'].parent, t['top.bus'].kind), ('struct', 'top.st', 'interface'))
+        self.assertEqual(t['top.al1'].changes, 40)
+        self.assertIsNone(d.scope('top.'))
+        with self.assertRaisesRegex(WaveError, r'no scope top\.Bus in the dump \(in its case: top\.bus\)'):
+            dumpscan.check_scope(d, 'top.Bus')
+        self.assertIs(dumpscan.check_scope(d, 'top.bus.'), t['top.bus'])
+
+    def test_the_rows_from_a_shell(self):
+        """M-09: dumpscan.py --scopes / --signals print the rows of wave_scopes / wave_signals (text and --json)."""
+        rc, out, err = H.run_tool('dumpscan', H.fixture('hier_odd'), '--scopes', 'top', '--sort', 'signals', '--json')
+        self.assertEqual(rc, 0, err)
+        j = __import__('json').loads(out)
+        self.assertEqual((j['scope'], j['own'], j['all'], j['total'], j['columns'][:2]), ('top', 2, 19, 14, ['path', 'kind']))
+        self.assertEqual(j['rows'][0][:4], ['twice', 'module', 2, 2])
+        rc, out, err = H.run_tool('dumpscan', H.fixture('hier_odd'), '--signals', 'top.dots', '--own')
+        self.assertEqual((rc, out.splitlines()[0]), (0, 'scope top.dots  kind module  own 2  all 2  scopes 1  total 2'))
+        self.assertEqual([l.split()[0] for l in out.splitlines()[2:]], ['mem.[1]', 'mem.[2]'])
+        rc, out, err = H.run_tool('dumpscan', H.fixture('hier_odd'), '--signals', '--pattern', 'clk', '--aliases', 'mark', '--json')
+        self.assertEqual(__import__('json').loads(out)['rows'], [['top.clk', 1, 40, ''], ['top.al1.clk', 1, 40, '=top.clk']])
+        rc, out, err = H.run_tool('dumpscan', H.fixture('hier_odd'), '--scopes', 'top.blk.', '--depth', '2')
+        self.assertEqual((rc, out.splitlines()[-1].split()[:2]), (0, ['fk', 'fork']))
+        rc, out, err = H.run_tool('dumpscan', H.fixture('hier_odd'), '--signals', 'top.nosuch')
+        self.assertEqual(rc, 1)
+        self.assertIn('no scope top.nosuch in the dump', err)

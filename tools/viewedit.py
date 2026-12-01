@@ -69,9 +69,10 @@ COMMANDS = {
     'duplicate': 'signals bits? radix? rows? delete?',
     'sort': 'dir ignore?', 'order': 'signal? move? module? clear?', 'style': 'name',
     'layout': 'scroll? height? tools? compact? bar? stripGroups? at? strip? stripAt? scrollbar?', 'find': 'query case? word? regex? highlight? open? mask?', 'gaps': 'on? idle? keep? signals? clock? aux? only? count? view? reset?',
-    'cycles': 'on? clock? zero? reset?', 'only': 'modules? on? clear? open? groups?', 'fsm': 'mode? signals? fields? clear?',
+    'cycles': 'on? clock? zero? reset?', 'only': 'modules? on? clear? open? groups?',
+    'modules': 'open? off? module? go? filter? signals? submodules? sort? pick? add? limit? offset?', 'fsm': 'mode? signals? fields? clear?',
     'fsm_stats': 'signal', 'fsm_panel': 'signal? tab? off?', 'fsm_go': 'signal state? from? to? dir? first?', 'types': 'signals?',
-    'edge': 'dir? kind? value? signal?', 'reset': '', 'state': '', 'set_state': 'state', 'rows': 'pattern? limit? offset?',
+    'edge': 'dir? kind? value? signal?', 'reset': '', 'state': '', 'set_state': 'state', 'rows': 'pattern? limit? offset? scope? own? kind? sort? view?',
     'picture': 'format? from? to? rows?', 'compare': 'result? dump? a? map? offset? off? show? mask? from? to? go?', 'sva': 'filter? mask?',
 }
 LIVE_ONLY = {'fit': 'the time of the waves', 'edge': 'the values of the signals', 'picture': 'the screen',
@@ -85,7 +86,8 @@ TIME_ARGS = {'cursor': ('t',), 'cursor2': ('t',), 'view': ('from', 'to', 'at', '
              'picture': ('from', 'to'), 'cycles': ('zero',), 'compare': ('offset', 'from', 'to'), 'expr_matches': ('from', 'to')}
 # what a saved state has (view.js state(), the plugins' addState): set_state takes these, nothing else
 STATE_KEYS = {'from', 'to', 'cursor', 'cursor2', 'range', 'edge', 'paint', 'radix', 'analog', 'hidden', 'order', 'dups', 'deltas', 'bits', 'select', 'find',
-              'bookmarks', 'arrows', 'markers', 'spans', 'groups', 'only', 'fsm', 'compare', 'compareShow', 'runsOver', 'runsMode', 'folds', 'exprs', 'sva', 'bus', 'svaFilter'}
+              'bookmarks', 'arrows', 'markers', 'spans', 'groups', 'only', 'fsm', 'compare', 'compareShow', 'runsOver', 'runsMode', 'folds', 'exprs', 'sva', 'bus', 'svaFilter',
+              'modules'}
 # the Assertions panel's search (sva.js svaQuery): its states, and what a term without its word lacks
 SVA_IS = ('fail', 'pass', 'vacuous', 'cover', 'assert', 'assume', 'unbound', 'error', 'capped', 'running')
 SVA_WHAT = {'name': 'a name after !', 'sig': 'a signal after @', 'in': 'an instance after in:', 'is': f'one of {" ".join(SVA_IS)} after is:'}
@@ -279,6 +281,28 @@ def glob_re(p):
     return path_re(p, one=False)
 
 
+SIG_SORTS = ('decl', 'name', 'width')   # modules.js SIG_SORTS: the orders of a module's signals
+SET_KEYS = ('exact', 'scope', 'own', 'pattern', 'width')   # edit.js SET_KEYS: a signal set as an object (M-05)
+MOD_SETS = ('module', 'go', 'filter', 'signals', 'submodules', 'sort', 'pick', 'add')   # edit.js MOD_SETS: what the Modules panel open takes
+ROW_KINDS, ROW_SORTS = ('signal', 'module', 'group', 'struct'), ('view', 'name', 'width')   # edit.js: the command rows
+
+
+def width_test(x):
+    """edit.js widthTest: a width filter of a signal set (8, "1", ">1", ">=32", "<8", "8..16") -> a test of a width."""
+    said = f'width: 8, "1", ">1", ">=32", "<8" or "8..16", not {json.dumps(x)}'
+    if isinstance(x, bool) or not isinstance(x, (int, float, str)):
+        fail(said)
+    s = str(int(x)) if isinstance(x, (int, float)) and float(x).is_integer() else str(x).strip()
+    r = re.fullmatch(r'(\d+)\s*\.\.\s*(\d+)', s)
+    if r:
+        return lambda w: int(r[1]) <= w <= int(r[2])
+    m = re.fullmatch(r'(>=|<=|>|<|=)?\s*(\d+)', s)
+    if not m:
+        fail(said)
+    n = int(m[2])
+    return {'>=': lambda w: w >= n, '<=': lambda w: w <= n, '>': lambda w: w > n, '<': lambda w: w < n}.get(m[1], lambda w: w == n)
+
+
 def flat_text(t):
     if isinstance(t, list):
         return ''.join(flat_text(x) for x in t[2 if len(t) > 1 and isinstance(t[1], dict) else 1:])
@@ -406,7 +430,8 @@ class Model:
                 sig = {'type': 'sig', 'name': name, 'full': full, 'anc': anc, 'width': width, 'kind': it.get('kind'), 'path': it.get('path')}
                 fields = it.get('fields')
                 if isinstance(fields, list) and fields and width > 1:   # a packed struct: a group of its fields
-                    g = {'type': 'group', 'name': name, 'id': len(self.groups), 'anc': anc, 'depth': depth, 'path': full, 'full': full, 'kind': 'struct'}
+                    g = {'type': 'group', 'name': name, 'id': len(self.groups), 'anc': anc, 'depth': depth, 'path': full, 'full': full, 'kind': 'struct',
+                         'width': width}
                     self.groups.append(g)
                     self.rows.append(g)
                     for f in fields:
@@ -425,6 +450,12 @@ class Model:
 
     def sigs(self):
         return [r for r in self.rows if r['type'] == 'sig']
+
+    def hid_key(self, r):
+        """modules.js hidKey: the key Hide keeps for a row, its path; a signal whose path is a module's too: "=" and its path (B-05)."""
+        if getattr(self, '_gpaths', None) is None:   # (the groups are made once, with the model)
+            self._gpaths = {g['path'] for g in self.groups}
+        return '=' + r['full'] if r.get('type') == 'sig' and r['full'] in self._gpaths else r['full']
 
     def dup_rows(self, state):
         """look.js setDups: the copies a state keeps ("data#2"), of signals of these waves, as rows."""
@@ -473,11 +504,13 @@ class Model:
     def pick(self, state, spec, groups=False, one=False, scopes=False):
         """view pickRows: a full path, a name, the end of a path, a * pattern -> rows (common.pick); nothing found or ambiguous:
         an error."""
+        if isinstance(spec, dict):   # a signal set: {exact} or {scope, own, pattern, width} (M-05)
+            return self.pick_set(state, spec, groups, one, scopes)
         items = prefixes(spec)
         what = 'module' if scopes else 'signal or module' if groups else 'signal'
         if not items:
             fail(f'no {"modules" if scopes else "signals or modules" if groups else "signals"} given')
-        pool, out = self.pool(state, groups, scopes), []
+        pool, out, seen = self.pool(state, groups, scopes), [], set()
         if not self.doc:   # a state without its page: names as they are (full paths)
             return [{'type': 'group' if scopes else 'sig', 'name': s.rsplit('.', 1)[-1], 'full': s, 'path': s, 'anc': [], 'width': 2} for s in items]
         bit = None if scopes else (lambda s: self.bit(s, state))   # a bit of a bus: "data[3]"
@@ -496,25 +529,167 @@ class Model:
                 fail(f'"{s}" is ambiguous: {", ".join(fulls[:6])}' + (f' (+{len(fulls) - 6})' if len(fulls) > 6 else '') +
                      ' — give more of its path, or a * pattern for all of them')
             for r in hit:
-                if not any(r is x for x in out):   # by identity, as pickRows: rows alike (one name of several scopes) are several (B-43)
+                if id(r) not in seen:   # by identity, as pickRows: rows alike (one name of several scopes) are several (B-43)
+                    seen.add(id(r))
                     out.append(r)
+        if one and len(out) != 1:
+            fail(f'one signal, not {len(out)} ({", ".join(r["full"] for r in out[:4])})')
+        return out
+
+    def struct(self, i):
+        """modules.js: a group of a packed struct or union (the Modules pane's one signal)."""
+        return 0 <= i < len(self.groups) and self.groups[i].get('kind') in ('struct', 'union')
+
+    def scope_nodes(self):
+        """modules.js scopeNodes: per module (group id) its node {g, up, kids, own, all, sigs} — its own signals (a packed
+        struct or union one, its group) and their count with its submodules; the widths of the structs (their fields together, a
+        union's widest) -> (nodes, roots, widths)."""
+        if getattr(self, '_scope_n', None):
+            return self._scope_n
+        sc = self.scopes()
+        nodes = {g['id']: {'g': g, 'up': None, 'kids': [], 'own': 0, 'all': 0, 'sigs': []} for g in sc}
+        for n in nodes.values():
+            a = [i for i in n['g']['anc'] if i in nodes]
+            n['up'] = nodes[a[-1]] if a else None
+            if n['up']:
+                n['up']['kids'].append(n)
+        sw = {}
+        for r in self.rows:
+            own = r['anc'][-1] if r['anc'] else None
+            if r['type'] == 'sig' and own is not None and self.struct(own):
+                w = sw.get(own, 0)
+                sw[own] = max(w, r['width'] or 1) if self.groups[own].get('kind') == 'union' else w + (r['width'] or 1)
+            if not (r['type'] == 'sig' or (r['type'] == 'group' and self.struct(r['id']))) or any(self.struct(i) for i in r['anc']):
+                continue
+            if own is not None and own in nodes:
+                nodes[own]['own'] += 1
+                nodes[own]['sigs'].append(r)
+        roots = [n for n in nodes.values() if not n['up']]
+
+        def total(n):
+            n['all'] = n['own'] + sum(total(k) for k in n['kids'])
+            return n['all']
+        for n in roots:
+            total(n)
+        self._scope_n = (nodes, roots, sw)
+        return self._scope_n
+
+    def scope_width(self, r):
+        """modules.js scopeWidth: a signal's width, a packed struct's (its own, else its fields' together)."""
+        if r['type'] == 'group':
+            return r.get('width') or self.scope_nodes()[2].get(r['id']) or 1
+        return r.get('width') or 1
+
+    def scope_rel(self, node, r):
+        """modules.js scopeRel: a signal's name under a module: the modules between, then its own."""
+        a = r['anc']
+        if node['g']['id'] not in a:
+            return r['full']
+        return '.'.join([self.groups[i]['name'] for i in a[a.index(node['g']['id']) + 1:]] + [r['name']])
+
+    def scope_signals(self, g, own=True, filt='', sort='decl'):
+        """modules.js scopeSignals: a module's signals as the Modules pane lists them, its own (own False: its submodules' too),
+        the filter's matches (the find's), in the order decl, name or width -> rows, or None: no such module."""
+        nodes = self.scope_nodes()[0]
+        n = nodes.get(g['id']) if isinstance(g, dict) else next((x for x in nodes.values() if x['g']['path'] == g), None)
+        if not n:
+            return None
+        rows = []
+        if own:
+            rows = list(n['sigs'])
+        else:
+            def walk(x):
+                rows.extend(x['sigs'])
+                for k in x['kids']:
+                    walk(k)
+            walk(n)
+        terms = str('' if filt is None else filt).split()
+        if terms:
+            by = {x['id']: x for x in self.groups}
+            rows = [r for r in rows if find_row(r, terms, by, False, False, None)]
+        if sort not in SIG_SORTS:
+            fail(f'sort: {", ".join(SIG_SORTS)}, not {json.dumps(sort)}')
+        if sort == 'name':
+            rows.sort(key=lambda r: collate(self.scope_rel(n, r)))
+        elif sort == 'width':
+            rows.sort(key=lambda r: -self.scope_width(r))
+        return rows
+
+    def pick_set(self, state, a, groups=False, one=False, scopes=False):
+        """edit.js pickSet: a signal set as an object (review 2026-12-01 M-05): {exact: [paths]} those signals (a packed struct
+        or union: its group) by their full paths, no pattern, never a module of that path; {scope, own, pattern, width} a module's
+        signals as the Modules pane lists them (with its submodules', own true: its own only), a * pattern of the name under it, a
+        width (8, "1", ">1", ">=32", "<8", "8..16")."""
+        if scopes:
+            fail('modules: names, * patterns or a list of them, not an object')
+        bad = [k for k in a if k not in SET_KEYS]
+        if bad:
+            fail(f'a signal set takes {", ".join(SET_KEYS)}, not {", ".join(bad)}')
+        if a.get('exact') is not None:
+            if any(a.get(k) is not None for k in SET_KEYS[1:]):
+                fail('exact: the paths alone, not with scope, own, pattern or width')
+            ps = prefixes(a['exact'] if isinstance(a['exact'], list) else [a['exact']])
+            if not self.doc:   # a state without its page: the paths as they are
+                return [{'type': 'sig', 'name': p.rsplit('.', 1)[-1], 'full': p, 'path': p, 'anc': [], 'width': 2} for p in ps]
+            by = {}
+            for r in self.sigs() + self.dup_rows(state) + [g for g in self.groups if self.struct(g['id'])]:
+                by.setdefault(r['full'], r)
+            rows = []
+            for p in ps:
+                r = by.get(p) or self.bit(p, state)
+                if not r:
+                    fail(f'no signal "{p}" (exact: its full path as the page has it)')
+                rows.append(r)
+        else:
+            if a.get('scope') is None:
+                fail('a signal set: {exact: [paths]}, or {scope: a module, own, pattern, width}')
+            if not self.doc:
+                fail('a signal set of a scope needs the page (its modules)')
+            gs = self.pick(state, a['scope'], scopes=True)
+            if len(gs) != 1:
+                fail(f'scope: one module, not {len(gs)} ({", ".join(g["path"] for g in gs[:4])})')
+            node = self.scope_nodes()[0][gs[0]['id']]
+            rows = self.scope_signals(gs[0], own=a.get('own') is True)
+            if a.get('pattern') is not None:
+                rx = glob_re(str(a['pattern']))
+                rows = [r for r in rows if rx.match(self.scope_rel(node, r))]
+            if a.get('width') is not None:
+                ok = width_test(a['width'])
+                rows = [r for r in rows if r['type'] == 'sig' and ok(r['width'] or 1)]
+            if not rows:
+                fail(f'no signal of {gs[0]["path"]}' + (' (its own)' if a.get('own') is True else '') +
+                     (f' matches "{a["pattern"]}"' if a.get('pattern') is not None else '') + (f' of width {a["width"]}' if a.get('width') is not None else ''))
+        if not groups:   # a command that takes signals alone: a struct's fields
+            rows = [x for r in rows for x in ([s for s in self.sigs() if r['id'] in s['anc']] if r['type'] == 'group' else [r])]
+        seen, out = set(), []
+        for r in rows:
+            if id(r) not in seen:
+                seen.add(id(r))
+                out.append(r)
         if one and len(out) != 1:
             fail(f'one signal, not {len(out)} ({", ".join(r["full"] for r in out[:4])})')
         return out
 
     def sigs_of(self, state, rows):
         """edit.js sigsOf: a module's signals below it, your group's in it, a signal itself."""
-        out = []
+        out, seen, by = [], set(), None
         for r in rows:
             if r['type'] != 'group':
                 got = [r]
             elif r.get('user'):
                 g = next((g for g in state.get('groups') or [] if '@' + g['name'] == r['full']), {'signals': []})
-                by = {s['full']: s for s in self.sigs() + self.dup_rows(state)}
+                if by is None:   # (made once: B-17)
+                    by = {}
+                    for s in self.sigs() + self.dup_rows(state):
+                        by.setdefault(s['full'], s)
                 got = [by[f] for f in g['signals'] if f in by] if self.doc else [{'full': f} for f in g['signals']]
             else:
                 got = [s for s in self.sigs() if r['id'] in s['anc']]
-            out += [s for s in got if s not in out]
+            for s in got:
+                k = id(s) if self.doc else s['full']   # (a state without its page: its names)
+                if k not in seen:
+                    seen.add(k)
+                    out.append(s)
         return out
 
     def base_highlight(self):
@@ -754,7 +929,7 @@ def group_list(gs):
 
 # ---------------- the commands on a state ----------------
 STATE_LISTS = ('bookmarks', 'arrows', 'markers', 'groups', 'spans', 'hidden', 'dups', 'bits', 'exprs')   # view.js STATE_KINDS
-STATE_MAPS = ('config', 'paint', 'radix', 'analog', 'folds', 'order')
+STATE_MAPS = ('config', 'paint', 'radix', 'analog', 'folds', 'order', 'only', 'fsm', 'modules')
 STATE_TIMES = ('from', 'to', 'cursor', 'cursor2')
 
 
@@ -1443,14 +1618,18 @@ class Editor:
     def in_view(self, r):
         """modules.js shown: a signal not hidden (nor its module) and kept by Only (folded away it still is)."""
         h = set(self.st.get('hidden') or [])
-        return r['full'] not in h and not {self.m.groups[i]['path'] for i in r['anc'] if i < len(self.m.groups)} & h and self.only_keeps(r)
+        return self.m.hid_key(r) not in h and not {self.m.groups[i]['path'] for i in r['anc'] if i < len(self.m.groups)} & h and self.only_keeps(r)
 
     def c_select(self, a):
         if a.get('signals') is not None:   # the last of the ones in the view (edit.js: the run of them)
             rows = [r for r in self.m.pick(self.st, a['signals']) if not self.m.doc or self.in_view(r)]
             self.st['select'] = rows[-1]['full'] if rows else None
         else:
-            self.st['select'] = self.m.pick(self.st, a['signal'], one=True)[0]['full'] if a.get('signal') else None
+            r = self.m.pick(self.st, a['signal'], one=True)[0] if a.get('signal') else None
+            if r and self.m.doc and not self.in_view(r):   # out of the view (Hide, Only): none selected, said (edit.js, B-19)
+                self.set_select(None)
+                return {'select': None, 'note': f"{r['full']} is hidden (or left out by Only): not selected"}
+            self.st['select'] = r['full'] if r else None
         self.set_select(self.st['select'])
         return {'select': self.st['select']}
 
@@ -1484,16 +1663,16 @@ class Editor:
             return
         hidden, folded = set(self.st.get('hidden') or []), set(self.fold())
         paths = {self.m.groups[i]['path'] for i in r['anc']}
-        if sel in hidden or paths & hidden or paths & folded or not self.only_keeps(r):
+        if self.m.hid_key(r) in hidden or paths & hidden or paths & folded or not self.only_keeps(r):
             self.st['select'] = None
 
     def c_hide(self, a):
         div = {'@' + g['name'] for g in self.groups() if g.get('divider')}
         rows = [r for r in self.m.pick(self.st, a.get('signals'), groups=True) if r['full'] not in div]   # a divider stays (edit.js, B-47)
         h = list(self.st.get('hidden') or [])
-        for r in rows:
-            if r['full'] not in h:
-                h.append(r['full'])
+        for k in (self.m.hid_key(r) for r in rows):
+            if k not in h:
+                h.append(k)
         self.st['hidden'] = h
         self.unselect_gone()
         self.unfollow_gone()
@@ -1504,7 +1683,7 @@ class Editor:
         if a.get('signals') is None:
             h = []
         else:
-            rm = {r['full'] for r in self.m.pick(self.st, a['signals'], groups=True)}
+            rm = {self.m.hid_key(r) for r in self.m.pick(self.st, a['signals'], groups=True)}
             h = [p for p in h if p not in rm]
         self.st['hidden'] = h
         return {'hidden': len(h)}
@@ -1538,7 +1717,7 @@ class Editor:
         o = self.st.get('only')
         if not isinstance(o, dict):
             return None
-        ms = [p for p in o.get('modules') or [] if isinstance(p, str)]
+        ms = prefixes(o.get('modules'))   # a text of modules too, as the command takes them (B-18: not an Only of no module)
         out = {'modules': self.m.only_norm(ms) if self.m.doc else list(dict.fromkeys(ms)), 'on': o.get('on') is not False}
         g = o.get('groups')
         return dict(out, groups=g) if isinstance(g, bool) and g != self.only_groups_default() else out
@@ -2245,10 +2424,12 @@ class Editor:
             for p in s[k] if isinstance(s.get(k), dict) else {}:
                 see(p)
         for p in lst(s.get('hidden')) + lst(s.get('bits')):
-            see(p)
+            see(p[1:] if isinstance(p, str) and p.startswith('=') else p)   # "=path": the signal of a module's path (B-05)
         mods = {g['path'] for g in self.m.scopes()}
-        for p in lst(s['only'].get('modules')) if isinstance(s.get('only'), dict) else []:
+        for p in prefixes(s['only'].get('modules')) if isinstance(s.get('only'), dict) else []:
             see(p, mods)
+        if isinstance(s.get('modules'), dict) and s['modules'].get('module'):   # the Modules panel's module
+            see(str(s['modules']['module']), mods)
         for b in lst(s.get('bookmarks')):
             see(b.get('signal') if isinstance(b, dict) else None)
         see(s.get('select'))
@@ -2276,7 +2457,7 @@ class Editor:
         rows = self.user_rows() + rows
         h = set(self.st.get('hidden') or [])
         ids = {g['id'] for g in self.m.groups if g['path'] in h}
-        out = rows if hidden else [r for r in rows if not (r['type'] != 'space' and r.get('full') and not r.get('ug') and r['full'] in h) and
+        out = rows if hidden else [r for r in rows if not (r['type'] != 'space' and r.get('full') and not r.get('ug') and self.m.hid_key(r) in h) and
                                    not ids & set(r['anc'])]
         keep = self.only_filter() if only else None
         return [r for r in out if keep(r)] if keep else out
@@ -2347,11 +2528,37 @@ class Editor:
                  '(a saved one, a cut too large for the page, one of --align): compare again')
         self.st['compareShow'] = show
 
+    def near_scope(self, r):
+        """modules.js scopeOfRow: the id of the module a row is in (a module: itself), None: none."""
+        if r['type'] == 'group' and not r.get('user') and not self.m.struct(r['id']):
+            return r['id']
+        return next((i for i in reversed(r.get('oanc', r['anc'])) if not self.m.struct(i)), None)
+
+    def row_state(self, r):
+        """modules.js rowState: 'in' the view, 'folded' (in it, under a folded module), 'hidden' (Hide), 'out' (Only)."""
+        h = set(self.st.get('hidden') or [])
+        if self.m.hid_key(r) in h or {self.m.groups[i]['path'] for i in r['anc'] if 0 <= i < len(self.m.groups)} & h:
+            return 'hidden'
+        if not self.only_keeps(r):
+            return 'out'
+        fold = set(self.fold())
+        return 'folded' if {self.m.groups[i]['path'] for i in r['anc'] if 0 <= i < len(self.m.groups)} & fold else 'in'
+
     def c_rows(self, a):
-        """edit.js rows: in display order, the hidden ones where they would be."""
+        """edit.js rows: in display order, the hidden ones where they would be; scope (own), kind, sort, view (M-07)."""
+        kind, sort = a.get('kind'), a.get('sort')
+        if kind is not None and kind not in ROW_KINDS:
+            fail(f'kind: {", ".join(ROW_KINDS)}, not {json.dumps(kind)}')
+        if sort is not None and sort not in ROW_SORTS:
+            fail(f'sort: {", ".join(ROW_SORTS)}, not {json.dumps(sort)}')
+        g = None
+        if a.get('scope') is not None:
+            gs = self.m.pick(self.st, a['scope'], scopes=True)
+            if len(gs) != 1:
+                fail(f'scope: one module, not {len(gs)} ({", ".join(x["path"] for x in gs[:4])})')
+            g = gs[0]
         pat = str(a.get('pattern') or '')
         rx = glob_re(pat) if '*' in pat else None
-        h = set(self.st.get('hidden') or [])
         shown = [r for r in self.ordered(only=False, hidden=True) if (r['type'] == 'sig' and not r.get('ug')) or (r['type'] == 'group' and r.get('full'))]
         c = self.compare() or {}
         sigs, miss = c.get('signals') or {}, set(c.get('missing') or [])
@@ -2359,9 +2566,22 @@ class Editor:
                           ['missing'] if (r.get('path') or r['full']) in miss else []) if r['type'] == 'sig' else []
         bits = set(self.st.get('bits') or [])   # a bus shown bit by bit: its bits under it, MSB first (edit.js rows; B-20)
         vec = lambda r: is_vec(r) and r['full'] in bits
-        rows = [x for r in shown for x in [[r['full'], 'group' if r.get('user') else 'module' if r['type'] == 'group' else r['width'], *mark(r)]] +
-                ([[f"{r['full']}[{i}]", 1, 'bit'] for i in range(r['width'] - 1, -1, -1)] if vec(r) else [])]
-        rows = [r for r in rows if not pat or (rx.match(r[0]) if rx else pat.lower() in r[0].lower())]
+        # what a row is: the word of the second column (a packed struct or union is no module: B-22)
+        what = lambda r: 'signal' if r['type'] != 'group' else 'group' if r.get('user') else 'struct' if self.m.struct(r['id']) else 'module'
+        col = lambda r: 'group' if r.get('user') else r['kind'] if r['type'] == 'group' and self.m.struct(r['id']) else 'module' if r['type'] == 'group' else r['width']
+        under = lambda r: (self.near_scope(r) == g['id'] and r is not g) if a.get('own') else g['id'] in r['anc']
+        ents = [x for r in shown for x in [(r, [r['full'], col(r), *mark(r)])] +
+                ([(r, [f"{r['full']}[{i}]", 1, 'bit']) for i in range(r['width'] - 1, -1, -1)] if vec(r) else [])]
+        ents = [(r, e) for r, e in ents if (not pat or (rx.match(e[0]) if rx else pat.lower() in e[0].lower())) and
+                (not g or (not r.get('user') and under(r))) and (kind is None or what(r) == kind)]
+        if sort == 'name':
+            ents.sort(key=lambda x: collate(x[1][0]))
+        elif sort == 'width':
+            ents.sort(key=lambda x: -(x[1][1] if x[0]['type'] == 'sig' else -1))
+        if a.get('view'):   # each row's state last; the count of the ones in the view
+            states = [self.row_state(r) for r, e in ents]
+            ents = [(r, e + ([s] if s != 'in' else [])) for (r, e), s in zip(ents, states)]
+        rows = [e for r, e in ents]
         def num(x, d):   # the page's +x || d
             try:
                 f = float(x) if not isinstance(x, bool) else float(x)
@@ -2370,8 +2590,119 @@ class Editor:
             return int(f) if finite(f) and f else d
         off, n = max(0, num(a.get('offset'), 0)), max(1, num(a.get('limit'), 200) or 200)
         out = {'total': len(rows), 'rows': rows[off:off + n]}
+        if a.get('view'):
+            out['in_view'] = sum(1 for s in states if s == 'in')
         if off + n < len(rows):
             out['next_offset'] = off + n
+        return out
+
+    def modules_state(self):
+        """The state's "modules" (Mods.keep) as the page keeps it, None: closed."""
+        k = self.st.get('modules')
+        return k if isinstance(k, dict) and k.get('open') is not False else None
+
+    def tree_rows(self, q):
+        """modules.js Mods.list with a filter (every module open): the modules a filter leaves, the matches and the way to them, in
+        the tree's order; no filter: every one."""
+        nodes, roots, _ = self.m.scope_nodes()
+        terms = [w for w in str(q or '').split() if w.replace('.', '')]
+        keep = None
+        if terms:
+            by, keep = {x['id']: x for x in self.m.groups}, set()
+            for n in nodes.values():
+                if find_row(n['g'], terms, by, False, False, None):
+                    u = n
+                    while u:
+                        keep.add(u['g']['id'])
+                        u = u['up']
+        out = []
+        def walk(n):
+            if keep is not None and n['g']['id'] not in keep:
+                return
+            out.append(n)
+            for k in n['kids']:
+                walk(k)
+        for n in roots:
+            walk(n)
+        return out
+
+    def c_modules(self, a):
+        """edit.js modules: on a page's file the panel as it opens (the state's "modules": open, module, filter, signals,
+        submodules, sort) and what it lists; pick, add and go are the live page's (its picked are no state)."""
+        if not self.m.doc:
+            fail('modules: the page\'s modules are needed (a page, not a state alone)')
+        if not self.m.scopes():
+            fail('no modules on these waves')
+        sets = [k for k in MOD_SETS if a.get(k) is not None]
+        off = a.get('off') is True or a.get('open') is False
+        if a.get('sort') is not None and a['sort'] not in SIG_SORTS:
+            fail(f'sort: {", ".join(SIG_SORTS)}, not {json.dumps(a["sort"])}')
+        live = [k for k in ('pick', 'add', 'go') if a.get(k) is not None]
+        if live and not off:
+            fail(f'modules {live[0]}: the Modules panel\'s picked and its moves run in the page only (live)')
+        if off:
+            if sets:
+                fail(f'modules: {", ".join(sets)} are of the panel open (off closes it)')
+            self.st['modules'] = None
+        elif a.get('open') or sets:
+            k = dict(self.modules_state() or {'open': True, 'module': None, 'filter': '', 'signals': '', 'submodules': False})
+            k['open'] = True
+            for x in ('filter', 'signals'):
+                if a.get(x) is not None:
+                    k[x] = cmd_str(a[x], x)
+            if a.get('submodules') is not None:
+                k['submodules'] = bool(a['submodules'])
+            if a.get('sort') is not None:
+                k['sort'] = a['sort']
+            if k.get('sort') == 'decl':
+                k.pop('sort', None)
+            shown = self.tree_rows(k.get('filter'))
+            if a.get('module') is not None:
+                gs = self.m.pick(self.st, a['module'], scopes=True)
+                if len(gs) != 1:
+                    fail(f'module: one module, not {len(gs)} ({", ".join(x["path"] for x in gs[:4])})')
+                if all(n['g'] is not gs[0] for n in shown):
+                    if a.get('filter') is not None:
+                        fail(f'module {gs[0]["path"]}: not in the tree under the filter "{k.get("filter")}"')
+                    k['filter'] = ''   # (a filter of before that hides it: cleared, as the page does)
+                    shown = self.tree_rows('')
+                k['module'] = gs[0]['path']
+            if not any(n['g']['path'] == k.get('module') for n in shown):   # the module the tree's focus is on: else its first row
+                k['module'] = shown[0]['g']['path'] if shown else None
+            self.st['modules'] = {x: k[x] for x in ('open', 'module', 'filter', 'signals', 'submodules', 'sort') if x in k}
+        return self.modules_answer(a)
+
+    def modules_answer(self, a):
+        """edit.js modsAnswer, as the file knows it: no "lazy", no picked (the live page's)."""
+        k, only, n = self.modules_state(), self.only(), len(self.m.scopes())
+        if not k:
+            return {'open': False, 'modules': n, 'only': only}
+        nodes = self.m.scope_nodes()[0]
+        node = next((x for x in nodes.values() if x['g']['path'] == k.get('module')), None)
+        rows = self.m.scope_signals(node['g'], own=not k.get('submodules'), filt=k.get('signals'), sort=k.get('sort') or 'decl') if node else []
+        c = self.compare() or {}
+        sigs, miss = c.get('signals') or {}, set(c.get('missing') or [])
+        def mark(r):
+            s = self.row_state(r)
+            p = r.get('path') or r['full']
+            x = s if s in ('hidden', 'out') else 'missing' if r['type'] == 'sig' and p in miss else \
+                '≠' if r['type'] == 'sig' and (sigs.get(p) or {}).get('spans') else None
+            return [x] if x else []
+        def num(x, d):
+            try:
+                f = float(x)
+            except (TypeError, ValueError):
+                return d
+            return int(f) if finite(f) and f else d
+        off, lim = max(0, num(a.get('offset'), 0)), max(1, num(a.get('limit'), 200))
+        out = {'open': True, 'module': node['g']['path'] if node else None, 'kind': (node['g'].get('kind') or 'module') if node else None,
+               'own': node['own'] if node else 0, 'all': node['all'] if node else 0, 'filter': k.get('filter') or '',
+               'submodules': bool(k.get('submodules')), 'sort': k.get('sort') or 'decl', 'only': only, 'tree': {'modules': n},
+               'signals': {'filter': k.get('signals') or '', 'total': len(rows),
+                           'rows': [[self.m.scope_rel(node, r), r['kind'] if r['type'] == 'group' else r['width'] or 1, *mark(r)]
+                                    for r in rows[off:off + lim]]}}
+        if off + lim < len(rows):
+            out['next_offset'] = off + lim
         return out
 
 

@@ -528,6 +528,16 @@ class Views(unittest.TestCase):
         self.assertIn('"page" is required', W.call('view_edit', {'ops': [{'op': 'fit'}]})[0])
         self.assertIn('"ops": a list of commands', W.call('view_edit', {'page': self.page, 'ops': []})[0])
 
+    def test_view_get_rows_of_a_scope_and_the_panel(self):
+        """view_get's schema takes rows' scope / own / kind / sort and modules (review 2026-12-01 M-06, M-07): a module's rows only,
+        the Modules panel as the page opens with it."""
+        g = self.call('view_get', page=self.page, rows='', scope='tb', own=True, kind='signal', sort='name')
+        self.assertEqual([r[0] for r in g['rows']['rows']], ['tb.valid'], g['rows'])
+        self.call('view_edit', page=self.page, ops=[{'op': 'modules', 'open': True, 'module': 'tb'}])
+        m = self.call('view_get', page=self.page, modules=True)['modules']
+        self.assertEqual((m['open'], m['module']), (True, 'tb'), m)
+        self.call('view_edit', page=self.page, ops=[{'op': 'modules', 'off': True}])
+
     def test_marker_lanes(self):
         """A marker's text on a line over or under a signal in the agent's words: the path resolved, view_get in ns."""
         r = self.call('view_edit', page=self.page, ops=[{'op': 'marker', 'id': 'all', 'delete': True},
@@ -1661,3 +1671,259 @@ class LogTimes(unittest.TestCase):
         finally:
             W.MAX_CHANGES = old
             W.WAVES.clear()
+
+
+def flat(path, scopes, per, extra=''):
+    """A VCD of `scopes` modules u0000… under top, `per` signals each (every third 8 bits), the clock at the top -> path."""
+    out, n = ['$timescale 1ns $end', '$scope module top $end', '$var wire 1 ! clk $end'], 0
+    for s in range(scopes):
+        out.append(f'$scope module u{s:04d} $end')
+        for i in range(per):
+            n += 1
+            c, k = '', n
+            while True:
+                c, k = c + chr(34 + k % 93), k // 93
+                if not k:
+                    break
+            out.append(f'$var wire {8 if i % 3 == 0 else 1} {c} s{i} $end')
+        out.append('$upscope $end')
+    out += [extra] * bool(extra) + ['$upscope $end', '$enddefinitions $end', '#0', '0!', '#5', '1!', '#10', '0!', '']
+    with open(path, 'w', encoding='utf-8', newline='') as f:
+        f.write('\n'.join(out))
+    return path
+
+
+class Hierarchy(unittest.TestCase):
+    """The scopes of a dump as an agent walks them (review 2026-12-01 M-01 … M-04, T-03, T-07): one tree from the reader's own
+    $scope stack (tests/unit/vcd/hier_odd.vcd: escaped scope, empty scope, scope of scopes, a signal named as a scope, an alias, a
+    vector bit by bit, an array, an interface, a struct, task / begin / fork, events), wave_scopes, wave_signals' own / of /
+    sort / width / kind / aliases / window / paging cut to fit, wave_info breadth first; a VCD and its FST alike."""
+    TREE = [('top', 'module', 2, 19, 14), ('top.a', 'module', 1, 1, 0), ('top.empty', 'module', 0, 0, 0),
+            ('top.only_scopes', 'module', 0, 1, 1), ('top.only_scopes.leaf', 'module', 1, 1, 0), ('top.twice', 'module', 2, 2, 0),
+            ('top.\\gen.blk[0]', 'module', 1, 1, 0), ('top.esc', 'module', 2, 2, 0), ('top.dots', 'module', 2, 2, 1), ('top.dots.mem', 'array', 2, 2, 0),
+            ('top.al1', 'module', 1, 1, 0), ('top.bits', 'module', 1, 1, 0), ('top.bus', 'interface', 2, 2, 0),
+            ('top.st', 'module', 0, 2, 1), ('top.st.pkt', 'struct', 2, 2, 0), ('top.tk', 'task', 1, 1, 0),
+            ('top.blk', 'begin', 0, 1, 1), ('top.blk.fk', 'fork', 1, 1, 0), ('top.evonly', 'module', 0, 0, 0)]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = H.tmp()
+        cls.odd = H.fixture('hier_odd')
+        cls.sva = svabuild.find_bin()
+        cls.fst = None
+        if cls.sva:
+            cls.fst = os.path.join(cls.d.name, 'hier_odd.fst')
+            subprocess.run([cls.sva, 'fst', cls.odd, '--out', cls.fst, '-q'], check=True, capture_output=True)
+        cls.wide = flat(os.path.join(cls.d.name, 'wide.vcd'), 1, 6000)
+        cls.many = flat(os.path.join(cls.d.name, 'many.vcd'), 100, 3)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.d.cleanup()
+
+    def ask(self, tool, dump=None, **a):
+        text, err = W.call(tool, {'dump': dump or self.odd, **a})
+        self.assertFalse(err, text)
+        return json.loads(text)
+
+    def refused(self, tool, dump=None, **a):
+        text, err = W.call(tool, {'dump': dump or self.odd, **a})
+        self.assertTrue(err, text)
+        return text
+
+    def alike(self, tool, **a):
+        """The answer of the VCD, the same from its FST (CLAUDE.md: a VCD and its FST answer alike)."""
+        got = self.ask(tool, **a)
+        if self.fst:
+            other = self.ask(tool, self.fst, **a)
+            self.assertEqual({k: v for k, v in got.items() if k != 'file'}, {k: v for k, v in other.items() if k != 'file'}, (tool, a))
+        return got
+
+    def col(self, r, i=0):
+        return [x[i] for x in r.get('signals', r.get('scopes'))]
+
+    # ---------------- M-01: one tree, one check ----------------
+    def test_one_tree_for_every_reader(self):
+        """T-03: dumpscan's tree (the reader's $scope stack), its FST's, wave_scopes', wave_info's and a mkhtml page's groups are
+        one tree. Where the page's differs, by its rules: it has no empty scope and no scope of events only (groups come from
+        signals); an array (top.dots.mem) is a group on the page and a scope of kind array here."""
+        tree = [(x.path, x.kind, x.own, x.all, x.scopes) for x in dumpscan.read(self.odd, None).tree()]
+        self.assertEqual(tree, self.TREE)
+        if self.fst:
+            self.assertEqual([(x.path, x.kind, x.own, x.all, x.scopes) for x in dumpscan.read(self.fst, None).tree()], self.TREE)
+        every = self.alike('wave_scopes', depth=9)
+        self.assertEqual([tuple(r[:5]) for r in every['scopes']], [(p, k, o, n, s) for p, k, o, n, s in self.TREE])
+        self.assertEqual(self.alike('wave_info')['scopes'], [[p, n] for p, _, _, n, _ in self.TREE])
+        doc = json.loads(H.run_tool('vcd2wavedrom', '--waves', self.odd, '--exact', '--hierarchy', '--signals', ','.join(
+            p for p, v in dumpscan.read(self.odd, None).vars.items() if v.kind != 'event'))[1])
+        groups, names = [], {}
+        def walk(items, up):
+            for it in items:
+                if isinstance(it, list):
+                    groups.append('.'.join(up + [it[0]]))
+                    walk(it[1:], up + [it[0]])
+                else:
+                    names[it['path']] = ('.'.join(up), it['name'])
+        walk(doc['signal'], [])
+        self.assertEqual(groups, [p for p, *_ in self.TREE if p not in ('top.empty', 'top.evonly')])
+        self.assertEqual(names['top.\\gen.blk[0].inside'], ('top.\\gen.blk[0]', 'inside'))   # B-28: the escaped scope a group, as the page's reader
+        self.assertEqual(names['top.esc.\\foo.bar'], ('top.esc', '\\foo.bar'))
+        self.assertEqual(names['top.dots.mem.[1]'], ('top.dots.mem', '[1]'))
+
+    def test_a_scope_the_dump_has_not_got(self):
+        """M-01's check_scope at every tool's entry: the hint names scopes near it (the case, the siblings that start alike,
+        difflib, the top scopes), a signal's path is said to be one; a dot at the end is dropped; a VCD and its FST alike."""
+        for scope, want in (('TOP.ST', 'in its case: top.st'), ('top.evon', 'near it: top.evonly'), ('top.only_scope', 'top.only_scopes'),
+                            ('top.a.x', 'top.a.x is a signal of the scope top.a'), ('top.\\gen', 'near it: top.\\gen.blk[0]'),
+                            ('nosuch', 'the top scopes: top'), ('top.zzzzzzzz', 'the scopes of top: top.a, top.empty')):
+            for tool, a in (('wave_signals', {}), ('wave_scopes', {}), ('wave_values', {'signals': 'clk', 'at': 0}),
+                            ('wave_changes', {'signals': 'clk'}), ('wave_stats', {'signals': 'clk'}), ('wave_find', {'signal': 'clk', 'edge': 'rise'})):
+                e = self.refused(tool, scope=scope, **a)
+                self.assertIn(f'no scope {scope} in the dump', e, (tool, scope))
+                self.assertIn(want, e, (tool, scope))
+                if self.fst:
+                    self.assertEqual(e, self.refused(tool, self.fst, scope=scope, **a))
+        self.assertIn('wave_signals "of": "top.a.x"', self.refused('wave_signals', scope='top.a.x'))
+        self.assertEqual(self.ask('wave_values', signals=['*'], scope='top.bus.', at=20)['columns'], ['t', 'top.bus.valid', 'top.bus.data'])
+        self.assertEqual(self.ask('wave_signals', scope='top.empty')['total'], 0)   # an empty scope is one (B-32)
+        r = self.ask('wave_values', signals='g [1], clk', at=40)   # B-39: a [ after a space is the name's (the dump's own spelling)
+        self.assertEqual((r['columns'], 'missing' in r), (['t', 'g[1]', 'clk'], False))
+
+    # ---------------- M-02: wave_scopes ----------------
+    def test_wave_scopes_walks_the_tree(self):
+        top = self.alike('wave_scopes')
+        self.assertEqual((top['scope'], top['own'], top['all'], top['total'], top['parents']), (None, 0, 19, 1, []))
+        self.assertEqual(top['scopes'], [['top', 'module', 2, 19, 14, 132]])
+        r = self.alike('wave_scopes', scope='top')
+        self.assertEqual((r['kind'], r['own'], r['all'], r['events'], r['total']), ('module', 2, 19, 2, 14))
+        self.assertEqual(self.col(r)[:4], ['a', 'empty', 'only_scopes', 'twice'])
+        self.assertEqual(self.alike('wave_scopes', scope='top.st.pkt')['parents'], ['top', 'top.st'])
+        events = {'top': (1, 2), 'top.evonly': (1, 1)}   # wave_signals lists an event (extra "event"); own / all leave them out
+        for path, _, own, every, kids in self.TREE:   # own / all = the totals wave_signals gives, own and not
+            ev = events.get(path, (0, 0))
+            self.assertEqual(self.ask('wave_signals', scope=path, own=True, count=True)['total'], own + ev[0], path)
+            self.assertEqual(self.ask('wave_signals', scope=path, count=True)['total'], every + ev[1], path)
+            self.assertEqual(self.ask('wave_scopes', scope=path)['total'], kids, path)
+        self.assertEqual(self.col(self.alike('wave_scopes', scope='top', empty=False)).count('empty'), 0)
+        self.assertNotIn('evonly', self.col(self.ask('wave_scopes', scope='top', empty=False)))
+        self.assertEqual(self.col(self.ask('wave_scopes', scope='top.only_scopes')), ['leaf'])
+        kinds = {r[0]: r[1] for r in self.ask('wave_scopes', depth=9)['scopes']}
+        self.assertEqual({k for k in kinds.values()}, {'module', 'interface', 'struct', 'task', 'begin', 'fork', 'array'})
+        self.assertEqual(self.col(self.alike('wave_scopes', kind=['struct', 'fork'], depth=5)), ['top.st.pkt', 'top.blk.fk'])
+        self.assertEqual(self.col(self.alike('wave_scopes', pattern='*k*')), ['top.\\gen.blk[0]', 'top.st.pkt', 'top.tk', 'top.blk', 'top.blk.fk'])
+        self.assertEqual(self.col(self.alike('wave_scopes', scope='top', pattern='FK')), ['blk.fk'])   # a substring of a name, any level
+        self.assertEqual(self.col(self.alike('wave_scopes', scope='top', sort='signals', limit=3)), ['twice', 'esc', 'dots'])
+        self.assertIn('"depth": 1 or more', self.refused('wave_scopes', depth=0))
+        self.assertIn('"sort": decl | name', self.refused('wave_scopes', sort='size'))
+        self.assertIn('this dump has: array, begin, fork', self.refused('wave_scopes', kind='entity'))
+
+    def test_wave_scopes_pages_and_sorts(self):
+        """100 siblings: each sort against the same sort done here, the pages together the whole, an answer cut to what fits."""
+        whole = self.ask('wave_scopes', self.many, scope='top', limit=1000)['scopes']
+        self.assertEqual(len(whole), 100)
+        for sort, key, desc in (('decl', None, False), ('name', lambda r: r[0], False), ('signals', lambda r: r[3], True),
+                                ('own', lambda r: r[2], True), ('changes', lambda r: r[5], True), ('name', lambda r: r[0], True)):
+            want = sorted(whole, key=key, reverse=desc) if key else whole
+            got, off = [], 0
+            while off is not None:
+                r = self.ask('wave_scopes', self.many, scope='top', sort=sort, desc=desc, limit=7, offset=off)
+                got, off = got + r['scopes'], r.get('next_offset')
+            self.assertEqual(got, want, (sort, desc))
+        big = flat(os.path.join(self.d.name, 'kids.vcd'), 3000, 0)
+        r = self.ask('wave_scopes', big, scope='top', limit=10000)
+        self.assertEqual((r['total'], r['next_offset'], r['cut']), (3000, len(r['scopes']), "the answer's size"))
+        self.assertLess(len(W.compact(r)), W.MAX_TEXT - 2000)
+
+    # ---------------- M-03: wave_signals grown ----------------
+    def test_own_and_of(self):
+        self.assertEqual(self.col(self.alike('wave_signals', scope='top', own=True)), ['clk', 'a', 'ev'])   # an event listed, not counted
+        self.assertEqual(self.col(self.alike('wave_signals', scope='top.esc', depth=1)), ['\\foo.bar', 'plain'])
+        for of, scope, want in (('top.a.x', 'top.a', ['x']), ('\\foo.bar', 'top.esc', ['\\foo.bar', 'plain']), ('inside', 'top.\\gen.blk[0]', ['inside']),
+                                ('mem[2]', 'top.dots', ['mem.[1]', 'mem.[2]']), ('g[1]', 'top.bits', ['g']), ('pkt.vld', 'top.st.pkt', ['hdr', 'vld']),
+                                ('top.al1.clk', 'top.al1', ['clk']), ('clk', 'top', ['clk', 'a', 'ev'])):
+            r = self.alike('wave_signals', of=of)
+            self.assertEqual((r['scope'], self.col(r)), (scope, want), of)
+        r = self.ask('wave_signals', of='leaf.d', own=False)
+        self.assertEqual((r['of'], r['scope'], r['own'], r['all'], r['scopes']), ('top.only_scopes.leaf.d', 'top.only_scopes.leaf', 1, 1, 0))
+        self.assertEqual(self.col(self.ask('wave_signals', of='x', scope='top')), ['x'])   # of under a scope: the end of a path there
+        self.assertEqual(self.col(self.ask('wave_signals', signal='top.a.x')), ['x'])   # "signal" for "of"
+        self.assertIn('no signal', self.refused('wave_signals', of='nosuch'))
+        arr = self.alike('wave_signals', scope='top.dots.mem')   # an array: a scope of kind array, its elements its own
+        self.assertEqual((self.col(arr), arr['own'], arr['scopes']), (['[1]', '[2]'], 2, 0))
+        self.assertEqual(self.alike('wave_values', signals='*', scope='top.dots.mem', at=0)['columns'], ['t', 'top.dots.mem.[1]', 'top.dots.mem.[2]'])
+
+    def test_sorts_and_filters(self):
+        every = self.alike('wave_signals')['signals']
+        nat = lambda s: [int(x) if x.isdigit() else x.lower() for x in __import__('re').split(r'(\d+)', s)]
+        for sort, key, desc in (('name', lambda r: (nat(r[0]), r[0]), False), ('width', lambda r: r[1], True), ('changes', lambda r: r[2], True),
+                                ('kind', lambda r: (r[3] != '', r[3]), False), ('width', lambda r: r[1], False)):
+            got = self.alike('wave_signals', sort=sort, desc=desc)
+            self.assertEqual(got['signals'], sorted(every, key=key, reverse=desc), sort)
+        self.assertEqual(self.col(self.ask('wave_signals', sort='decl', desc=True)), self.col({'signals': every})[::-1])
+        self.assertEqual(self.col(flat_rows := self.ask('wave_signals', self.many, scope='top.u0000', sort='name')), ['s0', 's1', 's2'])
+        self.assertEqual(flat_rows['sort'], 'name')
+        for width, want in ((8, ['top.only_scopes.leaf.d', 'top.dots.mem.[1]', 'top.dots.mem.[2]', 'top.st.pkt.hdr']), ('>8', ['top.tk.cnt']),
+                            ('3..4', ['top.bits.g', 'top.bus.data']), ('<=1', None)):
+            got = self.col(self.alike('wave_signals', width=width))
+            self.assertEqual(got, want or [r[0] for r in every if r[1] <= 1], width)
+        self.assertEqual(self.col(self.alike('wave_signals', kind='integer')), ['top.tk.cnt'])
+        self.assertEqual(self.col(self.alike('wave_signals', kind=['event'])), ['top.ev', 'top.evonly.e2'])
+        self.assertIn('"width": a number', self.refused('wave_signals', width='wide'))
+        self.assertIn('no kind sparrow', self.refused('wave_signals', kind='sparrow'))
+        self.assertIn('"sort": decl | name', self.refused('wave_signals', sort='size'))
+
+    def test_aliases(self):
+        self.assertEqual(self.col(self.alike('wave_signals', pattern='clk')), ['top.clk', 'top.al1.clk'])
+        self.assertEqual(self.col(self.alike('wave_signals', pattern='clk', aliases='first')), ['top.clk'])
+        self.assertEqual(self.col(self.alike('wave_signals', scope='top.al1', aliases='first')), ['clk'])   # the net once in the answer
+        self.assertEqual(self.col(self.alike('wave_signals', pattern='clk', aliases='mark'), 3), ['', '=top.clk'])
+        info = self.alike('wave_info')
+        self.assertEqual((info['signals'], info['events'], info['aliases'], info['changes']), (19, 2, 1, 132 - 40))
+
+    def test_activity_in_a_window(self):
+        r = self.alike('wave_signals', scope='top', sort='activity', **{'from': 100, 'to': 160})
+        self.assertEqual(r['window'], [100, 160])
+        counts = {row[0]: row[2] for row in r['signals']}
+        for path, n in counts.items():   # the column: wave_changes' count of that window
+            if path not in ('ev', 'evonly.e2'):
+                self.assertEqual(self.ask('wave_changes', signals='top.' + path, **{'from': 100, 'to': 160})['signals']['top.' + path]['count'], n, path)
+        self.assertEqual([x[2] for x in r['signals']], sorted(counts.values(), reverse=True))
+        self.assertEqual(self.col(self.alike('wave_signals', scope='top.bus', active=True, **{'from': 21, 'to': 39})), [])
+        self.assertEqual(self.col(self.alike('wave_signals', scope='top.bus', active=True, **{'from': 21, 'to': 40})), ['valid', 'data'])
+        self.assertEqual(self.ask('wave_signals', sort='activity')['signals'], self.ask('wave_signals', sort='changes')['signals'])
+        e = self.refused('wave_signals', self.wide, scope='top.u0000', to=10)
+        self.assertIn('6000 signals to count the changes of in a window, at most 400', e)
+        self.assertEqual(self.ask('wave_signals', self.wide, scope='top.u0000', pattern='s39?', to=10)['total'], 10)
+
+    def test_a_long_list_cut_to_fit(self):
+        """B-25: limit 10000 on 6000 signals: the page cut where it fits, next_offset from there, the pages together the whole."""
+        got, off, calls = [], 0, 0
+        while off is not None:
+            r = self.ask('wave_signals', self.wide, scope='top.u0000', limit=10000, offset=off)
+            self.assertLess(len(W.compact(r)), W.MAX_TEXT - 2000)
+            got, off, calls = got + r['signals'], r.get('next_offset'), calls + 1
+        self.assertEqual((len(got), len({x[0] for x in got}), got[-1][0]), (6000, 6000, 's5999'))
+        self.assertGreater(calls, 1)
+        self.assertEqual(self.ask('wave_signals', self.wide, scope='top.u0000', count=True),
+                         {'total': 6000, 'scope': 'top.u0000', 'own': 6000, 'all': 6000, 'scopes': 0})
+
+    # ---------------- M-04: wave_info ----------------
+    def test_wave_info_breadth_first(self):
+        i = self.ask('wave_info', self.many)
+        self.assertEqual(i['scopes'][:3], [['top', 301], ['top.u0000', 3], ['top.u0001', 3]])
+        self.assertEqual((len(i['scopes']), i['scopes'][-1], i['scopes_total'], i['depth'], i['scopes_hidden']), (41, ['…', 61], 101, 2, {'top': 61}))
+        self.assertIn('wave_scopes lists the others', ' '.join(i['notes']))
+        odd = self.ask('wave_info')
+        self.assertEqual((odd['scopes_total'], odd['depth']), (19, 3))
+        self.assertNotIn('scopes_hidden', odd)
+
+    def test_a_large_dump_answers_at_once(self):
+        """T-07: 100 000 signals in 2 041 scopes: wave_scopes and wave_signals answer under a second once the dump is read."""
+        big = flat(os.path.join(self.d.name, 'big.vcd'), 2040, 49)
+        self.assertEqual(self.ask('wave_info', big)['signals'], 99961)
+        for tool, a in (('wave_scopes', {'scope': 'top', 'sort': 'name', 'desc': True}), ('wave_scopes', {'pattern': '*u19*'}),
+                        ('wave_signals', {'scope': 'top.u1999', 'sort': 'name'}), ('wave_signals', {'scope': 'top', 'own': True}),
+                        ('wave_signals', {'pattern': 's4?', 'limit': 5000}), ('wave_info', {})):
+            t0 = time.perf_counter()
+            self.ask(tool, big, **a)
+            self.assertLess(time.perf_counter() - t0, 1.0, (tool, a))

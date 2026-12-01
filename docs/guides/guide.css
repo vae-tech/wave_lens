@@ -1,17 +1,10 @@
-/* docs/guides/guide.css — the look of the guides (docs/guides/*.html): one column, figures, keys, notes; light and dark. */
-:root {
-  --bg: #f7f5f0; --panel: #fffdf8; --fg: #1f2328; --muted: #5f6670; --line: #ddd8cc; --acc: #c2410c; --acc2: #1c6dd0;
-  --code: #efebe2; --note: #e7f0fb; --note-line: #1c6dd0; --warn: #fdf0e1; --warn-line: #c2410c; --shadow: 0 1px 3px rgb(0 0 0 / 0.12);
+/* docs/guides/guide.css — the look of the guides (docs/guides/*.html): one column, figures, keys, notes; light grey (the viewer's light theme; <html data-theme="light"> on every guide), dark by data-theme="dark". */
+:root {   /* light grey: the viewer's own light theme (wavelens.css), whatever the system's scheme; data-theme="dark" on <html> for dark */
+  --bg: #d5d6d9; --panel: #e2e3e6; --fg: #17191e; --muted: #4d5361; --line: #b6bac2; --acc: #a84c14; --acc2: #1858a8;
+  --code: #ccced3; --note: #d3dce8; --note-line: #1858a8; --warn: #e6d9cc; --warn-line: #a84c14; --shadow: 0 1px 3px rgb(0 0 0 / 0.12);
   --mono: "IBM Plex Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
   --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   color-scheme: light;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #16181c; --panel: #1d2026; --fg: #e3e5e8; --muted: #9aa1ab; --line: #30343c; --acc: #f08c4a; --acc2: #6aa8ff;
-    --code: #23272e; --note: #18273a; --note-line: #4c8fe0; --warn: #33241a; --warn-line: #e07a3a; --shadow: 0 1px 3px rgb(0 0 0 / 0.5);
-    color-scheme: dark;
-  }
 }
 :root[data-theme="dark"] {
   --bg: #16181c; --panel: #1d2026; --fg: #e3e5e8; --muted: #9aa1ab; --line: #30343c; --acc: #f08c4a; --acc2: #6aa8ff;

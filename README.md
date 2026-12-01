@@ -11,8 +11,9 @@ transactions are three plugin scripts more, inlined into a page): no build step,
 
 **The demo**: [`docs/axi4.html`](docs/axi4.html), an AXI4 system (master, crossbar, RAM, registers) with its single accesses
 and bursts read as transactions, assertions with `throughout` and `intersect`, bookmarks in lanes of their own and the gaps cut to where the
-bus is busy. The guides' index, [`docs/guides/index.html`](docs/guides/index.html), opens with the same example; the
-[`index.html`](index.html) at the top sends a reader there (the root of the project's site).
+bus is busy. The guides' index, [`docs/guides/index.html`](docs/guides/index.html), shows each of these features on a
+viewer of that example of its own, set up for it, with its guide; the [`index.html`](index.html) at the top sends a
+reader there (the root of the project's site).
 
 - **A wave window in the browser**: zoom, two cursors, measured ranges, fuzzy find, the hierarchy, bus widths and buses
   bit by bit, a signal twice in two forms (hex and a step plot), a Modules tree that keeps only the modules you pick, your groups and order, clock cycles, undo, bookmarks and

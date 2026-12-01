@@ -1,0 +1,224 @@
+$comment the hierarchy of a dump with its odd cases (review 2026-12-01 T-03): a signal named as a sibling scope (top.a and
+the scope top.a), an empty scope, a scope of scopes only, a scope opened twice, an escaped scope with a dot and a bracket
+(\gen.blk[0]), an escaped signal with a dot, an array's elements, one net under two paths, a vector declared bit by bit,
+an interface, a struct, a task, a begin with a fork in it, events (one scope of events only) $end
+$timescale 1ns $end
+$scope module top $end
+$var wire 1 ! clk $end
+$var wire 1 " a $end
+$var event 1 E ev $end
+$scope module a $end
+$var wire 1 # x $end
+$upscope $end
+$scope module empty $end
+$upscope $end
+$scope module only_scopes $end
+$scope module leaf $end
+$var wire 8 $ d [7:0] $end
+$upscope $end
+$upscope $end
+$scope module twice $end
+$var wire 1 % p $end
+$upscope $end
+$scope module twice $end
+$var wire 1 & q $end
+$upscope $end
+$scope module \gen.blk[0] $end
+$var wire 1 ' inside $end
+$upscope $end
+$scope module esc $end
+$var wire 1 ( \foo.bar $end
+$var wire 1 ) plain $end
+$upscope $end
+$scope module dots $end
+$var wire 8 * mem[1] [7:0] $end
+$var wire 8 + mem[2] [7:0] $end
+$upscope $end
+$scope module al1 $end
+$var wire 1 ! clk $end
+$upscope $end
+$scope module bits $end
+$var wire 1 , g[0] $end
+$var wire 1 - g[1] $end
+$var wire 1 . g[2] $end
+$upscope $end
+$scope interface bus $end
+$var wire 1 / valid $end
+$var wire 4 0 data [3:0] $end
+$upscope $end
+$scope module st $end
+$scope struct pkt $end
+$var wire 8 1 hdr [7:0] $end
+$var wire 1 2 vld $end
+$upscope $end
+$upscope $end
+$scope task tk $end
+$var integer 32 3 cnt $end
+$upscope $end
+$scope begin blk $end
+$scope fork fk $end
+$var reg 1 4 r $end
+$upscope $end
+$upscope $end
+$scope module evonly $end
+$var event 1 F e2 $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+#0
+$dumpvars
+0!
+0"
+0#
+b0 $
+0%
+0&
+0'
+0(
+0)
+b0 *
+b0 +
+0,
+0-
+0.
+0/
+b0 0
+b0 1
+02
+b0 3
+04
+$end
+#5
+1!
+#10
+0!
+#15
+1!
+#20
+0!
+1"
+1/
+b1 0
+#25
+1!
+#30
+0!
+#35
+1!
+#40
+0!
+0"
+0/
+b10 0
+1#
+1-
+b1000 1
+#45
+1!
+#50
+0!
+b1 3
+#55
+1!
+#60
+0!
+1"
+1/
+b11 0
+#65
+1!
+#70
+0!
+#75
+1!
+#80
+0!
+0"
+0/
+b100 0
+0#
+0-
+b10000 1
+#85
+1!
+#90
+0!
+#95
+1!
+#100
+0!
+1"
+1/
+b101 0
+b10 3
+14
+b101 *
+#105
+1!
+#110
+0!
+#115
+1!
+#120
+0!
+0"
+0/
+b110 0
+1#
+1-
+b11000 1
+#125
+1!
+#130
+0!
+#135
+1!
+#140
+0!
+1"
+1/
+b111 0
+#145
+1!
+#150
+0!
+b11 3
+#155
+1!
+#160
+0!
+0"
+0/
+b1000 0
+0#
+0-
+b100000 1
+#165
+1!
+#170
+0!
+#175
+1!
+#180
+0!
+1"
+1/
+b1001 0
+#185
+1!
+#190
+0!
+#195
+1!
+#200
+0!
+0"
+0/
+b1010 0
+1#
+1-
+b101000 1
+b100 3
+04
+b101 *
+#205
