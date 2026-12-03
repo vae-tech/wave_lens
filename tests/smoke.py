@@ -6510,10 +6510,10 @@ def edit(browser, build):
     wp7 = [{'op': 'paint', 'signals': 'PADDR', 'color': '#123456'}, {'op': 'cursor', 't': '-5ns'}, {'op': 'bookmark', 'n': 20, 'text': 'at the cursor'},
            {'op': 'marker', 'label': 'at the cursor'}, {'op': 'cursor2', 't': '1us'}, {'op': 'view', 'from': '-100ns', 'to': '1us'},
            {'op': 'view', 'from': '100ns', 'to': 100000.1}, {'op': 'view', 'at': '204.99ns', 'span': 0.1}, {'op': 'hide', 'signals': '@— Bus —'},
-           {'op': 'rows', 'limit': 2.5, 'offset': 1},
+           {'op': 'rows', 'limit': 2, 'offset': 1},
            {'op': 'set_state', 'state': {'wavelens': 'state', 'cursor': 5000, 'hidden': 'PSEL'}}, {'op': 'paint', 'clear': True, 'color': 'no colour!'},
            {'op': 'gaps', 'on': 'yes'}, {'op': 'gaps', 'idle': 'bogus', 'reset': True}, {'op': 'gaps', 'count': 'bogus'}, {'op': 'gaps', 'signals': 5},
-           {'op': 'state'}]
+           {'op': 'rows', 'limit': 2.5}, {'op': 'state'}]   # (a fraction of a limit: refused since review 2026-12-02 M-10, no longer cut to 2)
     pg = page.evaluate(f"ops => {V}.run(ops)", wp7)
     pb7 = d / 'wp7.html'; pb7.write_bytes(pa.read_bytes())
     r = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'viewedit.py'), str(pb7), '--view', 'exact', '--ops', json.dumps(wp7)], capture_output=True, text=True)
@@ -7464,8 +7464,10 @@ def bus_slices(browser, build):
     check(a == 0, 'the second cursor gone: one value again')
     D = page.evaluate("""(() => { const D = WaveLens.internal.cursorDiff, o = raw => ({ k: '=', raw });
         return [D({ width: 8 }, o('fe'), o('02')), D({ width: 8, radix: 'dec' }, o('fe'), o('02')), D({ width: 8, radix: 'signed' }, o('02'), o('fe')),
-          D({ width: 8 }, o('0x'), o('02')), D({ width: 1 }, { k: '0' }, { k: '1' }), D({ kind: 'real' }, { k: '=', v: '1.5' }, { k: '=', v: '0.25' })]; })()""")
-    check(D == ['+0x4', '+4', '−4', '?', '↑', '−1.25'], f'the change: modulo the width (a counter round 0), signed, x, a bit, a real {D}')
+          D({ width: 8 }, o('0x'), o('02')), D({ width: 1 }, { k: '0' }, { k: '1' }), D({ kind: 'real' }, { k: '=', v: '1.5' }, { k: '=', v: '0.25' }),
+          D({}, { k: '=', v: '0x40' }, { k: '=', v: '0x50' })]; })()""")
+    check(D == ['+0x4', '+4', '−4', '?', '↑', '−1.25', '+0x10'],
+          f'the change: modulo the width (a counter round 0), signed, x, a bit, a real, a data value in hex (review 2026-12-02: not +0) {D}')
     D = page.evaluate("""(() => { const D = WaveLens.internal.cursorDiff, o = raw => ({ k: '=', raw });
         return [D({ width: 32, radix: 'float' }, o('3f800000'), o('40000000')), D({ width: 16, radix: 'q8' }, o('0100'), o('0180')),
           D({ width: 8, radix: 'bin' }, o('03'), o('08')), D({ width: 8, radix: 'ascii' }, o('41'), o('43')), D({ width: 8, radix: 'oct' }, o('00'), o('09')),
@@ -10068,8 +10070,10 @@ def review_1123(browser, build):
       const d = Object.assign({}, v.M.src, { config: Object.assign({}, v.M.src.config, { gapIdle: 2, gapKeep: 0 }),
         sva: Object.assign({}, v.M.src.sva, { exprs: [{ expr: 'PSEL && PENABLE', row: false, gap: true }] }) });
       const tx = t => [...t.matchAll(/<text[^>]*>([^<]*)<\\/text>/g)].map(m => m[1]).filter(q => q.startsWith('+'));
-      const o = {}; for (const [a, b] of [[50000, 150000], [30000, 180000]]) { WaveLens.WaveSVG.toString(d, { from: a, to: b }); await wait(700);
-        o[a / 1000] = [tx(WaveLens.WaveSVG.toString(d, { from: a, to: b })), tx(v.toSVG({ from: a, to: b }))]; }
+      // (at one width: a gap's text the one before leaves no room for is left out, review 2026-12-02 D-14)
+      const width = Math.max(640, v.root.clientWidth), o = {};
+      for (const [a, b] of [[50000, 150000], [30000, 180000]]) { WaveLens.WaveSVG.toString(d, { from: a, to: b, width }); await wait(700);
+        o[a / 1000] = [tx(WaveLens.WaveSVG.toString(d, { from: a, to: b, width })), tx(v.toSVG({ from: a, to: b }))]; }
       await x.setList([]); v.setGaps(null); return o; })()""" % pre)
     check(all(a == b and a for a, b in r.values()), f'a static figure of a window with ✂: the viewer\'s gaps there {r}')
     # B-16: a match in a gap: said; B-17: WaveDrom of a cut that starts with a gap: the clock a p
@@ -11100,6 +11104,61 @@ def guides_index(page):
     nums = [n for n, _ in x['cards']]
     check(nums == list(range(1, len(nums) + 1)) and len(nums) >= 16 and not missing,
           f'guides index: the cards numbered in order, each to a guide there {nums} {missing}')
+    guides_index_visit(page)
+
+
+# the cards built and set up: ks those named (scrolled to), none: the ones built by now (the page left where it is); then the
+# heading of the page's #anchor, where it is on the screen
+GI_READY = """(async ks => { const sl = t => new Promise(r => setTimeout(r, t * %s));
+  for (const k of ks || []) { const el = document.getElementById('demo-' + k); el.scrollIntoView();
+    for (let i = 0; i < 200 && !el.featureReady; i++) await sl(50); await el.featureReady; }
+  for (let n = 0; n < 3 && !ks; n++) { await sl(300);
+    for (const el of document.querySelectorAll('[data-demo][data-wave]')) { for (let i = 0; i < 200 && !el.featureReady; i++) await sl(50);
+      await el.featureReady; } }
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const h = location.hash && document.getElementById(location.hash.slice(1));
+  return [h ? Math.round(h.getBoundingClientRect().top) : null, [...document.querySelectorAll('[data-demo][data-wave]')].map(e => e.dataset.demo)]; })"""
+
+
+def guides_index_visit(page):
+    """T-10 of the review of 2026-12-02: the site's cards keep nothing of a visit. A reload sets each up once (B-16: the
+    markers and the span of "marks" were added again, 2 → 4), a visitor's marker and the whole run of the gaps' button are
+    gone after it and the button says what is shown (B-17); a chip's #anchor, the page opened at it or the chip clicked,
+    leaves its heading at the top while the cards over it are built and grow (B-18: 600 px short)."""
+    ready = GI_READY % SCALE
+    page.evaluate(ready, ['bus', 'gaps', 'marks'])
+    was = page.evaluate("""(async () => { const b = document.getElementById('demo-bus').waveView, g = document.getElementById('demo-gaps').waveView;
+      await b.run([{ op: 'marker', t: 1000000, label: 'mine' }]);
+      const btn = document.getElementById('gaps-btn'); if (btn.textContent === 'Show the whole run') btn.click();
+      let gv = true; for (let i = 0; i < 100 && gv; i++) { await new Promise(r => setTimeout(r, 50)); gv = !!(await g.run([{ op: 'gaps' }]))[0].gaps.gapView; }
+      return [b.umarks.length, gv, btn.textContent]; })()""")
+    check(was == [1, False, 'Cut the idle time again'], f'guides index visit: a marker put on "bus", the gaps\' button shows the whole run {was}')
+    page.reload()
+    page.wait_for_load_state('networkidle')
+    page.evaluate(ready, ['bus', 'gaps', 'marks'])
+    page.evaluate(f'new Promise(r => setTimeout(r, {int(300 * SCALE)}))')   # (the line and the button: after the cut)
+    y = page.evaluate("""(async () => { const v = k => document.getElementById('demo-' + k).waveView, [g] = await v('gaps').run([{ op: 'gaps' }]);
+      return { marks: [v('marks').umarks.length, v('marks').spans.length, v('marks').bookmarks().length], bus: v('bus').umarks.length,
+        gaps: [!!g.gaps.gapView, g.cut ? g.cut.gaps : 0, document.getElementById('gaps-btn').textContent, document.getElementById('gaps-said').textContent] }; })()""")
+    check(y['marks'] == [2, 1, 9], f'guides index reload: "marks" set up once — two markers, a span, nine bookmarks, not added again (B-16) {y["marks"]}')
+    check(y['bus'] == 0, f'guides index reload: the visitor\'s marker on "bus" gone, the card as set up (B-17) {y["bus"]}')
+    check(y['gaps'][:3] == [True, 2, 'Show the whole run'] and y['gaps'][3].startswith('2 cuts'),
+          f'guides index reload: "gaps" cut again, its button and line say so (B-17) {y["gaps"]}')
+    url = page.url.split('#')[0]
+    p2 = page.context.browser.new_page(viewport=page.viewport_size)   # (a page of its own: browser.new_page's context takes no second)
+    try:
+        p2.goto(url + '#find')
+        p2.wait_for_load_state('networkidle')
+        top, built = p2.evaluate(ready, None)
+        check(top is not None and 30 <= top <= 140 and 'marks' in built,
+              f'guides index #find: the page opened at the chip\'s anchor, its heading at the top ({top} px) after the cards around it are built {built} (B-18)')
+        p2.evaluate('scrollTo(0, 0)')
+        p2.locator('.chips a[href="#gaps"]').click()
+        top, built = p2.evaluate(ready, None)
+        check(top is not None and 30 <= top <= 140 and 'expr' in built,
+              f'guides index chip "Gaps": its heading at the top ({top} px) after the cards over it are built {built} (B-18)')
+    finally:
+        p2.close()
 
 
 def conformance(page):
@@ -12962,7 +13021,7 @@ def dump_picker(browser, build):
 # the least number of checks each review script prints (review 2026-12-01 T-05: a script that lost a section, or a page that no
 # longer opens, still passed with one ok); raised with the checks a script gains
 REVIEW_MIN = {'review_1128_big.py': 46, 'review_1128_lazy.py': 62, 'review_1128_window.py': 25, 'review_1128_window2.py': 2,
-              'review_1201_pane.py': 69, 'review_1201_rest.py': 155}
+              'review_1201_pane.py': 69, 'review_1201_rest.py': 155, 'review_1202_measures.py': 57}
 # the scripts whose open findings stay in the gate as known (XFAIL, their id said; the report lists them): a fixed one not taken out
 # of the script's KNOWN (XPASS) still fails
 REVIEW_KNOWN = {'review_1201_pane.py', 'review_1201_rest.py'}
@@ -13011,6 +13070,8 @@ SECTIONS = {   # section: what it checks (smoke.py --list)
                    'Add / Hide / Window, its keys, ⟳, Picked, 6000 in a module',
     'review_rest': 'the review of 2026-12-01 (tests/review_1201_rest.py): the panel, Only and Picked against compare, runs, the state, marks, the find, '
                    'two windows, the commands (modules, rows, a signal set as an object) on a page and its file, the MCP live',
+    'review_measures': 'the review of 2026-12-02 (tests/review_1202_measures.py): the measures on the expressions against the dump — counts '
+                       '(start, end], x / z, buses, strings, the ⟷ button, the line, the lane, the static SVG, the state, a large dump, compare B',
     'pageshot': 'tools/pageshot.py: a PNG per view and theme of a page in a headless Chromium, the manifest, a view by key, a view not there',
     'markup': 'markup on the waves: a bookmark lifted under its signal, its label by the circle, {dt} / {cycles} in arrow labels, spans; the SVG the same',
     'bookmark_view': 'going to a bookmark: the rows scrolled as when it was made, its time bookmarkLeft from the left (1–9, ]m, Markers…, the command)',
@@ -13385,6 +13446,7 @@ def main():
         run('review_window', review_script, b, build, 'review_1128_window.py', 'review_1128_window2.py')
         run('review_pane', review_script, b, build, 'review_1201_pane.py')
         run('review_rest', review_script, b, build, 'review_1201_rest.py')
+        run('review_measures', review_script, b, build, 'review_1202_measures.py')
         if 'browsers' in ONLY:   # (asked only: make browsers; Firefox and WebKit are not what the gate installs)
             run('browsers', review_script, b, build, 'other_browsers.py')
         run('readers', readers, b, build)

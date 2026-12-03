@@ -5,6 +5,33 @@ published as one commit of the public branch `master` tagged `vMAJOR.MINOR`; the
 into a report; `make unit` checks that they agree with the top entry here (DEVELOPMENT.md § Versions). The tags of
 0.1–0.8 were put on the commits that ended those stages, after the fact.
 
+## 0.74 — 3 December 2026
+
+The review of 2026-12-02 (the last week's features, the measures first) fixed: 18 bugs, the API / MCP items, the docs and
+their pictures, the tests (docs/reviews/review-2026-12-02-global).
+
+- The measures: a live page's measures reach an agent in ns (`view_edit`), as everything else; a bus counted through x / z
+  values counts every change; a count with a line break is refused in words (a state holding one keeps the other
+  expressions); a large dump's counted signal is read before the command answers, and one too busy to read whole says why
+  (`count_error`, `⚠ count:`), not "?" for good — two such counts each in turn; compared with B shown, a signal B has not
+  got is said, not counted as 0; the mean keeps its fraction (`12.5 ps`); a string, a real or a data row counts its changes;
+  **ƒ row** off turns a measure off; a kept count that no longer resolves lets the rest change; the markers, Δ and bookmarks on
+  a row ƒ follow its text; a last match that holds at the dump's end is drawn but left out of the numbers; arrows too short
+  to draw are said in the lane; Highlight dims the arrows with their row; a mark's label goes under a lane of arrows.
+- `wave_find` measured: a stretch the window cuts is listed, left out of the numbers and named (`measures.cut`); its pages go
+  by `measures_next_from` (a stretch never split); past the engine's million matches `measures.truncated`; `measure` /
+  `count` with `signal` refused; a select counted is named with its bits.
+- The commands: a row ƒ (`ƒ <text>`) is a signal of `select`, `hide`, `paint`, `marker`, `bookmark`; `rows` leaves out a
+  plugin's rows (a bus decoder's ports were "modules"); `limit`, `offset` and `own` of a wrong kind are refused (page, file
+  and MCP); a list of names and signal sets together; `view_get`'s `scope` without `rows` refused; the MCP refuses `sva_bin`
+  from an agent (the program it runs is its own). The file's twin counts by the dump's path and refuses `0` as the page does.
+- The site's cards: a reload keeps no visitor's change and adds no marker twice, the Gaps button says what is shown, a chip
+  lands on its card. The tools take the newer of the built and the committed `sva` CLI.
+- A data value in hex ("0x40") between the two cursors changes by its difference (`+0x10`), not "+0"; the static SVG leaves
+  out a gap's text the one before leaves no room for, as the page does; a long toast no longer covers the title.
+- Docs: the measures in the README and the guides, the bar as it is (File ▾, the strip), `exprs`' keys, the count's lookup
+  and its x / z rule, the MCP's arguments; the pictures made again.
+
 ## 0.73 — 1 December 2026
 
 Measures on the expressions (roadmap 8, its first part): an arrow over an expression's row from match to match, or over

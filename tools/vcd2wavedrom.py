@@ -25,8 +25,9 @@ Config file (--config cfg.json): every option can be a key (dashes or underscore
   panel), "bind" [{"assert": "a_req_ack", "scope": "tb.dut"}] or ["a_req_ack@tb.dut"] (evaluated over the dump with
   sva eval; the page opens with them bound): the WaveJSON extension "sva" (tools/svabuild.py, docs/USAGE.md "Assertions").
   "exprs" ["PSEL && !PREADY", "@(posedge PCLK) $rose(req)", {"expr": "…", "scope": "tb.dut", "label", "color", "on", "row",
-  "mark", "gap"}] expressions of the signals, on the page's list of expressions: marked on the waves, each a row "ƒ expressions"
-  unless "row": false (valued in the page: names from the scope up, or full paths).
+  "mark", "gap", "measure", "count"}] expressions of the signals, on the page's list of expressions: marked on the waves, each a row
+  "ƒ expressions" unless "row": false (valued in the page: names from the scope up, or full paths); "measure" "next" (arrows from
+  match to match) or "each" (over each match), "count" "clk", "clk:fall" or {"signal", "edge"} (the edges of a signal in each arrow).
   Clock-sampled buses get "width" and, when their labels do not read back as values (bin signed oct ascii, x digits),
   "raw": the hex value of each label (the page's assertions sample them); "'b" and the bits when hex would lose some.
   Per-signal settings: show (false: left out), alias (displayed name), radix (auto hex dec signed bin oct ascii),
@@ -1458,6 +1459,14 @@ def expr_lint(doc, a, at):
             like = [f for f, it in rows if (it.get('abs') or it.get('path') or f).endswith('.' + ps[-1]) or f == ps[-1]]
             out.append(Lint(f'expr-name-missing: {at}exprs[{i}]: "{n}" is no signal of the view: its row stays empty'
                             + (f' (a row, or a path from the scope or the top: {" or ".join(like[:3])})' if like else ''), name=n, rows=like[:3]))
+        # its count ("clk", "clk:fall" or {"signal", "edge"}): as sva.js countRow, from the scope up, else a name or a path's end
+        c = x.get('count')
+        c = c.get('signal') if isinstance(c, dict) else re.sub(r'\s*:\s*(rise|fall|edge|change)\s*$', '', c) if isinstance(c, str) else None
+        c = str(c or '').strip()
+        ends = lambda it, f: it['name'] == c or any(p.endswith('.' + c) for p in (f, it.get('abs'), it.get('path')) if p)
+        if c and not (found(x, c) or any(ends(it, f) for f, it in rows)):
+            out.append(Lint(f'expr-name-missing: {at}exprs[{i}].count: "{c}" is no signal of the view: its arrows are drawn with no count',
+                            name=c))
     if sva.get('exprs') and getattr(a, 'no_engine', False):
         out.append(f'exprs-no-engine: {at}exprs: the page has no assertion engine (--no-sva, "sva": false): the expressions are left out')
     return out

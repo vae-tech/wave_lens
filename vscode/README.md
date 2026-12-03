@@ -1,8 +1,8 @@
 # WaveLens — waves in VS Code
 
 A VCD or FST dump in a tab with the WaveLens viewer: zoom, cursors, find, the Modules panel, bus
-transactions, assertions (SVA) checked in the page, bookmarks, compare with a second dump — and an AI agent's live
-link (`tools/wavemcp.py`).
+transactions, assertions (SVA) checked in the page, expressions marked and measured (from match to match, a clock's
+edges counted), bookmarks, compare with a second dump — and an AI agent's live link (`tools/wavemcp.py`).
 
 Made for **Remote-SSH and WSL**: the extension runs on the machine that has the dumps (it is a *workspace* extension),
 the tab on yours. Nothing else is needed on the host: the extension carries the viewer and a static `sva` program (an FST

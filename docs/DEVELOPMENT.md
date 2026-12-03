@@ -13,7 +13,8 @@ wavelens/                     what a page needs, nothing else
                               answers made of the File), paint.js (the two painters
                               and what they draw), bar.js (the bar: Bar, tooltips, help), names.js (the names column Names, the lists Notes), view.js (WaveView), menu.js (its menus), look.js (what it keeps in this browser, gaps, cycles, where the bar's groups go), arrange.js (arranging the bar: the mode, the drag, the dialog), warp.js (the gaps on the waves: time ↔ screen, its frame and painting), edit.js (the
                               viewer's commands view.run, your groups and markers, undo, Save page, the live link),
-                              diff.js (a second dump compared: bands, A / B / overlay), modules.js (the Modules panel and Only), fsm.js (the
+                              diff.js (a second dump compared: bands, A / B / overlay), modules.js (the Modules panel and Only), detach.js
+                              (the waves in a window of their own, its time and cursor following), fsm.js (the
                               state machines panel and its layer), runs.js (the runs kept: the Runs panel and its Compare / Open modes, ]r [r; its
                               host is VS Code's), log.js (the log under the viewer), svg.js
                               (WaveSVG), boot.js (themes, configure, upgrade, exports): one scope, in this order
@@ -127,9 +128,9 @@ make smoke                  # tests/smoke.py: every page in light and dark, chec
 make smoke ONLY=find,sva_bind   # some sections (python3 tests/smoke.py --list: with each one's last time, BUILD/smoke/times.json); STRICT=1: a skip fails
 make browsers               # wavelens/viewer.html in Firefox and WebKit (tests/other_browsers.py, smoke's section browsers, asked only; not in make check): a browser not installed is skipped (python3 -m playwright install firefox webkit; WebKit's libraries: sudo python3 -m playwright install-deps webkit)
 make shots                  # tests/shots.py: docs/img/*.png, dark theme, and tests/visual/*.png (--set visual: white, 420 px, an FSM's details, a scale of 2) (after make examples; ~20 s, see below)
-make shots-check            # both into BUILD/img and BUILD/visual, compared with the committed ones by tests/pngdiff.py: a picture that changed (more than 48 pixels by more than 32 of 255 from the pixel there and the 8 around it: text a pixel off is the same) or one made and not committed fails, its difference in BUILD/*/diff
+make shots-check            # both into BUILD/img and BUILD/visual, compared with the committed ones by tests/pngdiff.py: a picture that changed (more than 2 pixels by more than 32 of 255 from the pixel there and the 8 around it: text a pixel off is the same) or one made and not committed fails, its difference in BUILD/*/diff
 make guide-shots            # tests/guide_shots.py: docs/guides/img/*.png (after make examples; ONLY=gaps,sva: those guides)
-make guide-shots-check      # the same into BUILD/guide-img, compared with docs/guides/img by tests/pngdiff.py (vscode-fsm.png made by hand: skipped; ONLY=: those guides' only); in make check (review 2026-11-28 T-14: twelve went stale unseen)
+make guide-shots-check      # the same into BUILD/guide-img, compared with docs/guides/img by tests/pngdiff.py, at most 6 pixels moved (vscode-fsm.png made by hand: skipped; ONLY=: those guides' only); in make check (review 2026-11-28 T-14: twelve went stale unseen)
 make vsix                   # tools/mkvsix.py: BUILD/wavelens.vsix, its copy wavelens-<version>.vsix (the extension, the viewer, the static sva); make check builds it
 make vscode-e2e             # tests/vscode_e2e.py: the extension in a real VS Code (INSTALLED: python3 tests/vscode_e2e.py --installed)
 make sva-build              # the SVA engine (needs cargo + the wasm32 target): the sva CLI, wavelens/sva.wasm.js, wavelens/fst.wasm.js
@@ -159,7 +160,8 @@ DLLs only) is committed beside it, built by the same `make dist` (`dist-windows`
 package for VS Code on Windows, on Linux, over Remote-SSH / WSL; the extension runs the one of its host). One time:
 `rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu` and, for Windows, `sudo apt install mingw-w64` (without
 sudo: `make mingw-local` unpacks Ubuntu's packages into `~/.local/mingw-w64`, where `make` finds it). The tools take the CLI from `--sva-bin`, else `$WAVELENS_SVA`, else `out/sva-target/release/sva`
-(`make sva-build`), else `bin/<os>-x86_64/`, else `sva` on PATH. `make unit` gives them the CLI of its `BUILD` when
+(`make sva-build`) and `bin/<os>-x86_64/`, the newer of the two first (a build left from an older checkout does not win over the
+committed CLI), else `sva` on PATH. `make unit` gives them the CLI of its `BUILD` when
 that is built, and `make check` builds it first: an older `out/` build would test stale code.
 
 `make check` is the gate for every change. `make smoke` opens `docs/index.html`, `tests/conformance.html`, `docs/axi4.html`, `docs/guides/index.html`, every built

@@ -11,8 +11,8 @@ mkhtml.py moves "files" and "notes" of every view into window.SVA (once per page
 and draws the bindings. Parse errors do not stop the build: they are printed and the page shows them. report() is the
 page's printable "Assertions" section: the bindings evaluated over the whole dump, `sva report --html`.
 
-The CLI: --sva-bin, else $WAVELENS_SVA, else the Makefile's build (out/sva-target/release/sva), else the prebuilt one of
-the repository (bin/linux-x86_64/sva, bin/windows-x86_64/sva.exe: make dist), else
+The CLI: --sva-bin, else $WAVELENS_SVA, else the Makefile's build (out/sva-target/release/sva) and the prebuilt one of
+the repository (bin/linux-x86_64/sva, bin/windows-x86_64/sva.exe: make dist), the newer of the two first, else
 `sva` on PATH.
 Without it the sources go into the page unparsed and the page parses and evaluates them (WebAssembly).
 
@@ -42,7 +42,12 @@ def find_bin(explicit=None):
         if not ok(explicit):
             raise WaveError(f'svabuild: no sva binary at {explicit}')
         return os.path.expanduser(explicit)
-    return next((os.path.expanduser(c) for c in (os.environ.get('WAVELENS_SVA'), BUILD_BIN, dist_bin(), shutil.which('sva')) if ok(c)), None)
+    # the build's own before bin/ only when it is the newer: one left from an older checkout (a version later, sva/ unchanged)
+    # said the old version in every report (review 2026-12-02 A-10)
+    built, dist = BUILD_BIN, dist_bin()
+    if ok(built) and ok(dist) and os.path.getmtime(built) < os.path.getmtime(dist):
+        built, dist = dist, built
+    return next((os.path.expanduser(c) for c in (os.environ.get('WAVELENS_SVA'), built, dist, shutil.which('sva')) if ok(c)), None)
 
 
 def bind_list(items):

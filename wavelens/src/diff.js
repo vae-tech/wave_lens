@@ -149,7 +149,7 @@ function cmpDocShow(M) {
     if (r.type !== 'sig' || !r.tr) continue;
     const p = cmpPath(r), x = c.signals[p], b = x && x.spans.length && !x.other ? by.get(x.b || p) : null;
     if (b) { x.row = b; if (c.show === 'b') { r.tr = b.tr; got.add(r); } }
-    else if (c.show === 'b' && ((x && x.other) || c.missing.includes(p))) { r.tr = []; got.add(r); }
+    else if (c.show === 'b' && ((x && x.other) || c.missing.includes(p))) { r.tr = []; r.notInB = c.name || 'B'; got.add(r); }
   }
   if (got.size) rowsMade(M, got);
   return c.show;
@@ -383,8 +383,9 @@ Object.assign(WaveView.prototype, {
     for (const [a, x] of c.rows) {
       if (!x.row && !x.missing && !x.omitted && !x.other) continue;
       // a large dump's row held in part: its part and summary go with its changes (B's rows are whole)
-      if (on) { x.atr = a.tr; x.apart = a.part; x.asum = a.sum; a.tr = x.row ? x.row.tr : []; a.part = null; a.sum = null; }
-      else { a.tr = x.atr; a.part = x.apart || null; a.sum = x.asum || null; }
+      if (on) { x.atr = a.tr; x.apart = a.part; x.asum = a.sum; a.tr = x.row ? x.row.tr : []; a.part = null; a.sum = null;
+        if (!x.row) a.notInB = x.omitted ? `${c.name} (not read)` : c.name; }   // (the expressions say so, not 0: review 2026-12-02 B-08)
+      else { a.tr = x.atr; a.part = x.apart || null; a.sum = x.asum || null; delete a.notInB; }
       a.an = null; got.add(a);   // (its bits, its copies and the rises read through to its changes: riseTimes)
     }
     rowsMade(this.M, got);

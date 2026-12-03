@@ -429,7 +429,8 @@ class Model:
                     width = int(w) if w else (1 if not text and all(re.fullmatch(r'[01xz]', str(v), re.I) for _, v in tv) else 8)
                 else:
                     width = int(w) if w > 1 else 1
-                sig = {'type': 'sig', 'name': name, 'full': full, 'anc': anc, 'width': width, 'kind': it.get('kind'), 'path': it.get('path')}
+                sig = {'type': 'sig', 'name': name, 'full': full, 'anc': anc, 'width': width, 'kind': it.get('kind'), 'path': it.get('path'),
+                       'abs': it.get('abs')}
                 fields = it.get('fields')
                 if isinstance(fields, list) and fields and width > 1:   # a packed struct: a group of its fields
                     g = {'type': 'group', 'name': name, 'id': len(self.groups), 'anc': anc, 'depth': depth, 'path': full, 'full': full, 'kind': 'struct',
@@ -507,7 +508,19 @@ class Model:
         """view pickRows: a full path, a name, the end of a path, a * pattern -> rows (common.pick); nothing found or ambiguous:
         an error."""
         if isinstance(spec, dict):   # a signal set: {exact} or {scope, own, pattern, width} (M-05)
+            if spec.get('own') is not None and not isinstance(spec['own'], bool):
+                fail(f'a signal set: own is true or false, not {json.dumps(spec["own"])}')
             return self.pick_set(state, spec, groups, one, scopes)
+        if isinstance(spec, list) and any(isinstance(x, dict) for x in spec):   # names and sets together, each once (2026-12-02 M-10)
+            out, seen = [], set()
+            for x in spec:
+                for r in self.pick(state, x, groups, False, scopes):
+                    if id(r) not in seen:
+                        seen.add(id(r))
+                        out.append(r)
+            if one and len(out) != 1:
+                fail(f'one signal, not {len(out)} ({", ".join(r["full"] for r in out[:4])})')
+            return out
         items = prefixes(spec)
         what = 'module' if scopes else 'signal or module' if groups else 'signal'
         if not items:
@@ -522,6 +535,10 @@ class Model:
                 hit = [r for r in pool if rx.match(r['full'])]
             else:   # the one rule of common.pick (wavemcp.py, vcd2wavedrom.py the same): full, name, tail, longer path, bit, nearest top
                 hit = pick(pool, s, full=lambda r: r['full'], name=lambda r: r['name'], bit=bit)[0]
+            if not hit and not scopes and s.startswith('ƒ '):   # an expression's row ƒ by its whole name (review 2026-12-02 M-05)
+                xs = [expr_norm(x) for x in state.get('exprs') or []]
+                if any(x['row'] and 'ƒ ' + x['text'] == s for x in xs):
+                    hit = [{'type': 'sig', 'name': s, 'full': s, 'path': s, 'anc': [], 'width': 1, 'fx': True}]
             if not hit:
                 low = s.lower().replace('*', '')
                 near = [r['full'] for r in pool if low and low in r['name'].lower()][:5]
@@ -905,15 +922,24 @@ def mark_gone(ms, mid):
             m['dto'] -= 1
 
 
+def page_args(a, op, n=200):
+    """edit.js pageArgs: limit (a whole number, 1 or more; default n) and offset (0 or more) of a listing, else an error (M-10)."""
+    for k, lo in (('limit', 1), ('offset', 0)):
+        x = a.get(k)
+        if x is not None and (isinstance(x, bool) or not isinstance(x, int) or x < lo):
+            fail(f'{op}: {k} is a whole number, {lo} or more, not {json.dumps(x)}')
+    return a.get('offset') or 0, a.get('limit') or n
+
+
 def count_norm(c):
     """sva.js countNorm: "clk", "clk:fall" or {signal, edge} -> {signal, edge (None: rise of a bit, change of a bus)}, or None."""
     if c is None or c is False or c == '':
         return None
     if isinstance(c, str):
-        m = re.fullmatch(r'\s*(.*?)\s*(?::\s*(rise|fall|edge|change))?\s*', c)
-        return {'signal': m.group(1), 'edge': m.group(2)} if m.group(1) else None
-    if isinstance(c, dict) and c.get('signal'):
-        return {'signal': str(c['signal']).strip(), 'edge': c.get('edge') if c.get('edge') in COUNT_EDGES else None}
+        m = re.fullmatch(r'\s*([^\n]*?)\s*(?::\s*(rise|fall|edge|change))?\s*', c)   # (a line break: none, review 2026-12-02 B-05)
+        return {'signal': m.group(1), 'edge': m.group(2)} if m and m.group(1) else None
+    if isinstance(c, dict) and isinstance(c.get('signal'), str) and c['signal'].strip() and '\n' not in c['signal']:
+        return {'signal': c['signal'].strip(), 'edge': c.get('edge') if c.get('edge') in COUNT_EDGES else None}
     return None
 
 
@@ -926,7 +952,7 @@ def expr_norm(x):
     o = {'expr': x} if isinstance(x, str) else x if isinstance(x, dict) else {}
     return {'text': expr_text(o.get('expr') if o.get('expr') is not None else o.get('text')), 'scope': o.get('scope') or '',
             'label': str(o['label']) if o.get('label') is not None else '', 'color': o.get('color') or None, 'on': o.get('on') is not False,
-            'row': o.get('row') is not False, 'mark': o['mark'] if o.get('mark') in EXPR_MARKS else 'band', 'gap': bool(o.get('gap')),
+            'row': o.get('row') is not False or bool(measure_norm(o.get('measure'))), 'mark': o['mark'] if o.get('mark') in EXPR_MARKS else 'band', 'gap': bool(o.get('gap')),
             'measure': measure_norm(o.get('measure')), 'count': count_norm(o.get('count'))}
 
 
@@ -1429,17 +1455,17 @@ class Editor:
             fail('expr: gap (the waves cut to its matches) or follow (the gaps by its changes), not both')
         if a.get('follow') and a.get('row') is False:
             fail('expr: follow draws its row: not with row false')
-        if a.get('measure') not in (None, False) and not measure_norm(a['measure']):
+        if a.get('measure') is not None and a.get('measure') is not False and not measure_norm(a['measure']):   # (0 too: M-03)
             fail(f'expr: measure is {" or ".join(MEASURE_KINDS)} (null: none), not {json.dumps(a["measure"])}')
         if a.get('measure') and a.get('row') is False:
             fail('expr: measure draws its arrows over its row: not with row false')
         count = count_norm(a['count']) if 'count' in a else was.get('count') if was else None
-        if a.get('count') not in (None, False, '') and not count:
+        if a.get('count') is not None and a.get('count') is not False and a.get('count') != '' and not count:   # (0 too: M-03)
             fail(f'expr: count is a signal ("clk", "clk:fall") or {{signal, edge}}, not {json.dumps(a["count"])}')
         if isinstance(a.get('count'), dict) and a['count'].get('edge') is not None and a['count']['edge'] not in COUNT_EDGES:
             fail(f'expr: count\'s edge is {", ".join(COUNT_EDGES)}, not {json.dumps(a["count"]["edge"])}')
         scope = expr_text(a['scope']) if 'scope' in a else was['scope'] if was else ''
-        if count and 'count' in a:
+        if count and ('count' in a or not was or scope != was['scope']):   # given, or its scope changed (the page's rule: M-03, B-13)
             self.count_ok(scope, count)
         same = [i for i, y in enumerate(xs) if y is not was and y['text'] == text]   # any scope: its row ƒ is by the text (B-22)
         if same:
@@ -1462,6 +1488,8 @@ class Editor:
             x['count'] = count
         if x.get('measure') and 'row' not in a:   # its arrows are over its row
             x['row'] = True
+        if a.get('row') is False and x.get('measure'):   # and off with it (review 2026-12-02 B-12)
+            x['measure'] = None
         if a.get('radix') is not None and not (a['radix'] in RADIX or re.fullmatch(r's?q\d{1,3}', str(a['radix']))):
             fail(f'radix: one of {", ".join(RADIX)}, q8, sq15 …, not {json.dumps(a["radix"])}')
         if ('radix' in a or 'analog' in a) and not x['row']:
@@ -1497,8 +1525,9 @@ class Editor:
     def count_ok(self, scope, count):
         """sva.js countRow and countEdge on the page's signals: from the expression's module up, else a name or the end of a path
         (of several the one nearest the top); a bus counts its changes only."""
-        n, sigs = count["signal"], [r for r in self.m.sigs() if not r.get("dup")]
-        paths = lambda r: [p for p in (r['full'], r.get('path')) if p]
+        n, sigs = count["signal"], self.m.sigs() + self.m.dup_rows(self.st)
+        # a copy (data#2, a slice) by its own name only; a row by its name in the page, its path and its path in the dump (M-02)
+        paths = lambda r: [r['full']] if r.get('dup') else [p for p in (r['full'], r.get('path'), r.get('abs')) if p]
         hit, s = [], scope or ''
         while True:
             hit = [r for r in sigs if (s + '.' + n if s else n) in paths(r)]
@@ -1506,7 +1535,7 @@ class Editor:
                 break
             s = s.rsplit('.', 1)[0] if '.' in s else ''
         if not hit:
-            hit = [r for r in sigs if r['name'] == n or any(p.endswith('.' + n) for p in paths(r))]
+            hit = [r for r in sigs if (r['name'] == n and not r.get('dup')) or any(p.endswith('.' + n) for p in paths(r))]
             if len(hit) > 1:
                 top = min(r['full'].count('.') for r in hit)
                 hit = [r for r in hit if r['full'].count('.') == top]
@@ -1515,8 +1544,10 @@ class Editor:
         if len({r['full'] for r in hit}) > 1:
             fail(f'expr: count: "{n}" is more than one signal: {", ".join(r["full"] for r in hit[:4])} — give more of its path')
         w = hit[0].get('width') or 1
-        if w > 1 and (count['edge'] or 'change') != 'change':
+        if count['edge'] not in (None, 'change') and w > 1:
             fail(f'expr: count: {hit[0]["name"]} is a bus ({w} bits): it counts its changes (change), not {count["edge"]}')
+        if count['edge'] not in (None, 'change') and hit[0].get('kind') in ('string', 'real'):   # values, not a bit (B-11)
+            fail(f'expr: count: {hit[0]["name"]} holds values, not a bit: it counts its changes (change), not {count["edge"]}')
 
     def follow_set(self, keep, rename=None, add=None):
         """The gaps' signals (gapSignals) of the expressions' rows ƒ: those keep() says stay, renamed, one added (the gaps on,
@@ -2614,6 +2645,8 @@ class Editor:
             fail(f'kind: {", ".join(ROW_KINDS)}, not {json.dumps(kind)}')
         if sort is not None and sort not in ROW_SORTS:
             fail(f'sort: {", ".join(ROW_SORTS)}, not {json.dumps(sort)}')
+        if a.get('own') is not None and not isinstance(a['own'], bool):
+            fail(f'rows: own is true or false, not {json.dumps(a["own"])}')
         g = None
         if a.get('scope') is not None:
             gs = self.m.pick(self.st, a['scope'], scopes=True)
@@ -2651,7 +2684,7 @@ class Editor:
             except (TypeError, ValueError):
                 return d
             return int(f) if finite(f) and f else d
-        off, n = max(0, num(a.get('offset'), 0)), max(1, num(a.get('limit'), 200) or 200)
+        off, n = page_args(a, 'rows')
         out = {'total': len(rows), 'rows': rows[off:off + n]}
         if a.get('view'):
             out['in_view'] = sum(1 for s in states if s == 'in')
@@ -2694,6 +2727,7 @@ class Editor:
         submodules, sort) and what it lists; pick, add and go are the live page's (its picked are no state)."""
         if not self.m.doc:
             fail('modules: the page\'s modules are needed (a page, not a state alone)')
+        page_args(a, 'modules')   # (checked whether the panel is open or not, as the page)
         if not self.m.scopes():
             fail('no modules on these waves')
         sets = [k for k in MOD_SETS if a.get(k) is not None]
@@ -2757,7 +2791,7 @@ class Editor:
             except (TypeError, ValueError):
                 return d
             return int(f) if finite(f) and f else d
-        off, lim = max(0, num(a.get('offset'), 0)), max(1, num(a.get('limit'), 200))
+        off, lim = page_args(a, 'modules')
         out = {'open': True, 'module': node['g']['path'] if node else None, 'kind': (node['g'].get('kind') or 'module') if node else None,
                'own': node['own'] if node else 0, 'all': node['all'] if node else 0, 'filter': k.get('filter') or '',
                'submodules': bool(k.get('submodules')), 'sort': k.get('sort') or 'decl', 'only': only, 'tree': {'modules': n},

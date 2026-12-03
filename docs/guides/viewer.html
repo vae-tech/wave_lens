@@ -38,18 +38,20 @@
     <a href="wavedrom.html">WaveDrom</a>.</li>
 </ul>
 <figure><img src="img/viewer-open-empty.png" alt="wavelens/viewer.html before a dump: an empty viewer with a 'drop a VCD here' row" loading="lazy">
-  <figcaption><b>wavelens/viewer.html, empty.</b> One viewer and a line of help; drop a VCD anywhere on it or use <span class="ui">Open…</span>
-  in the last line of the bar.</figcaption></figure>
+  <figcaption><b>wavelens/viewer.html, empty.</b> One viewer and a line of help; drop a VCD or an FST anywhere on it or take
+  <span class="ui">File ▾ → Open dump…</span> in the bar.</figcaption></figure>
 <p>The VCD is read in the browser: its signals grouped by scope (struct, union and interface scopes marked), with their exact
-  transitions. A large dump is cut to the <code>dumpBudget</code> setting (3 000 000 value changes by default): the scope levels nearest the
+  transitions. One of 64 MB or more (<code>lazyOpen</code>) opens at once with every module and signal, each read when it is shown. A
+  smaller one is read whole, cut to the <code>dumpBudget</code> setting (3 000 000 value changes by default): the scope levels nearest the
   top are kept first (in a level the signals that change least; a clock too busy for it is left out, not the rest), and the toast in the title line says how many signals came in; the find counts the ones left out
-  (<b>no match · 1 not in the page</b>, their names in its tooltip), so a missing signal is not taken for one the simulator did not dump. An FST is binary and is not read in the page: convert
-  it with <code>sva vcd x.fst --out x.vcd</code> (the CLI in <code>bin/</code>, or GTKWave's <code>fst2vcd x.fst &gt; x.vcd</code>), or build a page
-  with <code>make html WAVES=x.fst</code>.</p>
-<figure><img src="img/viewer-open-vcd.png" alt="The APB example's VCD opened in viewer.html: the apb_tb scope as a group, ⟳ next to Open…"
+  (<b>no match · 1 not in the page</b>, their names in its tooltip), so a missing signal is not taken for one the simulator did not dump. An FST
+  is read in a page that has <code>wavelens/fst.wasm.js</code> (<code>wavelens/viewer.html</code>, the project's site), as it is needed, as a
+  large VCD; in a page without it, convert it with <code>sva vcd x.fst --out x.vcd</code> (the CLI in <code>bin/</code>, or GTKWave's
+  <code>fst2vcd x.fst &gt; x.vcd</code>), or build a page with <code>make html WAVES=x.fst</code>.</p>
+<figure><img src="img/viewer-open-vcd.png" alt="The APB example's VCD opened in viewer.html: the apb_tb scope as a group, ⟳ next to File ▾"
   loading="lazy">
   <figcaption><b>A VCD read in the page.</b> The scope <code>apb_tb</code> is a foldable group; <span class="ui">⟳</span> appeared next to
-  <span class="ui">Open…</span>.</figcaption></figure>
+  <span class="ui">File ▾</span>.</figcaption></figure>
 <p><span class="ui">⟳</span> reads the same file again after a new simulation and keeps the view: the window, the cursor, the folding, the
   highlight and the bookmarks. In Chrome and Edge the file is picked through the File System Access API, so ⟳ reads what is on the disk
   now; other browsers ask for the file again. A saved viewer state (<code>.view.json</code>, see <a href="#state">Save and Load</a>)
@@ -64,7 +66,8 @@
   <li><b>The title line</b>: the view's title, short messages (toasts: what a click did, a transfer selected, a dump read), at the right the
     cursor and the width of the view (<code>cursor 5 ns · view 200 ns</code>; with a range or a second cursor also its Δ) and the
     <span class="ui">?</span> button.</li>
-  <li><b>The bar</b>: one line per kind of work, the groups described <a href="#bar">below</a>.</li>
+  <li><b>The bar</b>: one line per kind of work, then the strip over the time axis (the find, the marks, the cursor and the edges), the
+    groups described <a href="#bar">below</a>.</li>
   <li><b>The names column</b>: one row per signal, groups (modules, protocol channels, assertion groups, bus ports) as foldable header
     rows. The ○ mark in front of a name highlights it. Hover a name for its full path.</li>
   <li><b>The value column</b> next to the names: each signal's value at the cursor, in its radix (a long value cut to half the column, its
@@ -82,24 +85,29 @@
   (<kbd>gg</kbd>, <kbd>zM</kbd>, <kbd>yy</kbd>, <kbd>]m</kbd> …) is two keys within a second.</p></div>
 
 <h2 id="bar">The bar, group by group</h2>
-<figure><img src="img/viewer-bar.png" alt="The bar: cursor, view, edges, marks; find, expression, SVA; list, signal, file" loading="lazy">
-  <figcaption><b>The bar of the APB example.</b> Time on the first line, find and the conditions on the second, the rows, the look of
-  the signals and the files on the last. The title line has the filters on the rows, the readout, ↶ ↷, ⚙, the fold and ?.</figcaption></figure>
+<figure><img src="img/viewer-bar.png" alt="The bar: view; expression, SVA; list, prefixes, signal, file; the strip: find, marks, cursor, edges" loading="lazy">
+  <figcaption><b>The bar of the APB example.</b> The view on the first line, the conditions on the second, the rows, the sort prefixes,
+  the look of the signals and the files on the last; under them the strip over the time axis: the find and the marks at the left, the
+  cursor and the edges at the right (<a href="#strip">The strip</a>). The title line has the filters on the rows, the readout, ↶ ↷, ⚙,
+  the fold and ?.</figcaption></figure>
+<p>Every group belongs to a line (time, find, rows); the ones the strip holds (<code>stripGroups</code>, by default the
+  find, the marks, the cursor and the edges) are drawn there instead, and go back to their lines with ⚙ ▾ → <span class="ui">Strip over
+  the axis</span> off.</p>
 <table>
   <tr><th>Group</th><th>What it does</th></tr>
-  <tr><td>cursor</td><td>A time and its unit: Enter puts the cursor there; the span of the window around the cursor (<code>200ns</code>, or
+  <tr><td>cursor (strip)</td><td>A time and its unit: Enter puts the cursor there; the span of the window around the cursor (<code>200ns</code>, or
     a number in the same unit): Enter makes that window. Esc in either puts back what it showed (<a href="#cursor">The cursor</a>).</td></tr>
   <tr><td>view</td><td><span class="ui">−</span> <span class="ui">+</span> zoom out / in, <span class="ui">Fit</span> shows everything;
     <span class="ui">Last</span> the window before the last zoom (<kbd>l</kbd>), <span class="ui">⊙</span> zoom in on the cursor
     (<kbd>c</kbd>), <span class="ui">⇔</span> zoom to the range (else the two cursors), <span class="ui">|◀</span>
     <span class="ui">▶|</span> the start and the end (<kbd>Home</kbd> <kbd>End</kbd>).</td></tr>
-  <tr><td>edges</td><td>◀ and ▶ step to the previous / next edge of the selected signal, of the kind picked between them
+  <tr><td>edges (strip)</td><td>◀ and ▶ step to the previous / next edge of the selected signal, of the kind picked between them
     (<a href="#edges">Edges</a>).</td></tr>
-  <tr><td>marks</td><td><span class="ui">+ Bookmark</span> (<kbd>b</kbd>) and <span class="ui">+ Marker</span> (<kbd>m</kbd>) at the
+  <tr><td>marks (strip)</td><td><span class="ui">+ Bookmark</span> (<kbd>b</kbd>) and <span class="ui">+ Marker</span> (<kbd>m</kbd>) at the
     cursor, ◀ ▶ to the previous / next of them in time, <span class="ui">Marks…</span> their list (<kbd>gm</kbd>).</td></tr>
   <tr><td>go to</td><td>Jump buttons: the page's <code>jumps</code>, or its markers when there are at most six (the exact APB view has
     <span class="ui">→ done 1</span>, <span class="ui">→ error</span> …); a long label is cut, its tip says it whole.</td></tr>
-  <tr><td>find</td><td>The find field with its count at its right end, ‹ ›, <span class="ui">Aa</span> <span class="ui">Full</span>
+  <tr><td>find (strip)</td><td>The find field with its count at its right end, ‹ ›, <span class="ui">Aa</span> <span class="ui">Full</span>
     <span class="ui">.*</span>, <span class="ui">Highlight</span>, <span class="ui">Open</span>, <span class="ui">Mask</span>,
     <span class="ui">Select</span>, <span class="ui">Copy</span>, <span class="ui">Paint ▾</span> (the colour, its hex code,
     <span class="ui">Paint</span>, <span class="ui">Unpaint</span>; <a href="#find">Find</a>).</td></tr>
@@ -111,6 +119,8 @@
   <tr><td>list</td><td><span class="ui">Sort</span> (<a href="#sort">Sorting</a>), <span class="ui">⊞</span> / <span class="ui">⊟</span>
     open / fold every module, <span class="ui">Modules</span> (<a href="modules.html">Modules</a>), <span class="ui">FSMs</span>
     (<a href="types.html#fsms">State names</a>).</td></tr>
+  <tr><td>prefixes</td><td>The sort prefixes, the parts of a name that sorting skips (<code>i_,o_</code>; ⚙ ▾ has the same field), live
+    as you type; a group of its own, to put where you like (<a href="#sort">Sorting</a>).</td></tr>
   <tr><td>signal</td><td>The radix of the selected signal (shift+click a name: of a run of them), <span class="ui">Cycles</span> (the band
     of clock cycles), <span class="ui">Gaps</span> (the waves with the gaps cut out, <kbd>gv</kbd>; idle and keep beside it).</td></tr>
   <tr><td>file</td><td><span class="ui">File ▾</span>: <span class="ui">Open dump…</span>, <span class="ui">Compare with…</span>,
@@ -148,7 +158,7 @@
   <figure><img src="img/viewer-bar-tools.png" alt="The ⚙ menu with Tools in the bar open: Show all, Hide all, a tick for each group" loading="lazy">
     <figcaption><b>⚙ and Tools in the bar.</b> Every group with its tick.</figcaption></figure>
   <figure><img src="img/viewer-bar-file.png" alt="File ▾ open: Open dump, Compare with, Sources, Save view, Load view, Save page, Load assertions" loading="lazy">
-    <figcaption><b>File ▾.</b> The files of the dump and of your view, each with its key.</figcaption></figure>
+    <figcaption><b>File ▾.</b> The files of the dump and of your view; the ones with a key show it.</figcaption></figure>
 </div>
 <figure><img src="img/viewer-bar-compact.png" alt="The bar in its short form, the find's ⋯ open under it" loading="lazy">
   <figcaption><b>The short form.</b> No labels, the find's ⋯ open: its options, Select, Copy, Paint ▾.</figcaption></figure>
@@ -406,9 +416,9 @@
 <figure><img src="img/viewer-highlight-rows.png" alt="PADDR, PWDATA and PRDATA highlighted, the rest dimmed, Highlight: 3 ✕ in the bar" loading="lazy">
   <figcaption><b>Three signals highlighted.</b> The marks filled, the rest dimmed, <span class="ui">Highlight: 3 ✕</span> in the list
   group.</figcaption></figure>
-<figure><img src="img/viewer-highlight.png" alt="The AXI-Lite generated page with u_master and u_slave highlighted" loading="lazy">
-  <figcaption><b>Two instances highlighted.</b> The generated AXI-Lite page: <code>u_master</code> and <code>u_slave</code> in front,
-  the testbench's own signals dimmed.</figcaption></figure>
+<figure><img src="img/viewer-highlight.png" alt="The AXI-Lite generated page with u_master (folded) and u_slave highlighted" loading="lazy">
+  <figcaption><b>Two instances highlighted.</b> The generated AXI-Lite page: <code>u_master</code> (folded) and <code>u_slave</code> in
+  front, the testbench's own signals and its bus port above them dimmed.</figcaption></figure>
 
 <h2 id="find">Find</h2>
 <p>The find field (<kbd>/</kbd> or <kbd>ctrl+F</kbd>) matches the typed letters <b>in order</b> anywhere in a name, as fzf does:
@@ -428,9 +438,10 @@
     colour, radix, Hide, the picture.</li>
   <li><kbd>Esc</kbd> ends the search; the folding from before it comes back, with the way to the match you stepped to kept open.</li>
 </ol>
-<figure><img src="img/viewer-find.png" alt="Fuzzy find 'awvd': AWVALID underlined, the rest dimmed, modules without a match folded" loading="lazy">
-  <figcaption><b>Fuzzy find.</b> <code>awvd</code> on the generated AXI-Lite page: 3 found, the letters underlined in each
-  <code>AWVALID</code>, the rest dimmed.</figcaption></figure>
+<figure><img src="img/viewer-find.png" alt="Fuzzy find 'awvd': 3 found, the testbench's AWVALID underlined, the rest dimmed" loading="lazy">
+  <figcaption><b>Fuzzy find.</b> <code>awvd</code> on the generated AXI-Lite page: 3 found — the <code>AWVALID</code> of the testbench,
+  <code>u_master</code> and <code>u_slave</code>; the first here, <kbd>n</kbd> goes to the next — the letters underlined, the rest
+  dimmed.</figcaption></figure>
 <p>Three toggles change how a word matches, as in grep or VS Code:</p>
 <table>
   <tr><th>Toggle</th><th>Key in the field</th><th>Meaning</th></tr>
@@ -626,8 +637,8 @@
   cursor and window, the assertions and expressions you had; the waves are the page's as they were, the live link to an agent and its token
   are left out. It is the page's edits block that <code>tools/viewedit.py</code> writes, a new revision: what the person then changes
   stays theirs. It is there on a page that is all in itself (<code>make html</code>, <code>mkhtml.py</code>); a page with
-  <code>wavelens.js</code> beside it, or a dump opened in the page (<span class="ui">Open…</span>), keeps its view with
-  <span class="ui">Save</span>. The file carries what you did: your assertion files' text, notes, the search.</p>
+  <code>wavelens.js</code> beside it, or a dump opened in the page (<span class="ui">File ▾ → Open dump…</span>), keeps its view with
+  <span class="ui">Save view…</span>. The file carries what you did: your assertion files' text, notes, the search.</p>
 <h3 id="undo">Undo and redo</h3>
 <p><kbd>ctrl+Z</kbd> (or <span class="ui">↶</span> in the bar's title line, there with the tools folded too) takes back the last change of what you edit in a viewer: bookmarks and
   arrows, markers, spans, your groups, colours, radix, analog and hidden rows, the copies of signals, the buses bit by bit, the highlight, the sort, Only, the FSM layer, the edge style,
@@ -748,7 +759,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.74 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

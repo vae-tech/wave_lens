@@ -28,15 +28,18 @@
   const VARIANTS = {
     bus: ['AXI4 · the ports read as transactions', d => keep(d, { bus: true })],
     sva: ['AXI4 · $stable, throughout, intersect: three checks of axi4.sva on the first burst', d => keep(d, { checks: true })],
-    expr: ['AXI4 · the expressions single, burst, W stalled by the RAM, two measured', d => keep(d, { exprs: ['bus busy', 'single', 'burst', 'W stalled by the RAM'] })],
+    expr: ['AXI4 · the expressions single, burst, W stalled by the RAM, two measured',
+      d => keep(d, { exprs: ['bus busy', 'single', 'burst', 'W stalled by the RAM'] })],
     gaps: ['AXI4 · the idle bus cut out', d => keep(d, { exprs: ['bus busy'] })],
     marks: ['AXI4 · bookmarks in their lanes, arrows, markers with a bound, a span', marks],
     find: ['AXI4 · find ready, Mask: the READY of every port', d => keep(d)],
   };
+  // the waves' height: the expressions' list over them is open whole (index.html), their rows ƒ are at the top (I-05)
+  const HIGH = { expr: '440px', marks: '720px' };
   for (const [k, [title, edit]] of Object.entries(VARIANTS)) {
     const d = structuredClone(SRC);
     d.head = Object.assign({}, d.head, { text: title });
-    d.config = Object.assign({}, d.config, { maxHeight: '620px' });
+    d.config = Object.assign({}, d.config, { maxHeight: HIGH[k] || '620px' });
     edit(d); D[k] = d;
   }
   const us = ps => (ps >= 1e6 ? `${+(ps / 1e6).toFixed(2)} µs` : `${+(ps / 1e3).toFixed(1)} ns`);   // 5.82 µs, as the viewer's head says it
@@ -73,11 +76,13 @@
         { op: 'expr_go', id: 2, n: 1 }]);
     },
     async gaps(v) { gapsButton(v); },
-    // the master's port alone; two markers at the two SLVERRs in the lanes of BRESP and RRESP, their Δ bound to 2 µs (red: over
-    // it); a span over the first write burst
+    // the master's port alone, less its ids, addresses, data and the READYs always up (every bookmark and marker in sight, I-05);
+    // two markers at the two SLVERRs in the lanes of BRESP and RRESP, their Δ bound to 2 µs (red: over it); a span over the first
+    // write burst
     async marks(v) {
       const bm = Object.fromEntries(v.bookmarks().map(b => [b.n, b.t]));
-      const cmds = [{ op: 'hide', signals: ['u_soc.u_ram', 'u_soc.u_regs'] }];
+      const cpu = ['awid', 'awaddr', 'wdata', 'bid', 'bready', 'arid', 'araddr', 'rid', 'rdata', 'rready'].map(n => 'u_soc.u_cpu.m_axi_' + n);
+      const cmds = [{ op: 'hide', signals: ['u_soc.u_ram', 'u_soc.u_regs', ...cpu] }];
       // a bookmark of no signal, on the time axis: the reset let go (its edge found by the edge command)
       const [, e] = await v.run([{ op: 'cursor', t: 0 }, { op: 'edge', dir: 1, signal: 'u_soc.u_cpu.aresetn' }]);
       if (e && e.t != null) cmds.push({ op: 'bookmark', n: 9, t: e.t, label: 'reset off', text: 'aresetn goes high: the master starts', color: '#495057' });
@@ -97,7 +102,8 @@
     },
   };
 
-  // the gaps' button: the whole run, its axis linear, and the cut again (as docs/axi4.html's strip)
+  // the gaps' button: the whole run, its axis linear, and the cut again (as docs/axi4.html's strip); the button and the line say
+  // what the viewer shows, read from it (g v in the viewer turns the cut off too; B-17 of the review of 2026-12-02)
   function gapsButton(v) {
     const b = document.getElementById('gaps-btn'), t = document.getElementById('gaps-said');
     if (!b || !t) return;
@@ -105,21 +111,49 @@
     const say = async () => {
       const [g] = await v.run([{ op: 'gaps' }]);
       const c = g && g.cut, f = us;
-      t.textContent = on && c && c.total ? `${c.gaps} cuts: the run of ${f(c.total)} shown in ${f(c.kept)}, the bus at work and a cycle or two around it` :
+      on = !!(g && g.gaps && g.gaps.gaps && g.gaps.gapView && c && c.gaps);
+      b.textContent = on ? 'Show the whole run' : 'Cut the idle time again';
+      t.textContent = on ? `${c.gaps} cuts: the run of ${f(c.total)} shown in ${f(c.kept)}, the bus at work and a cycle or two around it` :
         'The whole run, its time axis linear';
     };
     b.addEventListener('click', async () => {
+      await say();
       const rs = await v.run(on ? [{ op: 'gaps', view: false }] : [{ op: 'expr', id: 1, gap: true }, { op: 'gaps', view: true }]);
-      if (rs.some(r => r && r.error)) return;
-      on = !on; b.textContent = on ? 'Show the whole run' : 'Cut the idle time again'; say();
+      if (rs.some(r => r && r.error)) console.warn('features.js gaps', rs);
+      say();
     });
     v.root.addEventListener('wavelens:gaps', () => say());   // the cut made (or made again) after the viewer is built
     say();
   }
 
+  const els = [...document.querySelectorAll('[data-demo]')];
+  // the viewers keep nothing of a visit: what the viewer keeps in this browser of each (its bookmarks, markers, spans, rows,
+  // paint, look, expressions: wavelens.<part>:<page>:<id>, as ⚙ File ▾ Forget finds them) is dropped before it is built and
+  // when the page is left, and another tab's is not taken — each card opens as set up, the setup's markers and spans once
+  // (B-16, B-17 of the review of 2026-12-02)
+  const own = id => k => k && k.startsWith('wavelens.') && k.slice(k.indexOf(':') + 1) === location.pathname + ':' + id;
+  const ours = k => els.some(el => own(el.id)(k));
+  const forget = id => {
+    try { const is = own(id), gone = [];
+      for (let i = 0; i < localStorage.length; i++) if (is(localStorage.key(i))) gone.push(localStorage.key(i));
+      gone.forEach(k => localStorage.removeItem(k)); } catch (e) { /* no storage */ }
+  };
+  addEventListener('storage', e => { if (ours(e.key)) e.stopImmediatePropagation(); }, true);
+  addEventListener('pagehide', () => els.forEach(el => forget(el.id)));
+
+  // a chip's #anchor (or the page opened at one): its heading kept where the jump put it while the cards around it are built and
+  // grow, till the visitor scrolls or clicks (B-18; the placeholders, index.html, hold about the height of the built viewer)
+  let pin = null;
+  const pinTo = h => { pin = (h && h.length > 1 && document.getElementById(decodeURIComponent(h.slice(1)))) || null; if (pin) pin.scrollIntoView(); };
+  ['wheel', 'touchstart', 'keydown', 'mousedown'].forEach(n => addEventListener(n, () => { pin = null; }, { capture: true, passive: true }));
+  document.addEventListener('click', e => { const a = e.target.closest && e.target.closest('a[href^="#"]');
+    if (a) requestAnimationFrame(() => pinTo(a.getAttribute('href'))); });
+  const grown = 'ResizeObserver' in window && new ResizeObserver(() => { if (pin) pin.scrollIntoView(); });
+
   function build(el) {
     if (el.dataset.wave) return;
     const k = el.dataset.demo;
+    forget(el.id);
     el.dataset.wave = 'FEATURE_WAVES.' + k; el.innerHTML = '';
     WaveLens.upgrade(el.parentNode);
     const v = el.waveView;
@@ -134,7 +168,8 @@
     facts.innerHTML = [['WaveLens', WaveLens.version], ['Simulator', 'Verilator'], ['Dump', m.waves + ' · ' + us(m.to_ps - m.from_ps)],
       ['Design', 'master · crossbar · RAM · registers']].map(([k, v]) => `<div><b>${k}</b>${v}</div>`).join('');
   }
-  const els = [...document.querySelectorAll('[data-demo]')];
+  if (grown) document.querySelectorAll('.demo').forEach(d => grown.observe(d));
+  if (location.hash) requestAnimationFrame(() => { if (!pin) pinTo(location.hash); });
   if (!('IntersectionObserver' in window)) { els.forEach(build); return; }
   const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { io.unobserve(e.target); build(e.target); } }),
     { rootMargin: '400px 0px' });

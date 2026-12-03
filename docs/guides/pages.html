@@ -252,7 +252,7 @@ name; interactively, <span class="ui">Paint ▾</span> in the viewer's find grou
 <figure><img src="img/pages-fsm.png"
   alt="The FSM example's frame view: state IDLE START DATA STOP IDLE, questa edges, bookmarks 1-4 with START 2T, DATA 32T, STOP 4T arrows" loading="lazy">
 <figcaption><b>The FSM example</b> (a UART receiver; its config has no <code>enum</code>: the names come from the FST). Edges in the
-<code>questa</code> style (the bar's <span class="ui">style</span> shows <i>vertical</i>), a bookmark at every state change and
+<code>questa</code> style (⚙ ▾ → <span class="ui">Edge style</span> shows <i>vertical</i>), a bookmark at every state change and
 <code>-|-</code> arrows with the time spent in each state.</figcaption></figure>
 
 <h2 id="structs">Packed structs</h2>
@@ -333,7 +333,7 @@ The viewer's canvas covers only the visible rows, so any number of rows scrolls 
 <code>fst2vcd</code> (<code>WAVELENS_FST=sva</code> or <code>fst2vcd</code> picks one); a VCD and its FST
 give byte-identical WaveJSON. A view's <code>marker</code> is <code>posedge X</code>, <code>negedge X</code>, <code>edge X</code> or
 <code>X</code> (any change).</p>
-<div class="note"><p>No page at all: <code>wavelens/viewer.html</code> (or <span class="ui">Open…</span> in any viewer's bar) reads a VCD
+<div class="note"><p>No page at all: <code>wavelens/viewer.html</code> (or <span class="ui">File ▾ → Open dump…</span> in any viewer's bar) reads a VCD
 dropped on it straight in the browser, and ⟳ reads it again after the next simulation with the view kept
 (<a href="viewer.html">Viewer</a>).</p></div>
 
@@ -355,7 +355,7 @@ config <code>mkconfig.py</code> makes from the dump (the whole hierarchy). <code
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live
+<footer>WaveLens 0.74 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live
 reference: <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

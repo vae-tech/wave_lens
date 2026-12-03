@@ -207,7 +207,8 @@
 .wv .bar button[data-act="fprev"], .wv .bar button[data-act="fnext"] { padding: 2px 8px; font-weight: 700; }
 .wv .bar input.fcol { width: 26px; padding: 1px 2px; border: 1px solid var(--line); background: var(--panel); cursor: pointer; }
 .wv .names .row:not(.grp) .n { user-select: text; cursor: text; }   /* select names to copy their full paths */
-.wv .bar .toast { font-size: 11.5px; color: var(--accent); font-weight: 600; flex: none; max-width: 100%; }   /* whole: the readout gives way */
+.wv .bar .toast { font-size: 11.5px; color: var(--accent); font-weight: 600; flex: none; max-width: calc(100% - 12px); }   /* whole: the readout gives way (a long one
+   wraps inside the readout's box, its gap kept: not over the title; review 2026-12-02 D-14) */
 .wv .bar .toast:empty { display: none; }
 .wv .names .row .n b.fm { color: var(--accent); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
 .wv .names .row.alt { background-color: var(--wave-band); }

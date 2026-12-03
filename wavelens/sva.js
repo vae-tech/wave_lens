@@ -1848,7 +1848,7 @@ class Panel {
     if (b.workerError) how.push(`the worker failed (${b.workerError}): evaluated in the page`);
     if (b.cli) how.push('evaluated over the whole dump by sva eval: a signal it reads changes too often to read whole here', ...(b.cli.o.notes || []));
     const info = how.length ?
-      ` <button type="button" class="how" data-sv="how" aria-label="how ${esc(b.assert)} was bound" title="${esc(how.join('\n'))}">ⓘ</button>` : '';
+      ` <button type="button" class="how" data-sv="how" aria-label="how ${esc(b.assert)} was bound" title="${esc(how.join('\n'))}">ℹ</button>` : '';
     const two = (cls, tip, msg, cn) => `<span class="st bp ${cls}" title="${esc(tip)}"><b class="sp">${path}</b>${info}</span>` +
       (`<span ` +
           `class="bs">${msg ? `<span class="st ${cls}">${msg}</span>` : ''}${cn && o ? `<span
@@ -2571,6 +2571,7 @@ async function valueOf(M, pfx, x, need) {
   const p = await exprNames(M, pfx, x); if (p.err) return p;
   const { clock, body, files, eng, signals, rows } = p;
   if (need) await need(Object.values(rows));
+  for (const [n, r] of Object.entries(rows)) { const b = notInB(r); if (b) return { err: `${n} is not in ${b} (compare: B shown)` }; }   // (B-08)
   const sm = rowSampler(rows);
   let times, col;
   if (clock) { times = sm.edges(clock.signal, clock.edge) || []; col = n => sm.column(n, times); }
@@ -2632,9 +2633,11 @@ const EDGE_MARK = { rise: '↑', fall: '↓', edge: '↕', change: '×' };
 function countNorm(c) {
   if (c == null || c === '' || c === false) return null;
   if (typeof c === 'string') {
-    const m = /^\s*(.*?)\s*(?::\s*(rise|fall|edge|change))?\s*$/.exec(c); return m[1] ? { signal: m[1], edge: m[2] || null } : null;
+    const m = /^\s*(.*?)\s*(?::\s*(rise|fall|edge|change))?\s*$/.exec(c);   // (a line break: no match, review 2026-12-02 B-05)
+    return m && m[1] ? { signal: m[1], edge: m[2] || null } : null;
   }
-  if (typeof c === 'object' && !Array.isArray(c) && c.signal) return { signal: String(c.signal).trim(), edge: COUNT_EDGES.includes(c.edge) ? c.edge : null };
+  if (typeof c === 'object' && !Array.isArray(c) && typeof c.signal === 'string' && c.signal.trim() && !/\n/.test(c.signal)) {
+    return { signal: c.signal.trim(), edge: COUNT_EDGES.includes(c.edge) ? c.edge : null }; }
   return null;
 }
 const measureNorm = m => (MEASURE_KINDS.includes(m) ? m : m === true ? 'next' : null);
@@ -2642,7 +2645,8 @@ const exprText = t => String(t == null ? '' : t).trim().replace(/[;\s]+$/, '');
 function exprNorm(x) {
   const o = typeof x === 'string' ? { expr: x } : x || {}, color = o.color && U.colorOk ? U.colorOk(o.color) : o.color;
   return { text: exprText(o.expr ?? o.text), scope: o.scope || '', label: o.label != null ? String(o.label) : '', color: color || null, on: o.on !== false,
-    row: o.row !== false, mark: MARK_KINDS.includes(o.mark) ? o.mark : 'band', gap: !!o.gap, measure: measureNorm(o.measure), count: countNorm(o.count) };
+    row: o.row !== false || !!measureNorm(o.measure), mark: MARK_KINDS.includes(o.mark) ? o.mark : 'band', gap: !!o.gap, measure: measureNorm(o.measure),
+    count: countNorm(o.count) };   // (a measure is drawn over its row: row false with one is a row, review 2026-12-02 B-12)
 }
 // …and back, what is as the defaults left out: a text alone when nothing else is said (tools/viewedit.py expr_json)
 function exprJSON(x) {
@@ -2665,23 +2669,31 @@ const exprKeeps = list => U.mergeSpans(list.flatMap(x => (x.gap && x.res && x.re
 const exprCuts = x => x.gap && !(x.res && (x.res.err || !(x.res.spans && x.res.spans.length)));
 // the signal a count names: from the expression's module up to the top, as its own names, else a name or the end of a path (of
 // several the one nearest the top) -> its row; none, or more than one: an error
-function countRow(M, scope, name) {
+function countRow(M, scope, name, pfx) {
   const n = String(name || '').trim(); if (!n) throw new Error('count: the signal whose edges it counts (clk, clk:fall)');
   const pool = M.rows.filter(r => r.type === 'sig' && r.tr && !r.same && !r.x);
-  const paths = r => [r.full, r.src && r.src.path, r.src && r.src.abs].filter(Boolean);
+  // a copy (data#2, a slice) by its own path only: its signal's are the signal's (review 2026-12-02 M-03)
+  const paths = r => (r.dupOf ? [r.full] : [r.full, r.src && r.src.path, r.src && r.src.abs].filter(Boolean));
   const at = p => pool.find(r => paths(r).includes(p));
   for (let s = scope || ''; ; s = parent(s)) { const r = at(s ? s + '.' + n : n); if (r) return r; if (!s) break; }
-  let hit = pool.filter(r => r.name === n || paths(r).some(p => p.endsWith('.' + n)));
+  let hit = pool.filter(r => (r.name === n && !r.dupOf) || paths(r).some(p => p.endsWith('.' + n)));
   if (hit.length > 1) { const d = r => r.full.split('.').length, top = Math.min(...hit.map(d)); hit = hit.filter(r => d(r) === top); }
   if (hit.length === 1) return hit[0];
   if (hit.length) throw new Error(`count: "${n}" is more than one signal: ${hit.slice(0, 4).map(r => r.full).join(', ')} — give more of its path`);
+  // as the expression's own names are found: the prefixes Names ignores (valid for i_valid; review 2026-12-02 A-02)
+  if (pfx && pfx.length) { const h = resolveUp(M, pfx, [n], scope || '').map[n]; if (h && pool.includes(h)) return h; }
+  const e = /:\s*(\w+)$/.exec(n);   // clk:up — an edge that is none (I-02)
+  if (e && !COUNT_EDGES.includes(e[1])) throw new Error(`count: the edge is ${COUNT_EDGES.join(', ')}, not ${JSON.stringify(e[1])}`);
   throw new Error(`count: no signal "${n}"`);
 }
 // the edge it counts on that row: given, else rise of a bit and change of a bus (a bus has no rise)
+// a row of values that are no bits (a string, a real, a WaveJSON data row): its changes only (review 2026-12-02 B-11)
+const valueRow = r => !!(r.kind === 'string' || r.kind === 'real' || ((r.width || 1) === 1 && r.tr && r.tr.some(o => o.k === '=')));
 function countEdge(r, e) {
-  const w = r.width || 1, k = e || (w > 1 ? 'change' : 'rise');
+  const w = r.width || 1, v = w === 1 && valueRow(r), k = e || (w > 1 || v ? 'change' : 'rise');
   if (!COUNT_EDGES.includes(k)) throw new Error(`count: the edge is ${COUNT_EDGES.join(', ')}, not ${JSON.stringify(e)}`);
   if (w > 1 && k !== 'change') throw new Error(`count: ${r.name} is a bus (${w} bits): it counts its changes (change), not ${k}`);
+  if (v && k !== 'change') throw new Error(`count: ${r.name} holds values, not a bit: it counts its changes (change), not ${k}`);
   return k;
 }
 // the times of a row's edges of a kind (after its first value), kept by its changes
@@ -2689,7 +2701,8 @@ const EDGE_TIMES = new WeakMap();
 function edgeTimes(r, kind) {
   let m = EDGE_TIMES.get(r.tr); if (!m) EDGE_TIMES.set(r.tr, (m = new Map()));
   if (!m.has(kind)) {
-    const out = [], ed = kind === 'rise' ? 'posedge' : kind === 'fall' ? 'negedge' : 'edge', val = o => o.raw ?? o.hex ?? o.v;
+    // (bits first: a value partly x / z has the hex x, two of them differ in their bits only, review 2026-12-02 B-02)
+    const out = [], ed = kind === 'rise' ? 'posedge' : kind === 'fall' ? 'negedge' : 'edge', val = o => o.bits ?? o.raw ?? o.hex ?? o.v;
     for (let i = 1; i < r.tr.length; i++) {
       const p = r.tr[i - 1], o = r.tr[i];
       if (kind === 'change' ? o.k !== p.k || (o.k === '=' && val(o) !== val(p)) : U.isEdge(ed, p.k, o.k)) out.push(o.t);
@@ -2703,19 +2716,31 @@ function countIn(ts, a, b) {
   const le = t => { let lo = 0, hi = ts.length; while (lo < hi) { const k = (lo + hi) >> 1; if (ts[k] <= t) lo = k + 1; else hi = k; } return lo; };
   return le(b) - le(a);
 }
-// an expression's measures over model M -> {iv: [[from, to, count | null]], row, edge, err, stat} | null (no measure, no value yet);
-// count null: the row not read (a large dump) or the count's error (err)
-function measureOf(M, x) {
+// a counted row whose changes are not all held (a large dump: not read, a summary, a window; a field or a copy: its signal's) — its
+// counts are not known until it is read whole (review 2026-12-02 B-06, B-15)
+const unreadRow = r => { const q = r.dupOf || r.of || r; return !!(r.lazy || q.lazy || q.sum || q.part || r.part); };
+// a row a compare shows B on that B has not got (review 2026-12-02 B-08): its name, else null
+const notInB = r => { const q = r && (r.dupOf || r.of || r); return (q && q.notInB) || (r && r.notInB) || null; };
+// an expression's measures over model M -> {iv: [[from, to, count | null]], row, edge, err, stat, cut} | null (no measure, no value
+// yet); count null: the row not read (a large dump: m.unread) or the count's error (err). A last match that still holds at the
+// dump's end is cut there: its arrow drawn, its time and count left out of the numbers (cut: 1; review 2026-12-02 B-03)
+function measureOf(M, x, pfx) {
   const r = x.res; if (!x.measure || !r || r.err || !r.spans) return null;
   const S = r.spans, iv = x.measure === 'each' ? S.map(([a, b]) => [a, b]) : S.slice(1).map((q, i) => [S[i][0], q[0]]);
-  const o = { iv, row: null, edge: null, err: null };
+  const o = { iv, row: null, edge: null, err: null, unread: false, cut: 0 };
   if (x.count) {
-    try { o.row = countRow(M, x.scope, x.count.signal); o.edge = countEdge(o.row, x.count.edge); } catch (e) { o.err = e.message; o.row = null; }
-    const q = o.row && (o.row.dupOf || o.row.of || o.row), ts = o.row && !o.row.lazy && !(q && q.part) ? edgeTimes(o.row, o.edge) : null;
+    try { o.row = countRow(M, x.scope, x.count.signal, pfx); o.edge = countEdge(o.row, x.count.edge); } catch (e) { o.err = e.message; o.row = null; }
+    const b = o.row && notInB(o.row);
+    if (b) { o.err = `count: ${o.row.name} is not in ${b}`; o.row = null; }
+    o.unread = !!(o.row && unreadRow(o.row));
+    const ts = o.row && !o.unread ? edgeTimes(o.row, o.edge) : null;
     for (const v of iv) v.push(ts ? countIn(ts, v[0], v[1]) : null);
   }
+  const last = S.length && r.values && r.values.length && truthy(r.values[r.values.length - 1]) && S[S.length - 1][1] >= M.t1;
+  const whole = x.measure === 'each' && last ? iv.slice(0, -1) : iv;
+  o.cut = iv.length - whole.length;
   const min = a => (a.length ? a.reduce((p, q) => Math.min(p, q)) : null), max = a => (a.length ? a.reduce((p, q) => Math.max(p, q)) : null);
-  const d = iv.map(([a, b]) => b - a), c = o.row ? iv.map(v => v[2]).filter(n => n != null) : [];
+  const d = whole.map(([a, b]) => b - a), c = o.row ? whole.map(v => v[2]).filter(n => n != null) : [];
   o.stat = { n: iv.length, min: min(d), max: max(d), mean: d.length ? d.reduce((p, q) => p + q, 0) / d.length : null };
   if (c.length) o.stat.count = { min: min(c), max: max(c), total: c.reduce((p, q) => p + q, 0) };
   return o;
@@ -2741,11 +2766,14 @@ function measurePaint(r, st) {
       if (p.row.type === 'lane' && Math.abs(p.y + p.h - q.y) < 1) { const k = p.row.ids.indexOf(id); if (k >= 0) y = p.y + LH * k + LH / 2; }
     }
     if (y == null) y = q.y + 5;
-    const c = (st.color && st.color(x)) || 'acc', { X, tA, tB } = o, iv = m.iv;
+    const c = (st.color && st.color(x)) || 'acc', { X, tA, tB } = o, iv = m.iv, fade = P.fade;
+    // dimmed with its row while something else is highlighted (review 2026-12-02 I-03) — not the one picked: its own signals lit
+    if (o.fade && !(st.cur && st.cur() === x)) P.fade = o.fade(r);
     const head = (hx, s) => P.path([['M', hx, y], ['L', hx + s * 6, y - 3], ['L', hx + s * 6, y + 3], ['Z']], { fill: c });
     let lo = 0, hi = iv.length; while (lo < hi) { const k = (lo + hi) >> 1; if (iv[k][1] < tA) lo = k + 1; else hi = k; }   // the first that ends in sight
-    for (let k = lo, n = 0; k < iv.length && iv[k][0] <= tB && n < 4000; k++) {
-      const v = iv[k], a = Math.max(v[0], tA), b = Math.min(v[1], tB), p = X(a), e = X(b); if (e - p < 2) continue;
+    let n = 0, small = 0;
+    for (let k = lo; k < iv.length && iv[k][0] <= tB && n < 4000; k++) {
+      const v = iv[k], a = Math.max(v[0], tA), b = Math.min(v[1], tB), p = X(a), e = X(b); if (e - p < 2) { small++; continue; }
       n++;
       P.path([['M', p, y], ['L', e, y]], { stroke: c, w: 1 });
       if (v[0] >= tA) { P.path([['M', p, y - 4], ['L', p, y + 4]], { stroke: c, w: 1 }); if (e - p > 14) head(p, 1); }
@@ -2754,6 +2782,10 @@ function measurePaint(r, st) {
       if (label) { const w = P.measure(label, { size: 10 }) + 6, xm = (p + e) / 2; P.rect(xm - w / 2, y - 6, w, 12, 'panel');
         P.text(xm, y, label, { size: 10, fill: c, anchor: 'middle' }); }
     }
+    // too short to draw at this zoom: said in the lane, not an empty lane (review 2026-12-02 I-01)
+    if (small && !n) { const t = `${small.toLocaleString('en')} arrow${small === 1 ? '' : 's'} under 2 px here: zoom in`, w = P.measure(t, { size: 10 }) + 6;
+      P.rect(X(tA) + 4, y - 6, w, 12, 'panel'); P.text(X(tA) + 7, y, t, { size: 10, fill: c }); }
+    P.fade = fade;
   };
 }
 // rows of a list of expressions under one group ("ƒ expressions"); st keeps the row objects between calls
@@ -2786,7 +2818,7 @@ const EXPR_LIST_MAX = 200, CHECK_MS = 300, CHECK_MAX = 300000;   // matches list
 const SYS_FUNCS = ['$rose', '$fell', '$stable', '$changed', '$past', '$countones', '$onehot', '$onehot0', '$isunknown'];
 class Exprs {
   constructor(v) {
-    this.v = v; v.svaExprs = this; this.list = []; this.st = {}; this.cur = null; this.ed = null; this.jsonOpen = false; this.checkN = 0;
+    this.v = v; v.svaExprs = this; this.list = []; this.st = { cur: () => this.cur }; this.cur = null; this.ed = null; this.jsonOpen = false; this.checkN = 0;
     this.names = (v.sortIgnore || []).join();
     this.key = 'wavelens.sva-exprs:' + (v.storeId || G.location.pathname + ':' + (v.opts.key || v.root.id || v.root.dataset.wave || v.M.title));
     this.open = store.get(this.key + ':open') ?? !!v.S.exprsOpen;
@@ -2910,7 +2942,11 @@ class Exprs {
     if (gs.length !== g.gapSignals.length) this.v.gapOff({ gapSignals: gs }, 'follow');   // (the last gone: the gaps as before it, B-09)
   }
   color(x) { return exprColor(x, this.list.indexOf(x)); }
-  dur(d) { return this.v.M.timed ? G.WaveLens.fmtExact(d) : `${d} cycle${d === 1 ? '' : 's'}`; }
+  // a time (in cycles on waves without time); mean: a fraction kept, three significant digits (review 2026-12-02 B-10)
+  dur(d, mean) {
+    const r = mean && !Number.isInteger(d) ? Number(d.toPrecision(Math.max(3, String(Math.trunc(Math.abs(d))).length))) : d;
+    return this.v.M.timed ? G.WaveLens.fmtExact(r) : `${r} cycle${r === 1 ? '' : 's'}`;
+  }
   // what it found, in words
   found(x) {
     const r = x.res, v = this.v;
@@ -2924,25 +2960,49 @@ class Exprs {
   place(x) { const n = x.res && x.res.stat ? x.res.stat.n : 0; return x.k != null && n ? `${x.k + 1}/${n}` : n ? `${n}` : ''; }
   // its measures (measureOf), kept until its value, its measure, its count or the counted row's changes change; a large dump: the
   // counted signal read whole first (the counts "?" meanwhile)
+  // its measures (measureOf), kept until its value, its measure, its count or the counted row's changes change; a large dump: the
+  // counted signal read whole first (the counts "?" meanwhile, not kept: each one asked in turn, review 2026-12-02 B-07); a read
+  // refused (too busy, failed) kept as the count's error, said (B-06)
   meas(x) {
     if (!x.measure || !x.res || x.res.err) return null;
     const key = [x.res, x.measure, x.count && x.count.signal, x.count && x.count.edge, this.v.M], c = x.mc;
     if (c && c.key.every((k, i) => k === key[i]) && (!c.m || !c.m.row || c.tr === c.m.row.tr)) return c.m;
-    const m = measureOf(this.v.M, x), r = m && m.row;
-    if (r && r.lazy && this.v.lazy && !this.reading) {
-      this.reading = this.v.needWhole([r], 'a count').catch(() => {}).then(() => { this.reading = null; this.render(); this.redraw(); });
+    const m = measureOf(this.v.M, x, this.v.sortIgnore || []), r = m && m.row;
+    if (r && m.unread) {
+      const no = this.noRead && this.noRead.get(r);
+      if (no) { m.err = 'count: ' + no; m.row = null; } else if (!this.reading) this.readCount(r).then(() => { this.render(); this.redraw(); });
+      if (!no) return m;   // (not kept: asked again when the read is done)
     }
     x.mc = { key, m, tr: r ? r.tr : null };
     return m;
+  }
+  // a counted row read whole (needWhole) -> a promise, never rejected: a refusal kept in noRead (its words), the row not asked again
+  // until the data change
+  readCount(r) {
+    if (!this.v.needWhole) { (this.noRead || (this.noRead = new Map())).set(r, `${r.name} is not read`); return Promise.resolve(); }
+    const p = this.reading = this.v.needWhole([r], 'a count').then(() => {
+      if (unreadRow(r)) (this.noRead || (this.noRead = new Map())).set(r, `${r.name} is held in part (a large dump read by the window)`);
+    }, e => { (this.noRead || (this.noRead = new Map())).set(r, e.message); }).then(() => { if (this.reading === p) this.reading = null; });
+    return p;
+  }
+  // the commands' measures: the counted row read first, so that the answer has its numbers or the reason it has none (M-04)
+  async measRead(x) {
+    for (let i = 0; i < 3; i++) {
+      const m = this.meas(x); if (!m || !m.unread || !m.row) return m;
+      if (this.reading) await this.reading; else await this.readCount(m.row);
+    }
+    return this.meas(x);
   }
   // its measures in words, under its line: how many, the shortest, the longest and the mean, the count's
   measured(x) {
     const m = this.meas(x); if (!m) return '';
     const s = m.stat, cnt = m.row && s.count ? ` · ${EDGE_MARK[m.edge]}${m.row.name} ${s.count.min} … ${s.count.max}` +
       ` (${s.count.total} in all)` : m.row ? ` · ${EDGE_MARK[m.edge]}${m.row.name} ?` : '';
-    const what = x.measure === 'next' ? 'to the next match' : 'each match';
-    if (!s.n) return `⟷ ${what}: none (${x.measure === 'next' ? 'fewer than two matches' : 'no match'})${m.err ? ' · ⚠ ' + m.err : ''}`;
-    return `⟷ ${what}: ${s.n} · ${this.dur(s.min)} … ${this.dur(s.max)}, mean ${this.dur(Math.round(s.mean))}${cnt}${m.err ? ' · ⚠ ' + m.err : ''}`;
+    const what = x.measure === 'next' ? 'to the next match' : 'each match', err = m.err ? ' · ⚠ ' + m.err : '';
+    const cut = m.cut ? ` · the last cut by the dump's end, not counted` : '';
+    if (!s.n) return `⟷ ${what}: none (${x.measure === 'next' ? 'fewer than two matches' : 'no match'})${err}`;
+    if (s.min == null) return `⟷ ${what}: ${s.n}${cut}${err}`;
+    return `⟷ ${what}: ${s.n} · ${this.dur(s.min)} … ${this.dur(s.max)}, mean ${this.dur(s.mean, true)}${cnt}${cut}${err}`;
   }
   // its measure on or off from the line (on: to the next match; its row drawn, the arrows are over it)
   setMeasure(x, kind) {
@@ -3082,9 +3142,11 @@ g: the gaps follow it">
       else if (a === 'auto' && this.ed && this.ed.x) { this.ed.x.color = null; this.save(); this.render(); this.redraw(); }
       else if (x) {
         if (a === 'forth' || a === 'back') this.go(x, a === 'forth' ? 1 : -1);
-        else if (a === 'row') { x.row = !x.row; if (!x.row && this.follows(x)) this.setFollow(x, false); this.save(); this.render(); this.redraw(); }
+        else if (a === 'row') { x.row = !x.row; if (!x.row && this.follows(x)) this.setFollow(x, false);
+          if (!x.row && x.measure) { x.mk = x.measure; x.measure = null; }   // (its arrows are over its row: off with it, review 2026-12-02 B-12)
+          this.save(); this.render(); this.redraw(); }
         else if (a === 'gap') this.setGap(x, !x.gap);
-        else if (a === 'meas') this.setMeasure(x, x.measure ? null : 'next');
+        else if (a === 'meas') { if (x.measure) x.mk = x.measure; this.setMeasure(x, x.measure ? null : x.mk || 'next'); }   // (its kind kept: I-02)
         else if (a === 'follow') this.setFollow(x, !this.following(x));
         else if (a === 'mk') this.v.run({ op: 'expr_markers', id: this.list.indexOf(x) + 1, delete: this.marked(x) || undefined });
         else if (a === 'list') { x.open = !x.open; this.render(); }
@@ -3271,8 +3333,8 @@ g: the gaps follow it">
     if (same >= 0) { say(`it is there already (${same + 1}${where})`); return; }
     const res = await this.value({ text, scope });
     if (res.err) { say(res.err); return; }
-    const count = countNorm(e.count.trim() ? { signal: e.count.trim(), edge: e.edge || null } : null);
-    if (count) { try { countEdge(countRow(this.v.M, scope, count.signal), count.edge); } catch (err) { say(err.message); return; } }
+    const count = countNorm(e.count.trim() ? e.edge ? { signal: e.count.trim(), edge: e.edge } : e.count : null);   // (clk:fall typed: I-02)
+    if (count) { try { countEdge(countRow(this.v.M, scope, count.signal, this.v.sortIgnore || []), count.edge); } catch (err) { say(err.message); return; } }
     const was = e.x, x = was || exprNorm({ expr: text, row: false, on: true }), from = was && this.fkey(was);
     Object.assign(x, { text, scope, label: e.label.trim(), res, measure: measureNorm(e.measure), count });
     if (x.measure) x.row = true;   // (its arrows are over its row)
@@ -3322,7 +3384,8 @@ g: the gaps follow it">
     const r = x.res || {}, j = exprJSON(x), o = Object.assign({ id: this.list.indexOf(x) + 1 }, typeof j === 'string' ? { expr: j } : j,
       { on: x.on, row: x.row, mark: x.mark, gap: x.gap, follow: this.following(x) });
     const m = this.meas(x), ms = m && { n: m.stat.n, min: m.stat.min, max: m.stat.max, mean: m.stat.mean,
-      ...(m.row ? { count: { signal: m.row.full, edge: m.edge, ...(m.stat.count || {}) } } : {}), ...(m.err ? { count_error: m.err } : {}) };
+      ...(m.row ? { count: { signal: m.row.full, edge: m.edge, ...(m.stat.count || {}) } } : {}), ...(m.err ? { count_error: m.err } : {}),
+      ...(m.cut ? { cut: m.cut } : {}) };
     return Object.assign(o, r.err ? { error: r.err } : r.stat ? { ...r.stat } : {}, ms ? { measures: ms } : {});
   }
   async set(a) {
@@ -3348,7 +3411,9 @@ g: the gaps follow it">
     if (a.count && typeof a.count === 'object' && a.count.edge != null && !COUNT_EDGES.includes(a.count.edge)) {
       throw new Error(`expr: count's edge is ${COUNT_EDGES.join(', ')}, not ${JSON.stringify(a.count.edge)}`); }
     const scope = a.scope !== undefined ? exprText(a.scope) : was ? was.scope : '';
-    if (count) try { countEdge(countRow(this.v.M, scope, count.signal), count.edge); } catch (e) { throw new Error('expr: ' + e.message); }
+    // checked when given or when its scope changes; one kept that no longer resolves (another dump) lets the rest change (B-13)
+    if (count && (a.count !== undefined || (a.scope !== undefined && scope !== (was ? was.scope : '')) || !was)) {
+      try { countEdge(countRow(this.v.M, scope, count.signal, this.v.sortIgnore || []), count.edge); } catch (e) { throw new Error('expr: ' + e.message); } }
     const same = this.list.findIndex(y => y !== was && y.text === text);   // in any scope: its row ƒ and the gaps' path are by the text (B-22)
     const where = same >= 0 && this.list[same].scope !== scope ? `, scope ${this.list[same].scope || 'the top'}` : '';
     if (same >= 0) throw new Error(`expr: it is there already (id ${same + 1}${where})`);
@@ -3367,6 +3432,7 @@ g: the gaps follow it">
     if (a.measure !== undefined) x.measure = measureNorm(a.measure);
     if (a.count !== undefined) x.count = count;
     if (x.measure && a.row === undefined) x.row = true;   // (its arrows are over its row)
+    if (a.row === false && x.measure) x.measure = null;   // (and off with it: the row button the same, review 2026-12-02 B-12)
     if (a.gap) this.unfollow();   // (before ✂: as setGap)
     if (a.gap !== undefined) x.gap = !!a.gap;
     if (!was) this.list.push(x);
@@ -3383,6 +3449,7 @@ g: the gaps follow it">
     this.told(was ? { changed: x.text } : { added: x.text });
     if (a.gap !== undefined || a.follow !== undefined) this.v.flushHeld();   // (in a run: the rows ƒ laid out, the gaps by them)
     const cut = (a.gap !== undefined || a.follow !== undefined) && this.v.gapParts(50);   // what the waves leave now
+    await this.measRead(x);   // (a large dump: the counted signal read, its numbers in the answer: M-04)
     return Object.assign(this.summary(x), cut ? { cut } : {});
   }
   async goTo(a) {
@@ -3401,11 +3468,17 @@ g: the gaps follow it">
     if (an !== undefined && r.analog !== an) { if (!('analog0' in r)) r.analog0 = r.analog; r.analog = an; }
     return r;
   }
-  // a row ƒ renamed (its expression's text changed): its radix and analog kept under the new name
+  // a row ƒ renamed (its expression's text changed): its radix and analog kept under the new name, and what sits on it — the
+  // markers, their Δ, the bookmarks and the spans (review 2026-12-02 B-14)
   moveLook(from, to) {
-    const v = this.v; let n = 0; if (from === to) return;   // (the same text: nothing to move, else it went)
+    const v = this.v; let n = 0, b = 0; if (from === to) return;   // (the same text: nothing to move, else it went)
     for (const M of [v.radixes, v.analogs]) if (M.has(from)) { M.set(to, M.get(from)); M.delete(from); n++; }
+    const mv = p => (p === from ? (b++, to) : p);
+    for (const x of v.bms || []) x.signal = mv(x.signal);
+    for (const m of v.umarks || []) { m.signal = mv(m.signal); m.dsignal = mv(m.dsignal); }
+    for (const sp of v.spans || []) if (sp.signals) sp.signals = sp.signals.map(mv);
     if (n) v.saveRows();
+    if (b && v.saveBookmarks) { v.saveBookmarks(); if (v.renderNotes) v.renderNotes(); }
   }
   // expr radix / analog: of its row ƒ (a bus: wider than a bit), as the menu gives a signal's
   rowLook(x, a) {
@@ -3428,8 +3501,9 @@ g: the gaps follow it">
   // every expression's numbers; with id its stretches in [from, to], limit of them from offset on
   async matchesOf(a, from, to) {
     await Promise.all(this.list.map(async x => { x.res = x.res || await this.value(x); }));
-    if (a.id == null) return { exprs: this.list.map(x => this.summary(x)) };
+    if (a.id == null) { for (const x of this.list) await this.measRead(x); return { exprs: this.list.map(x => this.summary(x)) }; }
     const x = this.byId(a.id, 'expr_matches'); if (x.res.err) throw new Error(`expr_matches: ${x.res.err}`);
+    await this.measRead(x);
     const int = (k, min) => { if (a[k] != null && !(Number.isInteger(a[k]) && a[k] >= min)) {   // (0 looped a pager, -1 lost one: B-25)
       throw new Error(`expr_matches: ${k} is a whole number, ${min} or more, not ${JSON.stringify(a[k])}`); } };
     int('limit', 1); int('offset', 0);

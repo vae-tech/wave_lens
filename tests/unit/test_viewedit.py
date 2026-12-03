@@ -1193,7 +1193,10 @@ class Review1103(unittest.TestCase):
         e.run([{'op': 'marker', 't': '10ns'}, {'op': 'marker', 't': '30ns'}, {'op': 'marker', 't': '50ns'}])
         self.assertEqual(self.err(e, {'op': 'deltas', 'id': 1, 'to': 3.0}), '')
         self.assertEqual(e.st['markers'][0]['dto'], 3)
-        self.assertEqual(e.run([{'op': 'rows', 'offset': 'abc', 'limit': 2}])[0]['rows'][:1], e.run([{'op': 'rows', 'limit': 1}])[0]['rows'])   # +"abc" || 0
+        # a listing's offset / limit not a whole number: refused, as the page (they were the defaults: review 2026-12-02 M-10)
+        self.assertIn('offset is a whole number', self.err(e, {'op': 'rows', 'offset': 'abc', 'limit': 2}))
+        self.assertIn('limit is a whole number', self.err(e, {'op': 'rows', 'limit': 0}))
+        self.assertIn('own is true or false', self.err(e, {'op': 'rows', 'own': 1}))
 
     def test_arrows_deleted_and_a_window_not_known(self):
         """M-13 of the review: what no test ran: an arrow deleted (by id, by its ends), view span / at on a file whose window is not known."""

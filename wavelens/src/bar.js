@@ -16,7 +16,7 @@ const TIPS = {
   'act:fcase': ['Match case', ['alt+C']], 'act:fword': ['Full match: the whole name (a.b: the end of the path)', ['alt+W']],
     'act:fre': ['Regular expression (as grep -E; \\< \\> as in vim)', ['alt+R']],
   '.ev': ['The value to find (0x40, \'h40, 64, -3, IDLE)', ['Enter', 'shift+Enter']],
-  'act:dopen': ['Open a VCD dump here (or drop it on the viewer)', ['gO']],
+  'act:dopen': ['Open a dump here, a VCD or an FST (or drop it on the viewer)', ['gO']],
   'act:dreload': ['Read everything again from its file, changed or not: the dump (the view kept) and the assertion files', ['R']],
   'act:dsrc': ['SystemVerilog sources: the names of "typedef enum" on the state buses of a VCD (it has none), "typedef struct packed" as ' +
     'fields; kept for the next read (⟳)'],

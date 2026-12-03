@@ -34,8 +34,12 @@
   border-radius: 5px; padding: 3px 12px; cursor: pointer; }
 .feature .bar2 button:hover { border-color: var(--acc); color: var(--acc); }
 .feature .bar2 .said { color: var(--muted); }
-.demo { border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--panel); margin: 10px 0 0; min-height: 120px; }
+.demo { border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--panel); margin: 10px 0 0; }
+/* a viewer not built yet holds about its built height (--h, as at 1400 px): the cards built over a chip's #anchor move it little */
+.demo [data-demo]:not([data-wave]) { height: var(--h, 800px); }
 .demo .wait { color: var(--muted); font-size: 14px; padding: 12px; margin: 0; }
+/* the expressions' list open whole: the four and their measures in sight, no scroll in the viewer (the waves under it lower) */
+#demo-expr .sva.xpanel ol.xl { max-height: none; }
 /* the bookmarks' and markers' editing list under the waves: left out here, the waves are the point (Marks… in the bar lists them) */
 #demo-marks .notes { display: none; }
 /* wider than the column: the viewer and its lists want the room (centred on the column, at most the window less a margin) */
@@ -57,7 +61,7 @@
 <div class="page">
 <main>
 <header class="hero">
-  <div class="kicker">WaveLens 0.73</div>
+  <div class="kicker">WaveLens 0.74</div>
   <h1>WaveLens</h1>
   <p class="lead">A simulator dump (VCD or FST) or a <a href="https://wavedrom.com">WaveDrom</a> diagram as one
     self-contained HTML page: an interactive wave viewer that reads the bus, checks your assertions and cuts out the idle time.
@@ -90,7 +94,7 @@
   <li>In the list pick <b>errors</b>: the write and the read answered SLVERR, on the master and on the registers.</li>
 </ul>
 <p><a class="guide" href="buses.html">Guide: Bus transactions →</a></p>
-<div class="demo"><div data-demo="bus" id="demo-bus"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+<div class="demo"><div data-demo="bus" id="demo-bus" style="--h: 1550px"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
 </section>
 
 <section class="feature" id="sva">
@@ -108,7 +112,7 @@
     (the search's <b>Mask</b> off); <kbd>]f</kbd> goes to the one that fails, <b>✎</b> edits a check in place.</li>
 </ul>
 <p><a class="guide" href="sva.html">Guide: Assertions →</a></p>
-<div class="demo"><div data-demo="sva" id="demo-sva"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+<div class="demo"><div data-demo="sva" id="demo-sva" style="--h: 795px"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
 </section>
 
 <section class="feature" id="expr">
@@ -119,14 +123,15 @@
   measured, the time from one match to the next and the clock cycles in it stand over its row.</p>
 <ul class="tryit">
   <li>Pick an expression in the list, then <kbd>]x</kbd> / <kbd>[x</kbd> step through its matches.</li>
-  <li>Type your own in the list's field: <code>m_axi_rvalid &amp;&amp; m_axi_rlast</code>, Enter.</li>
+  <li><b>+ New</b> opens the editor: type your own, <code>m_axi_rvalid &amp;&amp; m_axi_rlast</code>, checked as you type;
+    <kbd>ctrl</kbd>+<kbd>Enter</kbd> adds it and goes to its first match.</li>
   <li><b>⟷</b> measures one: over its row an arrow from each match to the next, its time and the clocks in it —
     here <b>single</b> to the next single (<code>3.17 µs · 317↑aclk</code> across a gap) and each stall of the RAM. ✎ chooses
     what is counted: a signal's rises, falls, either or every change.</li>
   <li><b>≡</b> lists the matches with their measures; <b>|Δ|</b> puts a marker at every match in sight.</li>
 </ul>
 <p><a class="guide" href="sva.html#expressions">Guide: Expressions →</a></p>
-<div class="demo"><div data-demo="expr" id="demo-expr"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+<div class="demo"><div data-demo="expr" id="demo-expr" style="--h: 1155px"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
 </section>
 
 <section class="feature" id="gaps">
@@ -141,7 +146,7 @@
 </ul>
 <p><a class="guide" href="gaps.html">Guide: Gaps →</a></p>
 <p class="bar2"><button type="button" id="gaps-btn">Show the whole run</button><span class="said" id="gaps-said"></span></p>
-<div class="demo"><div data-demo="gaps" id="demo-gaps"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+<div class="demo"><div data-demo="gaps" id="demo-gaps" style="--h: 820px"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
 </section>
 
 <section class="feature" id="marks">
@@ -157,7 +162,7 @@
   <li><kbd>m</kbd> puts a marker at the cursor, <kbd>b</kbd> a bookmark; drag one to move it; <b>Marks…</b> lists them all.</li>
 </ul>
 <p><a class="guide" href="viewer.html#bookmarks">Guide: Bookmarks and arrows →</a></p>
-<div class="demo"><div data-demo="marks" id="demo-marks"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+<div class="demo"><div data-demo="marks" id="demo-marks" style="--h: 870px"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
 </section>
 
 <section class="feature" id="find">
@@ -171,7 +176,7 @@
   <li>The right button on a name: colour, radix, a copy of the row, a bus bit by bit.</li>
 </ul>
 <p><a class="guide" href="viewer.html#find">Guide: Find</a> · <a class="guide" href="viewer.html#highlight">Highlight →</a></p>
-<div class="demo"><div data-demo="find" id="demo-find"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
+<div class="demo"><div data-demo="find" id="demo-find" style="--h: 620px"><p class="wait">The viewer is built when it comes into sight…</p></div></div>
 </section>
 
 <section class="feature" id="more">
@@ -204,7 +209,7 @@
     <p>The idle stretches cut out of a saved picture, WaveDrom or the waves themselves: <i>idle</i>, <i>keep</i>, the signals the gaps follow, the clock they count, the texts, the command line.</p></div></a>
   <a class="card" href="sva.html"><img src="img/sva-attempt.png" alt="" loading="lazy"><div>
     <h3>6 · Assertions (SVA)</h3>
-    <p>Bind an assertion to an instance, read its attempts on the waves, take a failure apart with Why, edit and run again, reports for CI; a list of expressions, marked on the waves, the waves cut to them.</p></div></a>
+    <p>Bind an assertion to an instance, read its attempts on the waves, take a failure apart with Why, edit and run again, reports for CI; a list of expressions, marked on the waves, the waves cut to them, measured from match to match with a clock's edges counted.</p></div></a>
   <a class="card" href="buses.html"><img src="img/buses-open.png" alt="" loading="lazy"><div>
     <h3>7 · Bus transactions</h3>
     <p>AXI, AXI-Stream, APB, AHB, Avalon, Wishbone and OBI ports found by their names and drawn as transfers, a row per channel.</p></div></a>
@@ -261,7 +266,7 @@
   (<code>tests/guide_shots.py</code>) from the examples' pages; the VS Code one by <code>make vscode-e2e</code>.</p>
 </main>
 </div>
-<footer>WaveLens 0.73 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
+<footer>WaveLens 0.74 · <a href="../../README.md">README</a> · <a href="../USAGE.md">USAGE.md</a> · <a href="../index.html">docs/index.html</a></footer>
 <script src="../../wavelens/wavelens.config.js"></script>
 <script src="../../wavelens/wavelens.js"></script>
 <script src="../../wavelens/sva.wasm.js"></script>

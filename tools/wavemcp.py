@@ -411,6 +411,14 @@ def window(w, a):
     return t0, t1
 
 
+def offset(a):
+    """A listing's "offset": 0 or more (a negative one was 0 without a word: review 2026-12-02 M-10)."""
+    n = a.get('offset')
+    if n is not None and (not isinstance(n, int) or isinstance(n, bool) or n < 0):
+        raise WaveError('"offset" is a whole number, 0 or more')
+    return n or 0
+
+
 def limit(a, default, top=10000):
     n = a.get('limit', default)
     if not isinstance(n, int) or isinstance(n, bool) or n < 1:
@@ -507,7 +515,7 @@ def t_scopes(a):
     out = {'scope': sc.path if sc else None, **({'kind': sc.kind} if sc else {}), 'own': h['own'], 'all': h['all'], 'changes': h['changes'],
            **({'events': h['events']} if h['events'] else {}), 'parents': ['.'.join(sc.parts[:i]) for i in range(1, len(sc.parts))] if sc else [],
            **({'sort': sort} if sort != 'decl' else {}), 'total': len(rows), 'columns': ['path', 'kind', 'own', 'all', 'scopes', 'changes']}
-    return fit(out, 'scopes', [[rel, x.kind, x.own, x.all, x.scopes, x.changes] for rel, x in rows], max(0, a.get('offset') or 0), limit(a, 200))
+    return fit(out, 'scopes', [[rel, x.kind, x.own, x.all, x.scopes, x.changes] for rel, x in rows], offset(a), limit(a, 200))
 
 
 def window_counts(w, paths, a):
@@ -556,7 +564,7 @@ def t_signals(a):
         out['window'] = span
     out['columns'] = ['path', 'width', 'changes', 'extra']
     rows = dumpscan.signal_rows(d, paths, sc, sort, a.get('desc'), counts, a.get('aliases') == 'mark')
-    return fit(out, 'signals', rows, max(0, a.get('offset') or 0), limit(a, 200))
+    return fit(out, 'signals', rows, offset(a), limit(a, 200))
 
 
 def check_radix(radix):
@@ -678,8 +686,14 @@ def t_find(a):
                 out['more'] = out['matches'] - len(out['rows'])
                 if out['rows']:
                     out['next_from'] = f'{hits[len(out["rows"]) - 1][1] + 1:.0f}ps'
-            out.update(expr_measures(w, a, out.get('scope') or scope, hits, cyc, t1, n))
+            trunc = None
+            if out['matches'] > len(hits):   # the engine listed the first MAX_MATCHES: the measures are of them (B-09)
+                trunc = {'matches': len(hits), 'of': out['matches'], 'to': ns(hits[-1][3]) if hits else None}
+                NOTES.append(f'measures: of the first {len(hits)} of {out["matches"]} matches (to {trunc["to"]} ns): narrow from / to')
+            out.update(expr_measures(w, a, out.get('scope') or scope, hits, cyc, t0, t1, n, trunc))
         return out
+    if a.get('measure') is not None or a.get('count') is not None:   # (dropped without a word: review 2026-12-02 M-01)
+        raise WaveError('"measure" and "count" measure an expression\'s matches: give "expr", not "signal"')
     if not a.get('signal'):
         raise WaveError('give "expr" (an SV expression or sequence, sampled on a clock) or "signal" with "edge" or "value"')
     p, sl = w.one(a['signal'], scope)
@@ -834,46 +848,71 @@ MEASURE_KINDS = ('next', 'each')   # wavelens/sva.js MEASURE_KINDS
 COUNT_EDGES = {'rise': 'posedge', 'fall': 'negedge', 'edge': 'edge', 'change': 'change'}   # sva.js COUNT_EDGES -> the edges of edge_times
 
 
-def expr_measures(w, a, scope, hits, cyc, t_end, n):
+def expr_measures(w, a, scope, hits, cyc, t0, t1, n, truncated=None):
     """wave_find's measures of an expression (the page's measure and count, sva.js measureOf): its matches as stretches (the
     cycles of matches one after another one stretch, as the page's list of expressions shows them, from the first's edge to
     the edge after the last), an arrow from each to the next one's start (measure "next") or over each (each), its time and,
-    with count, the edges of that signal in (start, end] -> measures {kind, n, min, max, mean, count}, measure_rows."""
-    kind = a.get('measure') or 'next'
+    with count, the edges of that signal in (start, end] -> measures {kind, n, min, max, mean, count, cut?, truncated?}, measure_rows.
+    A stretch the window cuts (it may start before "from": the cycle before it is outside; it may go on after "to", the dump's
+    end or the last match listed) is measured and listed, but left out of min / max / mean and the count's numbers: measures.cut
+    names it (review 2026-12-02 B-03, B-09). measures_next_from: where the next page of the measures starts — the edge after the
+    last stretch listed, where the expression is false (B-04)."""
+    kind = a.get('measure')
+    if kind is None:
+        kind = 'next'
     if kind not in MEASURE_KINDS:
-        raise WaveError('"measure": next (from each stretch of matches to the next one\'s start) or each (over each stretch)')
-    st = []   # [start ps, end ps, last cycle]
+        raise WaveError(f'"measure": next (from each stretch of matches to the next one\'s start) or each (over each stretch), not {kind!r}')
+    st = []   # [start ps, end ps, last cycle, first cycle]
     for c, t, e, _ in hits:
         if st and c <= st[-1][2] + 1:
             st[-1][2] = max(st[-1][2], e)
         else:
-            st.append([t, None, e])
+            st.append([t, None, e, c])
     for x in st:
-        x[1] = cyc[x[2] + 1] if cyc and x[2] + 1 < len(cyc) else t_end
-    iv = [(st[i][0], st[i + 1][0]) for i in range(len(st) - 1)] if kind == 'next' else [(x[0], x[1]) for x in st]
-    counts, cnt = None, a.get('count')
+        x[1] = cyc[x[2] + 1] if cyc and x[2] + 1 < len(cyc) and cyc[x[2] + 1] <= t1 else t1
+    cut_start = bool(st) and st[0][3] > 0 and (st[0][3] - 1 >= len(cyc) or cyc[st[0][3] - 1] < t0)   # held before "from"?
+    cut_end = bool(st) and (truncated is not None or not (cyc and st[-1][2] + 1 < len(cyc) and cyc[st[-1][2] + 1] <= t1))
+    if kind == 'next':
+        iv = [(st[i][0], st[i + 1][0]) for i in range(len(st) - 1)]
+        cut = ['start' if i == 0 and cut_start else None for i in range(len(iv))]
+    else:
+        iv = [(x[0], x[1]) for x in st]
+        cut = [('start' if i == 0 and cut_start else None) or ('end' if i == len(iv) - 1 and cut_end else None) for i in range(len(iv))]
+    counts, cnt, cname = None, a.get('count'), None
     if cnt is not None:
-        m = re.fullmatch(r'\s*(.*?)\s*(?::\s*(rise|fall|edge|change))?\s*', cnt) if isinstance(cnt, str) else None
+        m = re.fullmatch(r'\s*([^\n]*?)\s*(?::\s*(rise|fall|edge|change))?\s*', cnt) if isinstance(cnt, str) else None
         sig, edge = (m.group(1), m.group(2)) if m else (cnt.get('signal'), cnt.get('edge')) if isinstance(cnt, dict) else (None, None)
-        if not sig:
+        if not sig or not isinstance(sig, str):
             raise WaveError('"count": a signal whose edges each measure counts ("clk", "clk:fall") or {signal, edge}')
-        p, sl = w.one(str(sig), scope)
+        p, sl = w.one(sig, scope)
+        sel = re.search(r'(\[[^\]]*\])\s*$', sig) if sl else None
+        cname = p + (sel.group(1).replace(' ', '') if sel else '')   # a select counted by its own bits: named so (M-11)
         width = w.width(p, sl)
-        edge = edge or ('change' if width > 1 else 'rise')
+        edge = edge or ('change' if width > 1 or dumpscan.TEXT_KINDS.get(w.decl.vars[p].kind) else 'rise')   # a value, not a bit (B-11)
         if edge not in COUNT_EDGES:
             raise WaveError(f'"count": its edge is {", ".join(COUNT_EDGES)}, not {edge!r}')
         if width > 1 and edge != 'change':
             raise WaveError(f'"count": {sig} is a bus ({width} bits): it counts its changes (change), not {edge}')
+        if dumpscan.TEXT_KINDS.get(w.decl.vars[p].kind) and edge != 'change':
+            raise WaveError(f'"count": {sig} is a {dumpscan.TEXT_KINDS[w.decl.vars[p].kind]} (a value, not a bit): it counts its changes (change), not {edge}')
         ts = w.edges(p, COUNT_EDGES[edge], min((x[0] for x in iv), default=0), max((x[1] for x in iv), default=0), sl) if iv else []
         counts = [bisect.bisect_right(ts, q) - bisect.bisect_right(ts, p0) for p0, q in iv]
-    d = [q - p0 for p0, q in iv]
+    whole = [i for i in range(len(iv)) if not cut[i]]
+    d = [iv[i][1] - iv[i][0] for i in whole]
     ms = {'kind': kind, 'n': len(iv), **({'min': ns(min(d)), 'max': ns(max(d)), 'mean': ns(sum(d) / len(d))} if d else {})}
     if counts is not None:
-        ms['count'] = {'signal': p, 'edge': edge, **({'min': min(counts), 'max': max(counts), 'total': sum(counts)} if counts else {})}
+        c = [counts[i] for i in whole]
+        ms['count'] = {'signal': cname, 'edge': edge, **({'min': min(c), 'max': max(c), 'total': sum(c)} if c else {})}
+    if any(cut):
+        ms['cut'] = [{'from': ns(iv[i][0]), 'to': ns(iv[i][1]), 'at': cut[i]} for i in range(len(iv)) if cut[i]]
+    if truncated is not None:
+        ms['truncated'] = truncated
     rows = [[ns(p0), ns(q), ns(q - p0)] + ([counts[i]] if counts is not None else []) for i, (p0, q) in enumerate(iv[:n])]
     out = {'measures': ms, 'measure_columns': ['from', 'to', 'dt'] + (['count'] if counts is not None else []), 'measure_rows': rows}
     if len(iv) > n:
         out['measures_more'] = len(iv) - n
+        # the next page's first row starts at stretch n: from the edge after the stretch before it (false there, B-04)
+        out['measures_next_from'] = f'{st[n - 1][1]:.0f}ps'
     return out
 
 
@@ -2215,6 +2254,14 @@ def ops_in(ops, timed):
 
 
 EXPR_TIMES = ('time', 'first', 'last', 'min', 'max')   # what the expr commands give in the viewer's times
+# the commands whose answers ns_out converts (a key, a branch) and the ones whose answers hold no time: every command of the
+# page is in one of them, a new one fails a unit test until someone says which (a new answer key in ps went unseen three
+# times: review 2026-11-05 B-12, 2026-11-22 B-62, 2026-12-02 B-01 / A-08)
+TIMED_ANSWERS = {'cursor', 'cursor2', 'edge', 'view', 'fit', 'expr_go', 'expr', 'expr_matches', 'bookmark', 'fsm_go', 'compare', 'goto',
+                 'range', 'state', 'bus_list', 'measures', 'expr_markers', 'deltas', 'cycles', 'gaps', 'fsm_stats'}
+UNTIMED_ANSWERS = {'analog', 'arrow', 'bits', 'duplicate', 'find', 'fold', 'fsm', 'fsm_panel', 'group', 'hide', 'highlight', 'layout',
+                   'marker', 'modules', 'only', 'order', 'paint', 'picture', 'radix', 'reset', 'rows', 'select', 'set_state', 'show', 'sort',
+                   'span', 'style', 'sva', 'types', 'unfold'}
 
 
 def ns_out(results, timed):
@@ -2250,11 +2297,18 @@ def ns_out(results, timed):
                 r['deltas'] = [dict(x, dt=t(x.get('dt'))) if isinstance(x, dict) else x for x in r['deltas']]
             if r.get('op') == 'cycles' and isinstance(r.get('cycles'), dict):
                 r['cycles'] = dict(r['cycles'], cycleZero=t(r['cycles'].get('cycleZero')))
+            if r.get('op') == 'expr' and isinstance(r.get('measures'), dict):   # its measures' stats (review 2026-12-02 B-01)
+                r['measures'] = expr_measures_ns(r['measures'], t)
             if r.get('op') == 'expr_matches':
                 if isinstance(r.get('matches'), list):
                     r['matches'] = [[t(a), t(b)] for a, b in r['matches']]
+                if isinstance(r.get('measures'), list):   # [from, to, dt(, count)]: the count is edges, not a time
+                    r['measures'] = [[t(x) for x in m[:3]] + list(m[3:]) if isinstance(m, list) else m for m in r['measures']]
+                elif isinstance(r.get('measures'), dict):
+                    r['measures'] = expr_measures_ns(r['measures'], t)
                 if isinstance(r.get('exprs'), list):
-                    r['exprs'] = [{k: t(v) if k in EXPR_TIMES else v for k, v in x.items()} for x in r['exprs']]
+                    r['exprs'] = [{k: t(v) if k in EXPR_TIMES else expr_measures_ns(v, t) if k == 'measures' and isinstance(v, dict) else v
+                                   for k, v in x.items()} if isinstance(x, dict) else x for x in r['exprs']]
             if r.get('op') in ('gaps', 'expr') and isinstance(r.get('cut'), dict):
                 r['cut'] = cut_ns(r['cut'], t)
             if r.get('op') == 'fsm_stats':
@@ -2263,6 +2317,11 @@ def ns_out(results, timed):
                         r[k] = [{f: t(v) if f in ts else v for f, v in x.items()} for x in r[k]]
         out.append(r)
     return out
+
+
+def expr_measures_ns(ms, t):
+    """An expression's measures {n, min, max, mean, count} with its times through t (the count's numbers are edges)."""
+    return {k: t(v) if k in ('min', 'max', 'mean') else v for k, v in ms.items()}
 
 
 def cut_ns(cut, t):
@@ -2900,6 +2959,8 @@ def live_edit(a, where, v):
 
 
 def t_view_get(a):
+    if a.get('rows') is None and any(a.get(k) is not None for k in ('scope', 'own', 'kind', 'sort')):   # (taken silently: M-10)
+        raise WaveError('"scope", "own", "kind" and "sort" are of "rows": give rows ("" all)')
     mode, where, v = target(a)
     if mode == 'live':
         try:
@@ -2952,7 +3013,7 @@ def page_picture(path, key, theme='dark'):
 def rows_op(a):
     """view_get's rows: the command rows with each row's state in the view (M-07: hidden, out, folded) and its count, in_view;
     scope, own, kind, sort passed on when given."""
-    op = {'op': 'rows', 'pattern': a['rows'] or '', 'limit': a.get('limit') or 200, 'offset': a.get('offset') or 0, 'view': True}
+    op = {'op': 'rows', 'pattern': a['rows'] or '', 'limit': limit(a, 200), 'offset': offset(a), 'view': True}
     op.update({k: a[k] for k in ('scope', 'own', 'kind', 'sort') if a.get(k) is not None})
     return op
 
@@ -3057,7 +3118,8 @@ TOOLS = [
          'an edge\'s or a value\'s at its time, after the changes there). An expr measured (the page\'s ⟷): measure next (from each '
          'stretch of matches — cycles of matches one after another — to the next one\'s start) or each (over each stretch), count a signal '
          'whose edges each counts in (start, end] ("clk", "clk:fall" or {signal, edge: rise fall edge change}; a bus: change) -> '
-         'measures {kind, n, min, max, mean, count {signal, edge, min, max, total}}, measure_rows [from, to, dt, count], ns.',
+         'measures {kind, n, min, max, mean, count {signal, edge, min, max, total}, cut?, truncated?}, measure_rows [from, to, dt, count], '
+         'ns; measures_next_from: the from of the next page of them; a stretch cut by the window (measures.cut) is left out of the numbers.',
          {'dump': None, 'types': None, 'no_types': None, 'expr': S, 'clock': S, 'signal': S, 'edge': ANY_EDGE, 'value': T, 'from': None, 'to': None, 'scope': None,
           'limit': None, 'radix': None, 'values': COMMON['signals'], 'defines': {'type': ['object', 'array'], 'items': S},
           'measure': {'type': 'string', 'enum': list(MEASURE_KINDS)}, 'count': {'type': ['string', 'object']}}),
@@ -3181,7 +3243,7 @@ TOOLS = [
           'keys': {'type': 'array', 'items': S}}, (), ro=False),
     tool('view_get', t_view_get, 'What a page shows: bookmarks, arrows, markers (measures: the Δ between them, ok of a bound), expressions, groups, highlight, colours, hidden, cursor, window (live: '
          'with the person\'s own edits), the gaps (live, on the waves: cut, the gaps and the parts kept), Only, the Modules panel. rows: list its '
-         'signals (a pattern, "" all; limit, offset; scope: a module\'s rows, own: not the modules under, kind: signal | module | group, '
+         'signals (a pattern, "" all; limit, offset; scope: a module\'s rows, own: not the modules under, kind: signal | module | group | struct, '
          'sort: view | name | width), each row not in sight with its place last (hidden, out, folded) and in_view; modules: what the Modules '
          'panel shows (its module, filters, the pane\'s list); full: the whole state; picture: a PNG of the view (live: the screen; a file: '
          'made in a headless Chromium, tools/pageshot.py).',
@@ -3240,6 +3302,9 @@ def fits(v, sch):
 # another name an agent gives an argument (the one of a sibling tool): taken for the schema's own, one way
 SYNONYMS = {'signals': ('signal',), 'signal': ('signals',), 'at': ('times', 't'), 'source': ('text',), 'a': ('dump',), 'of': ('signal', 'base')}
 HIDDEN = {'sva_bin', 'resolve', 'wait', 'hierarchy'}   # for the tests and the VS Code extension: not in the schemas
+# of them, the ones an agent's call may not give: the program the server runs is its own ($WAVELENS_SVA, the build, bin/,
+# PATH), never one an agent names (review 2026-12-02 M-08); a test calls call() itself and may
+LOCAL_ONLY = {'sva_bin'}
 
 
 def check_args(t, a):
@@ -3280,14 +3345,17 @@ def check_args(t, a):
 wavelive.note = NOTES.append
 
 
-def call(name, args, images=None):
+def call(name, args, images=None, agent=False):
     """A tool by name -> (text, is error); a picture it gives goes to images (a list; none: left out). Everything the
-    libraries print goes to stderr (stdout is the protocol)."""
+    libraries print goes to stderr (stdout is the protocol). agent: the call came over the protocol (LOCAL_ONLY refused)."""
     t = BY_NAME.get(name) if isinstance(name, str) else None
     if not t:
         return f'unknown tool {json.dumps(name, ensure_ascii=False)[:80]}; the tools: {", ".join(BY_NAME)}', True
     if args is not None and not isinstance(args, dict):
         return f'the arguments of {name} are an object ({{"dump": …}}), not {json.dumps(args, ensure_ascii=False)[:80]}', True
+    if agent and args and LOCAL_ONLY & set(args):
+        return (f'{name}: no argument {", ".join(json.dumps(k) for k in sorted(LOCAL_ONLY & set(args)))} — the sva program is the '
+                'server\'s own ($WAVELENS_SVA, the build, bin/ or PATH)'), True
     NOTES.clear()
     MISSING.clear()
     try:
@@ -3353,7 +3421,7 @@ def handle(msg):
             if p.get('arguments') is not None and not isinstance(p['arguments'], dict):
                 return rpc_error(mid, -32602, f'invalid params: "arguments" is an object, not {json.dumps(p["arguments"])[:60]}')
             png = []
-            text, err = call(p['name'], p.get('arguments'), png)
+            text, err = call(p['name'], p.get('arguments'), png, agent=True)
             return ok({'content': [{'type': 'text', 'text': text}] + [{'type': 'image', 'data': x, 'mimeType': 'image/png'} for x in png],
                        'isError': err})
     except Exception as e:   # noqa: BLE001 — the request's error, not the server's end

@@ -334,6 +334,7 @@ function withExtra(rows, fns, M, owner = M) {
     const out = [];
     for (const f of fns) if (!!f.head === head) for (const r of plugSafe(f, owner, 'a plugin\'s rows', null, g) || []) {
       if (!r.anc) { r.anc = g ? g.anc.concat(g.id) : []; r.depth = g ? g.depth + 1 : 0; }
+      if (!head) r.plug = true;   // a plugin's (a bus decoder's, the assertions', the rows ƒ): no signal of the dump (review 2026-12-02 M-06)
       if (r.type === 'group' && r.id != null) { M.groups[r.id] = r; ids.add(r.id); }
       out.push(r);
     }
@@ -530,8 +531,11 @@ function cursorDiff(s, a, b, radix, both = false) {
   if (!a || !b) return '?';
   if (a.k !== '=' || b.k !== '=') { if (a.k === b.k && a.k !== 'x' && a.k !== 'z') return '=';
     return a.k === '0' && b.k === '1' ? '↑' : a.k === '1' && b.k === '0' ? '↓' : '?'; }
-  if (a.raw == null || b.raw == null) { const x = parseFloat(a.v), y = parseFloat(b.v);   // a real, a string
-    return a.v === b.v ? '=' : isFinite(x) && isFinite(y) ? (y - x >= 0 ? '+' : '−') + trimNum(Math.abs(y - x), 6) : '≠'; }
+  if (a.raw == null || b.raw == null) {   // a real, a string, a WaveJSON data value ("0x40": a hex number, not 0; review 2026-12-02)
+    const hx = v => /^0x[0-9a-f_]+$/i.test(String(v)), num = v => (hx(v) ? parseInt(String(v).slice(2).replace(/_/g, ''), 16) : parseFloat(v));
+    const x = num(a.v), y = num(b.v), h = hx(a.v) && hx(b.v);
+    const d = Math.abs(y - x);
+    return a.v === b.v ? '=' : isFinite(x) && isFinite(y) ? (y - x >= 0 ? '+' : '−') + (h ? '0x' + d.toString(16) : trimNum(d, 6)) : '≠'; }
   if (/[xz]/i.test(a.raw + b.raw)) return '?';
   if (a.raw === b.raw) return '=';
   const e = s.enum || ENUMS[s.full] || ENUMS[s.name], r = s.radix || radix || 'auto';
@@ -857,7 +861,10 @@ function parse(src) {
 // dense span (more changes than the reader kept) only its last change; the summary over the whole dump kept as r.sum
 // only: rows read again (a detail window of part rows), lazy or not; asked: the id codes read (a row with a code not among
 // them is not filled: an answer holds every $var of a code asked, a bus declared bit by bit one of whose bits is an alias of
-// a signal asked holds that bit only, review 2026-11-28 B-05)
+// a signal asked holds that bit only, review 2026-11-28 B-05).
+// A rule of the model: a row's changes are never changed in place — whoever gives a row other changes (this, compare's B,
+// a window read) gives it a new array r.tr; the caches keyed by that array (sva.js EDGE_TIMES, the measures, riseTimes)
+// rely on it (review 2026-12-02 A-06)
 function fillRows(M, sigs, win = null, only = null, asked = null) {
   const by = new Map(sigs.filter(s => s && s.path && s.tv).map(s => [s.path, s])), got = new Set();
   // a packed struct of the types (.sv, the config): its signal is its group's, not a row of the list (review 2026-11-13 B-03)
@@ -3034,7 +3041,8 @@ function paintBody(P, M, lay, X, tA, tB, xL, xR, hl, sel, allLay, band, late, st
   if (over.size) {
     const yA = lay.length ? lay[0].y : 0, yB = lay.length ? lay[lay.length - 1].y + lay[lay.length - 1].h : 0;   // the rows drawn: from, to
     const pos = new Map((allLay || lay).map(o => [o.row, o]));
-    const go = () => { for (const f of over) plugSafe(f, null, 'a plugin\'s overlay', null, P, { pos, X, tA, tB, xL, xR, yA, yB }); };
+    const fade = hl ? r => (r.type !== 'lane' && !hl.on.has(r) ? hl.dim : 1) : null;   // a row dimmed by Highlight: its overlay too (I-03)
+    const go = () => { for (const f of over) plugSafe(f, null, 'a plugin\'s overlay', null, P, { pos, X, tA, tB, xL, xR, yA, yB, fade }); };
     if (late) late.push(go); else go();
   }
   paintEdges(P, M, rowY, X);
@@ -3058,6 +3066,9 @@ function paintGapLine(P, xm, y0, y1, style) {
   if (style === 'wave') return P.path(wavy(xm, 2, 6), { stroke: 'muted', w: 0.9, dash: [5, 2, 1.5, 2] });
   return P.path([['M', xm, y0], ['L', xm, y1]], { stroke: 'muted', w: 0.9, dash: [6, 2, 1.5, 2] });
 }
+// the line the spans' labels take at the top of the rows (a span over every row, its start in the window: paintSpans): the
+// time marks' labels go under it (review 2026-12-02 D-14: an expression's "wait" under the span "write" at 45 ns)
+const spanLabelH = (spans, tA, tB) => ((spans || []).some(s => s.label && !(s.signals && s.signals.length) && s.from >= tA && s.from <= tB) ? 17 : 0);
 // coloured stretches of time (spans): from y0 to y1 over every row, or the rows of "signals" (lay: [{row, y, h}]), their
 // label at the top left over the first of them
 function paintSpans(P, spans, X, tA, tB, lay, y0, y1) {
@@ -3078,11 +3089,12 @@ function paintSpans(P, spans, X, tA, tB, lay, y0, y1) {
 // stronger; its label at the start of a stretch, where the last one left room. px: the time of a pixel: stretches nearer
 // than that are drawn as one, and the ones under it jumped over, so a dump of a million of them costs a frame.
 const MARK_STRIP = 3, MARK_LABEL = 13;
-function paintTimeMarks(P, marks, X, tA, tB, y0, y1, px) {
+// yl: where the labels start (a lane of arrows at the top of the rows: under it, not over its texts; review 2026-12-02 I-04)
+function paintTimeMarks(P, marks, X, tA, tB, y0, y1, px, yl = y0) {
   const named = (marks || []).filter(m => m.label);
   (marks || []).forEach((m, i) => {
     const S = m.spans, n = S.length, c = m.color || 'acc', y = y0 + i * MARK_STRIP, d = [];
-    const ly = y0 + marks.length * MARK_STRIP + named.indexOf(m) * MARK_LABEL + 2;
+    const ly = Math.max(y0 + marks.length * MARK_STRIP, yl) + named.indexOf(m) * MARK_LABEL + 2;
     // the first that ends after t
     const after = t => { let lo = 0, hi = n; while (lo < hi) { const k = (lo + hi) >> 1; if (S[k][1] <= t) lo = k + 1; else hi = k; } return lo; };
     let room = -Infinity;
@@ -3310,7 +3322,7 @@ const TIPS = {
   'act:fcase': ['Match case', ['alt+C']], 'act:fword': ['Full match: the whole name (a.b: the end of the path)', ['alt+W']],
     'act:fre': ['Regular expression (as grep -E; \\< \\> as in vim)', ['alt+R']],
   '.ev': ['The value to find (0x40, \'h40, 64, -3, IDLE)', ['Enter', 'shift+Enter']],
-  'act:dopen': ['Open a VCD dump here (or drop it on the viewer)', ['gO']],
+  'act:dopen': ['Open a dump here, a VCD or an FST (or drop it on the viewer)', ['gO']],
   'act:dreload': ['Read everything again from its file, changed or not: the dump (the view kept) and the assertion files', ['R']],
   'act:dsrc': ['SystemVerilog sources: the names of "typedef enum" on the state buses of a VCD (it has none), "typedef struct packed" as ' +
     'fields; kept for the next read (⟳)'],
@@ -6887,7 +6899,8 @@ class WaveView {
     const body = (p, q, xa, xb, to, bg = false) => paintBody(P, M, shown, X, p, q, xa, xb, this.hl, sel, lay, this.band, to, r => this.strokeOf(r),
       r => this.collapsed.has(r.id), bg);
     const rowY = WP ? this.paintWarpBody(P, F, WP, body, late, shown, oy, Hc, hdr) : body(this.t0, tB, 0, W, late);
-    paintTimeMarks(P, this.timeMarks(), X, this.t0, tB, oy + hdr, oy + Hc, this.span / W);
+    const top1 = shown.find(o => o.y + o.h > oy + hdr), yl = top1 && top1.row.type === 'lane' && top1.y <= oy + hdr + 1 ? top1.y + top1.h : oy + hdr;
+    paintTimeMarks(P, this.timeMarks(), X, this.t0, tB, oy + hdr, oy + Hc, this.span / W, Math.max(yl, oy + hdr + spanLabelH(this.spans, this.t0, tB)));
     paintSpans(P, this.spans, X, this.t0, tB, shown, oy + hdr, oy + Hc);
     const tags = paintMarkers(P, this.markers, X, this.t0, tB, oy + hdr, oy + Hc, laneY(lay, this.S.laneHeight));
     const dtags = paintDeltas(P, this.deltaList(), X, this.t0, tB, laneY(lay, this.S.laneHeight), oy + hdr, d => this.deltaText(d), true);
@@ -9175,6 +9188,12 @@ const gluedPath = p => p.replace(/\.+\[/g, '[');
 // o.groups: modules and your groups too; o.scopes: the modules only (not a struct, your groups or a plugin's); o.one: one
 function pickRows(v, spec, o = {}) {
   if (spec && typeof spec === 'object' && !Array.isArray(spec)) return pickSet(v, spec, o);   // {exact} or {scope, own, pattern, width}
+  if (Array.isArray(spec) && spec.some(x => x && typeof x === 'object')) {   // names and sets together: each, in order, once (M-10)
+    const out = [], seen = new Set();
+    for (const x of spec) for (const r of pickRows(v, x, { ...o, one: false })) if (!seen.has(r)) { seen.add(r); out.push(r); }
+    if (o.one && out.length !== 1) fail(`one signal, not ${out.length} (${out.slice(0, 4).map(r => r.full).join(', ')})`);
+    return out;
+  }
   const list = prefixes(spec), M = v.M, what = o.scopes ? 'module' : o.groups ? 'signal or module' : 'signal';
   if (!list.length) fail(`no ${o.scopes ? 'modules' : o.groups ? 'signals or modules' : 'signals'} given`);
   // your groups as they are now (one made by a command before this one in the same run is there too)
@@ -9200,6 +9219,8 @@ function pickRows(v, spec, o = {}) {
         hit = at.filter(r => G(r).length === n); }
     }
     if (!hit.length && !o.scopes) { const b = v.sigByPath(s); if (b) hit = [b]; }   // a bit of a bus: "data[3]"
+    if (!hit.length && !o.scopes && s.startsWith('ƒ ')) {   // an expression's row ƒ by its whole name (review 2026-12-02 M-05)
+      hit = v.allRows(true).filter(r => r.plug && r.type === 'sig' && r.x && r.full === s); }
     if (!hit.length) {
       const low = s.toLowerCase().replace(/\*/g, ''), near = low ? pool.filter(r => r.name.toLowerCase().includes(low)).slice(0, 5).map(r => r.full) : [];
       fail(`no ${what} "${s}"${near.length ? '; similar: ' + near.join(', ') : ''}`);
@@ -9232,10 +9253,18 @@ function widthTest(x) {
   const n = +m[2];
   return { '>=': w => w >= n, '<=': w => w <= n, '>': w => w > n, '<': w => w < n }[m[1]] || (w => w === n);
 }
+// a listing's limit (a whole number, 1 or more; default n) and offset (0 or more) -> [offset, limit]; else an error (review
+// 2026-12-02 M-10: 0, "x" and -2 were the defaults)
+function pageArgs(a, op, n = 200) {
+  for (const [k, lo] of [['limit', 1], ['offset', 0]]) {
+    if (a[k] != null && !(Number.isInteger(a[k]) && a[k] >= lo)) fail(`${op}: ${k} is a whole number, ${lo} or more, not ${JSON.stringify(a[k])}`); }
+  return [a.offset || 0, a.limit || n];
+}
 function pickSet(v, a, o) {
   if (o.scopes) fail('modules: names, * patterns or a list of them, not an object');
   const bad = Object.keys(a).filter(k => !SET_KEYS.includes(k));
   if (bad.length) fail(`a signal set takes ${SET_KEYS.join(', ')}, not ${bad.join(', ')}`);
+  if (a.own != null && typeof a.own !== 'boolean') fail(`a signal set: own is true or false, not ${JSON.stringify(a.own)}`);   // (M-10)
   let rows;
   if (a.exact != null) {
     if (SET_KEYS.slice(1).some(k => a[k] != null)) fail('exact: the paths alone, not with scope, own, pattern or width');
@@ -9503,11 +9532,12 @@ command('expr', 'id? text? scope? label? color? on? row? mark? gap? follow? meas
   'band (a pale band where it holds), line (where it starts) or strip (only the strip at the top), row: drawn as a signal too; gap: the waves cut to the ' +
   'matches of the expressions that have it (idle and keep of the gaps command; the gaps on, on the waves, for as long as one has it); follow: the ' +
   'gaps follow its changes as a signal\'s (gaps signals: its row ƒ, drawn; the gaps on, on the waves; gap or follow); measure: next (an arrow from ' +
-  'each match to the next one\'s start) or each (over each match), null: none — in a lane over its row ƒ (drawn), with the time; count: a signal ' +
-  'whose edges each arrow counts in (start, end], "clk", "clk:fall" or {signal, edge: rise | fall | edge | change} (left out: rise of a bit, ' +
-  'change of a bus; names from scope up), null: none; the dump\'s times, the gaps cut the arrows only; radix, analog (rows, ' +
+  'each match to the next one\'s start) or each (over each match), null: none — in a lane over its row ƒ (drawn; row false turns it off), with ' +
+  'the time; count: a signal whose edges each arrow counts in (start, end], "clk", "clk:fall" or {signal, edge: rise | fall | edge | change} (left ' +
+  'out: rise of a bit, change of a bus or a value; names from scope up), null: none; the dump\'s times, the gaps cut the arrows only; radix, analog (rows, ' +
   'null: none): of its row, a bus when the value is wider than a bit ({a, b}, addr - base); delete: id or "all"; ' +
-  '-> what it found (n, time, share, first, last, min, max), measures {n, min, max, mean, count {signal, edge, min, max, total}}, with gap or ' +
+  '-> what it found (n, time, share, first, last, min, max), measures {n, min, max, mean, count {signal, edge, min, max, total}, count_error?, ' +
+  'cut?} (a large dump: the counted signal read first), with gap or ' +
   'follow what the waves leave (cut)', (v, a) => {
   idOk(a.id, 'expression'); cmdColor(a);
   if (a.radix != null && !isRadix(a.radix)) fail(`radix: one of ${RADIX.join(', ')}, q8, sq15 …, not ${JSON.stringify(a.radix)}`);
@@ -9518,7 +9548,8 @@ command('expr_go', 'id? dir? n?', 'the cursor to the next (dir 1) or previous (-
   '(n 0: never true)', (v, a) => { idOk(a.id, 'expression'); return exprs(v).goTo(a); });
 command('expr_matches', 'id? from? to? limit? offset?', 'what the expressions found: without id every one\'s numbers (exprs: [{id, expr, n, time, share, ' +
   'first, last, min, max, measures?} | {… error}]), with id its stretches in [from, to] too (matches: [[from, to], …], limit default 100, ' +
-  'next_offset) and, measured, its arrows (measures: [[from, to, dt, count?], …], measures_total)', (v, a) => {
+  'next_offset) and, measured, its arrows (measures: [[from, to, dt, count?], …], measures_total; count null: not counted, count_error says ' +
+  'why)', (v, a) => {
   idOk(a.id, 'expression');
   return exprs(v).matchesOf(a, a.from != null ? cmdTime(v, a.from) : v.M.t0, a.to != null ? cmdTime(v, a.to) : v.M.t1);
 });
@@ -9703,6 +9734,7 @@ command('modules', 'open? off? module? go? filter? signals? submodules? sort? pi
   'the answer only -> {open, module, kind, own, all, filter, submodules, sort, only, tree: {modules, shown}, signals: {filter, total, rows: ' +
   '[[name under the module, width | "struct" | "union", mark?]]}, picked, next_offset?}; mark: the first of picked, hidden, out (left out by ' +
   'Only), missing, ≠ (a dump compared), lazy (not read yet). The panel is in the state ("modules"); the picked are not', async (v, a) => {
+  pageArgs(a, 'modules');   // (checked whether the panel is open or not)
   if (!v.scopes().length) fail('no modules on these waves');
   const sets = MOD_SETS.filter(k => a[k] !== undefined), off = a.off === true || a.open === false;
   if (a.sort !== undefined && !SIG_SORTS.includes(a.sort)) fail(`sort: ${SIG_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
@@ -9748,7 +9780,7 @@ function modsAnswer(v, a) {
   const m = v.mods, only = v.onlyState(), n = v.scopes().length;
   if (!m) return { open: false, modules: n, only };
   const { nd, all } = m.sigList(), H = v.hiddenRows;
-  const off = Math.max(0, Math.trunc(+a.offset) || 0), lim = Math.max(1, Math.trunc(+a.limit) || 200);
+  const [off, lim] = pageArgs(a, 'modules');
   const hid = r => H.has(v.hidKey(r)) || r.anc.some(id => H.has((v.M.groups[id] || {}).path));
   const mark = r => { const c = r.type === 'sig' ? v.cmpOf(r) : null;
     const k = m.ssel.has(r) ? 'picked' : hid(r) ? 'hidden' : !v.shown(r) ? 'out' : c && (c.missing || c.omitted) ? 'missing' : c && c.spans.length ? '≠' :
@@ -10048,6 +10080,7 @@ command('rows', 'pattern? limit? offset? scope? own? kind? sort? view?', 'the si
   '(left out by Only), "folded" (under a folded module or group), none: in the view — and in_view (their count) -> {total, rows, in_view?, ' +
   'next_offset?}', (v, a) => {
   if (a.kind != null && !ROW_KINDS.includes(a.kind)) fail(`kind: ${ROW_KINDS.join(', ')}, not ${JSON.stringify(a.kind)}`);
+  if (a.own != null && typeof a.own !== 'boolean') fail(`rows: own is true or false, not ${JSON.stringify(a.own)}`);   // (as a set's: M-10)
   if (a.sort != null && !ROW_SORTS.includes(a.sort)) fail(`sort: ${ROW_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
   const sc = a.scope != null ? pickRows(v, a.scope, { scopes: true }) : null;
   if (sc && sc.length !== 1) fail(`scope: one module, not ${sc.length} (${sc.slice(0, 4).map(g => g.path).join(', ')})`);
@@ -10057,12 +10090,13 @@ command('rows', 'pattern? limit? offset? scope? own? kind? sort? view?', 'the si
   const what = r => (r.type !== 'group' ? 'signal' : r.user ? 'group' : isStruct(r) ? 'struct' : 'module');
   let all = v.allRows(true)   // the hidden ones too (a signal under a hidden module), where they would be
     .filter(r => (r.type === 'sig' && r.tr && !r.ug && !(r.bit != null && r.orig)) || (r.type === 'group' && r.full))   // a bit of your group's copy: its bus's
+    .filter(r => !r.plug)   // a plugin's rows (a bus decoder's ports and channels, the rows ƒ) are no signals or modules of the page (M-06)
     .filter(r => !a.pattern || (rx ? rx.test(r.full) : r.full.toLowerCase().includes(low)))
     .filter(r => (!g || (!r.user && under(r))) && (a.kind == null || what(r) === a.kind));
   if (a.sort === 'name') { const C = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
     all = all.slice().sort((x, y) => C.compare(x.full, y.full)); }
   else if (a.sort === 'width') all = all.slice().sort((x, y) => (y.type === 'sig' ? y.width || 1 : -1) - (x.type === 'sig' ? x.width || 1 : -1));
-  const off = Math.max(0, Math.trunc(+a.offset) || 0), n = Math.max(1, Math.trunc(+a.limit) || 200), page = all.slice(off, off + n);   // whole (B-50)
+  const [off, n] = pageArgs(a, 'rows'), page = all.slice(off, off + n);   // whole (B-50)
   const mark = r => { const c = v.cmpOf(r); return !c ? [] : c.spans.length ? ['≠'] : c.missing || c.omitted ? ['missing'] : []; };
   const state = a.view ? r => { const s = v.rowWhere(r); return s === 'in' ? [] : [s]; } : () => [];
   return { total: all.length, rows: page.map(r => (r.bit != null ? [r.full, 1, 'bit', ...state(r)] :   // a bus's bits shown (bits; review 2026-11-05 B-20)
@@ -10810,7 +10844,7 @@ function cmpDocShow(M) {
     if (r.type !== 'sig' || !r.tr) continue;
     const p = cmpPath(r), x = c.signals[p], b = x && x.spans.length && !x.other ? by.get(x.b || p) : null;
     if (b) { x.row = b; if (c.show === 'b') { r.tr = b.tr; got.add(r); } }
-    else if (c.show === 'b' && ((x && x.other) || c.missing.includes(p))) { r.tr = []; got.add(r); }
+    else if (c.show === 'b' && ((x && x.other) || c.missing.includes(p))) { r.tr = []; r.notInB = c.name || 'B'; got.add(r); }
   }
   if (got.size) rowsMade(M, got);
   return c.show;
@@ -11044,8 +11078,9 @@ Object.assign(WaveView.prototype, {
     for (const [a, x] of c.rows) {
       if (!x.row && !x.missing && !x.omitted && !x.other) continue;
       // a large dump's row held in part: its part and summary go with its changes (B's rows are whole)
-      if (on) { x.atr = a.tr; x.apart = a.part; x.asum = a.sum; a.tr = x.row ? x.row.tr : []; a.part = null; a.sum = null; }
-      else { a.tr = x.atr; a.part = x.apart || null; a.sum = x.asum || null; }
+      if (on) { x.atr = a.tr; x.apart = a.part; x.asum = a.sum; a.tr = x.row ? x.row.tr : []; a.part = null; a.sum = null;
+        if (!x.row) a.notInB = x.omitted ? `${c.name} (not read)` : c.name; }   // (the expressions say so, not 0: review 2026-12-02 B-08)
+      else { a.tr = x.atr; a.part = x.apart || null; a.sum = x.asum || null; delete a.notInB; }
       a.an = null; got.add(a);   // (its bits, its copies and the rises read through to its changes: riseTimes)
     }
     rowsMade(this.M, got);
@@ -13788,19 +13823,24 @@ const WaveSVG = {
       // the texts over each gap: the time and the cycles under the axis, a counted signal's under it
       const lab = Object.assign({ anchor: 'middle', fill: 'muted' }, gapLab), cnt = Object.assign({}, lab, { size: 10, fill: 'fg' });
       if (ng && gc !== 'off') { P.rect(xL, infoY, waveW, 14, 'panel2', 0.6); for (const o of lay) if (o.row.gapOf) P.rect(xL, o.y, waveW, o.h, 'panel2', 0.6); }
-      // in the middle of each part its cycles (from the gap before to the gap after), where the gaps' texts leave room
-      const used = holes.map((h, i) => { const w = P.measure(h.info, gapLab) / 2 + 6, x = segX[i + 1] - GAP / 2; return [x - w, x + w]; });
+      // a gap's text where the one before left room (two gaps close together: the second has none; as the viewer's band, D-14),
+      // then in the middle of each part its cycles (from the gap before to the gap after), where the gaps' texts leave room
+      const used = [], fit = new Set();
+      holes.forEach((h, i) => { const w = P.measure(h.info, gapLab) / 2 + 6, x = segX[i + 1] - GAP / 2;
+        if (!used.length || x - w >= used[used.length - 1][1]) { used.push([x - w, x + w]); fit.add(i); } });
       if (ng && gc !== 'off') cuts.forEach(([p, q], i) => {
         const t = T.part(p, q), x = segX[i] + (q - p) * k / 2, w = P.measure(t, gapLab) / 2;
         if (x - w > segX[i] + 2 && x + w < segX[i] + (q - p) * k - 2 && !used.some(([a, b]) => x + w > a && x - w < b)) P.text(x, infoY + 7, t, lab);
       });
       if (ng && gc !== 'off') holes.forEach((h, i) => { const xm = segX[i + 1] - GAP / 2;
-        P.text(xm, infoY + 7, h.info, lab);
+        if (fit.has(i)) P.text(xm, infoY + 7, h.info, lab);
         for (const { row, y: ry, h: rh } of lay) { const t = row.gapOf && h.text.get(row.gapOf), tw = t && P.measure(t, cnt) + 6;
           if (t) { P.rect(xm - tw / 2, ry + 1, tw, rh - 2, 'panel2'); P.text(xm, ry + rh / 2, t, cnt); } }   // over the gap's line
       });
       const top = showAxis ? axisY + 20 : lay.length ? lay[0].y : y;
-      paintTimeMarks(P, timeMarks, X, from, to, top, bodyEnd, (to - from) / Math.max(1, xR - xL));
+      const l1 = lay.find(o => o.y + o.h > top);   // a lane of arrows at the top: the labels under it (I-04)
+      paintTimeMarks(P, timeMarks, X, from, to, top, bodyEnd, (to - from) / Math.max(1, xR - xL),
+        Math.max(l1 && l1.row.type === 'lane' && l1.y <= top + 1 ? l1.y + l1.h : top, top + spanLabelH(V ? V.spans : M.spans, from, to)));
       paintSpans(P, V ? V.spans : M.spans, X, from, to, lay, top, bodyEnd);
       paintMarkers(P, marks, X, from, to, top, bodyEnd, laneY(lay, S.laneHeight));
       if (V) paintDeltas(P, V.deltaList(), X, from, to, laneY(lay, S.laneHeight), top, d => V.deltaText(d));
@@ -14028,7 +14068,7 @@ const tips = { add: map => Object.assign(TIPS, map), of: tipOf };
 const plugin = fn => { PLUGINS.push(fn); VIEWS.forEach(v => { if (v.root.isConnected) try { fn(v); } catch (e) { console.error('wavelens plugin:', e); } }); };
 // static SVGs: fn(model, settings, opts) -> extraRows functions; the SVGs already drawn are drawn again
 const svgPlugin = fn => { SVG_PLUGINS.push(fn); redrawSvgs(); };
-G.WaveLens = { version: '0.73',   // the project's version: VERSION (make check compares them)
+G.WaveLens = { version: '0.74',   // the project's version: VERSION (make check compares them)
   rowId: () => ++XID, parse, fromTV, vcdToWave, vcdToWaveFile, svTables, svApply, svTypes, WaveView, WaveSVG, upgrade, redrawAll, redrawSvgs, setTheme,
   setColors,
   configure, savePage, pageText,

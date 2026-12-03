@@ -1166,7 +1166,7 @@ class Protocol(unittest.TestCase):
                 (call(1, 'wave_info', 'x'), -32602),
                 ({'jsonrpc': '2.0', 'id': 2, 'method': 'initialize', 'params': [1]}, -32602),
                 (call(3, 'sva_check', {'dump': short, 'defines': ['X=1'], 'source': 'a: assert property (@(posedge b[0]) 1);',
-                                       'sva_bin': '/nonexistent/sva'}), (True, 'no sva binary')),
+                                       'sva_bin': '/nonexistent/sva'}), (True, 'the sva program is the server\'s own')),   # (2026-12-02 M-08)
                 (call(4, 'sva_check', {'dump': short, 'defines': 5}), (True, '"defines": an object/array of string, not 5')),
                 (call(5, 'wave_signals', {'dump': short, 'scope': 5}), (True, '"scope": a string, not 5')),
                 (call(6, 'wave_values', {'dump': short, 'signals': ['b'], 'at': '1e999'}), (True, 'bad time "1e999"')),

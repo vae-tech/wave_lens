@@ -104,7 +104,9 @@ await v.run([
     <code>follow: true</code>: the gaps follow its changes as a signal's, its row drawn, <code>follow: false</code> no more, the gaps as they were before it,
     <code>measure: 'next'</code> or <code>'each'</code>: arrows over its row from each match to the next or over each, with <code>count: 'PCLK'</code>
     (<code>'PCLK:fall'</code>, <code>{signal, edge}</code>) the edges of a signal in each — <a href="sva.html#expr-measure">measures</a>, answered as
-    <code>measures</code> {<code>n</code>, <code>min</code>, <code>max</code>, <code>mean</code>, <code>count</code>}),
+    <code>measures</code> {<code>n</code>, <code>min</code>, <code>max</code>, <code>mean</code>, <code>count</code>, <code>count_error</code> when it
+    counted nothing and why, <code>cut</code> when the last match holds at the dump's end}; a large dump's counted signal is read first;
+    <code>row: false</code> turns a measure off),
     <code>delete</code> takes <code>id</code> or <code>"all"</code>. <code>{op: 'expr_go', id: 1, n: 2}</code> puts the cursor on match 2 (<code>dir</code>: the next or
     previous from the cursor); <code>{op: 'expr_matches', id: 1, from: '100ns', limit: 50}</code> gives its stretches (and, measured, its arrows: <code>measures</code> [from, to, dt, count]), without <code>id</code> everyone's numbers. Both read
     the values: in a page only; <code>expr</code> also runs on a file, valued when the page opens.</li>
@@ -127,7 +129,8 @@ await v.run([
   modules and your groups in display order; <code>scope</code>: a module's, <code>own</code>: not its submodules', <code>kind</code>:
   <code>signal</code>, <code>module</code>, <code>group</code> or <code>struct</code>, <code>sort</code>: <code>name</code> or <code>width</code>,
   <code>view: true</code>: each row's place last — <code>hidden</code>, <code>out</code> of Only, <code>folded</code> — and
-  <code>in_view</code>), <code>picture</code> (PNG as base64, SVG or WaveDrom). <code>find</code> answers its matches too, but it sets the
+  <code>in_view</code>; a plugin's rows — a bus decoder's, the rows ƒ — are not in it: a row ƒ is <code>ƒ &lt;its text&gt;</code>, which
+  <code>select</code>, <code>hide</code>, <code>paint</code>, <code>marker</code> and <code>bookmark</code> take), <code>picture</code> (PNG as base64, SVG or WaveDrom). <code>find</code> answers its matches too, but it sets the
   find field and its options as typing there does. A command that reads the rows as laid
   out sees what the ones before it in the list did: a <code>picture</code> after a <code>hide</code> is without that row.</p>
 
@@ -162,7 +165,7 @@ python3 -I tools/viewedit.py saved.view.json --model page.html --ops '[{"op": "b
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.74 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

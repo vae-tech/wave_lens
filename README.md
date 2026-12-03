@@ -26,7 +26,8 @@ reader there (the root of the project's site).
 - **SystemVerilog assertions** bound to instances, evaluated over the dump (in the page and by a CLI for CI), every
   attempt drawn on the waves, a failure taken apart step by step; found by name, signal, instance or state (`@PREADY is:fail`).
 - **Expressions**: a list of conditions like the assertions', their matches marked on the waves and stepped through, the
-  waves cut to them (✂).
+  waves cut to them (✂), measured (⟷: arrows from match to match or over each, with their time and the edges of a
+  signal counted in them, a clock's cycles).
 - **FSM states by name on a Questa VCD**: the design's types from Questa (a Tcl script in `vsim`) or Verilator, by
   path, so every state bus has its own names and a packed struct its fields; the FSMs as a tree beside the waves, Only
   them or added to your view, each with its states, its changes and a diagram of them (a click: the next time it happens;

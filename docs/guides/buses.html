@@ -40,8 +40,8 @@
     came to the edge of its handshake. A beat that waits for ready is a long box: the stall is its length.</li>
 </ul>
 <figure><img src="img/buses-open.png" alt="The AXI-Lite port open: transactions row, AW W B AR R rows with their beats" loading="lazy">
-  <figcaption><b>A port, open.</b> The AW beat is two cycles long — AWREADY came a cycle late — while W and B take one each; AR and R
-  follow for the read.</figcaption></figure>
+  <figcaption><b>A port, open.</b> The AW and W beats are two cycles long each — AWREADY and WREADY came a cycle late — while B takes
+  one; AR and R follow for the read, a cycle each.</figcaption></figure>
 <table>
   <tr><th>Colour</th><th>Means</th></tr>
   <tr><td>blue</td><td>a write (and an AXI4-Stream or Avalon-ST packet)</td></tr>
@@ -171,7 +171,7 @@
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.74 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

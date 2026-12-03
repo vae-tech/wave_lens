@@ -366,7 +366,8 @@ function paintBody(P, M, lay, X, tA, tB, xL, xR, hl, sel, allLay, band, late, st
   if (over.size) {
     const yA = lay.length ? lay[0].y : 0, yB = lay.length ? lay[lay.length - 1].y + lay[lay.length - 1].h : 0;   // the rows drawn: from, to
     const pos = new Map((allLay || lay).map(o => [o.row, o]));
-    const go = () => { for (const f of over) plugSafe(f, null, 'a plugin\'s overlay', null, P, { pos, X, tA, tB, xL, xR, yA, yB }); };
+    const fade = hl ? r => (r.type !== 'lane' && !hl.on.has(r) ? hl.dim : 1) : null;   // a row dimmed by Highlight: its overlay too (I-03)
+    const go = () => { for (const f of over) plugSafe(f, null, 'a plugin\'s overlay', null, P, { pos, X, tA, tB, xL, xR, yA, yB, fade }); };
     if (late) late.push(go); else go();
   }
   paintEdges(P, M, rowY, X);
@@ -390,6 +391,9 @@ function paintGapLine(P, xm, y0, y1, style) {
   if (style === 'wave') return P.path(wavy(xm, 2, 6), { stroke: 'muted', w: 0.9, dash: [5, 2, 1.5, 2] });
   return P.path([['M', xm, y0], ['L', xm, y1]], { stroke: 'muted', w: 0.9, dash: [6, 2, 1.5, 2] });
 }
+// the line the spans' labels take at the top of the rows (a span over every row, its start in the window: paintSpans): the
+// time marks' labels go under it (review 2026-12-02 D-14: an expression's "wait" under the span "write" at 45 ns)
+const spanLabelH = (spans, tA, tB) => ((spans || []).some(s => s.label && !(s.signals && s.signals.length) && s.from >= tA && s.from <= tB) ? 17 : 0);
 // coloured stretches of time (spans): from y0 to y1 over every row, or the rows of "signals" (lay: [{row, y, h}]), their
 // label at the top left over the first of them
 function paintSpans(P, spans, X, tA, tB, lay, y0, y1) {
@@ -410,11 +414,12 @@ function paintSpans(P, spans, X, tA, tB, lay, y0, y1) {
 // stronger; its label at the start of a stretch, where the last one left room. px: the time of a pixel: stretches nearer
 // than that are drawn as one, and the ones under it jumped over, so a dump of a million of them costs a frame.
 const MARK_STRIP = 3, MARK_LABEL = 13;
-function paintTimeMarks(P, marks, X, tA, tB, y0, y1, px) {
+// yl: where the labels start (a lane of arrows at the top of the rows: under it, not over its texts; review 2026-12-02 I-04)
+function paintTimeMarks(P, marks, X, tA, tB, y0, y1, px, yl = y0) {
   const named = (marks || []).filter(m => m.label);
   (marks || []).forEach((m, i) => {
     const S = m.spans, n = S.length, c = m.color || 'acc', y = y0 + i * MARK_STRIP, d = [];
-    const ly = y0 + marks.length * MARK_STRIP + named.indexOf(m) * MARK_LABEL + 2;
+    const ly = Math.max(y0 + marks.length * MARK_STRIP, yl) + named.indexOf(m) * MARK_LABEL + 2;
     // the first that ends after t
     const after = t => { let lo = 0, hi = n; while (lo < hi) { const k = (lo + hi) >> 1; if (S[k][1] <= t) lo = k + 1; else hi = k; } return lo; };
     let room = -Infinity;

@@ -117,8 +117,9 @@ await RisingEdge(dut.ack); m.stop()</code></pre>
 <p>On the page each is a pair of markers on the line of its signal with the Δ between them (<code>40 ns · 4 cycles</code> with the cycles band), red when
   it is out of <code>min</code> / <code>max</code> — a time, or cycles counted on the page's clock. It fails nothing unless <code>check=True</code>. The view of
   a test says <code>1 measure</code>, and its <code>steps</code>: how many, the longest; <code>wave_tests</code> lists both, with the five slowest steps of the run.</p>
-<figure><img src="img/cocotb-measure.png" alt="The test test_wait_states alone: the read measured as two markers on PRDATA with 40 ns between them">
-  <figcaption><code>test_wait_states</code> alone: its read measured on <code>PRDATA</code>, 4 cycles in a bound of 6; the note says its checks, its measure, its steps.</figcaption></figure>
+<figure><img src="img/cocotb-measure.png" alt="The test test_wait_states alone: the read measured as two markers on PRDATA, 40 ns · 4 cycles between them">
+  <figcaption><code>test_wait_states</code> alone: its read measured on <code>PRDATA</code>, <code>40 ns · 4 cycles</code> with the cycles band on
+  (<span class="ui">Cycles</span>), in its bound of 6; the note says its checks, its measure, its steps.</figcaption></figure>
 
 <h2 id="ci">In CI</h2>
 <p>One build gives the page, a JUnit report of its assertions and a picture of every test:</p>
@@ -178,7 +179,7 @@ except ImportError:
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.74 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

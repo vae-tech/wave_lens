@@ -1,0 +1,19 @@
+{"about": "One table of an expression item's forms (a config, a state, the expr command) and what the page (wavelens/sva.js exprNorm) and the twin (tools/viewedit.py expr_norm) make of them: run by tests/unit/test_review_1202.py and tests/review_1202_measures.py (review 2026-12-02 T-09, A-01). norm: the keys row, measure, count of the result.",
+ "cases": [
+  {"in": "a", "norm": {"row": true, "measure": null, "count": null}},
+  {"in": {"expr": "a", "measure": "next"}, "norm": {"row": true, "measure": "next", "count": null}},
+  {"in": {"expr": "a", "measure": true}, "norm": {"row": true, "measure": "next", "count": null}},
+  {"in": {"expr": "a", "measure": "each", "row": false}, "norm": {"row": true, "measure": "each", "count": null}},
+  {"in": {"expr": "a", "row": false}, "norm": {"row": false, "measure": null, "count": null}},
+  {"in": {"expr": "a", "measure": 0}, "norm": {"row": true, "measure": null, "count": null}},
+  {"in": {"expr": "a", "measure": "every"}, "norm": {"row": true, "measure": null, "count": null}},
+  {"in": {"expr": "a", "count": "clk"}, "norm": {"row": true, "measure": null, "count": {"signal": "clk", "edge": null}}},
+  {"in": {"expr": "a", "count": " clk : fall "}, "norm": {"row": true, "measure": null, "count": {"signal": "clk", "edge": "fall"}}},
+  {"in": {"expr": "a", "count": "clk:up"}, "norm": {"row": true, "measure": null, "count": {"signal": "clk:up", "edge": null}}},
+  {"in": {"expr": "a", "count": "cl\nk"}, "norm": {"row": true, "measure": null, "count": null}},
+  {"in": {"expr": "a", "count": {"signal": "clk", "edge": "edge"}}, "norm": {"row": true, "measure": null, "count": {"signal": "clk", "edge": "edge"}}},
+  {"in": {"expr": "a", "count": {"signal": "clk", "edge": "up"}}, "norm": {"row": true, "measure": null, "count": {"signal": "clk", "edge": null}}},
+  {"in": {"expr": "a", "count": {"signal": 5}}, "norm": {"row": true, "measure": null, "count": null}},
+  {"in": {"expr": "a", "count": 0}, "norm": {"row": true, "measure": null, "count": null}},
+  {"in": {"expr": "a", "count": ""}, "norm": {"row": true, "measure": null, "count": null}}
+ ]}

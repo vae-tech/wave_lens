@@ -1,7 +1,7 @@
 {
   "name": "wavelens",
   "displayName": "WaveLens — waves",
-  "description": "VCD and FST dumps in a tab: the WaveLens viewer with assertions, bus transactions and the agent's live link; works over Remote-SSH / WSL with nothing installed on the host",
+  "description": "VCD and FST dumps in a tab: the WaveLens viewer with assertions, expressions marked and measured, bus transactions and the agent's live link; works over Remote-SSH / WSL with nothing installed on the host",
   "publisher": "vae-tech",
   "repository": { "type": "git", "url": "https://github.com/vae-tech/wavelens" },
   "version": "0.0.0",

@@ -95,6 +95,11 @@ def build_stream(build):
     return d / 'stream.html'
 
 
+# the time a read took, in the viewer's log line ("… · 52 ms"): frozen, a picture the same on every run (review 2026-12-02 T-07)
+FREEZE_MS = r"""() => document.querySelectorAll('.wv .wlog').forEach(l => { const w = document.createTreeWalker(l, NodeFilter.SHOW_TEXT);
+    for (let n = w.nextNode(); n; n = w.nextNode()) if (/ · \d+ ms/.test(n.data)) n.data = n.data.replace(/ · \d+ ms/g, ' · 30 ms'); })"""
+
+
 class Shots:
     def __init__(self, browser, out, only):
         self.b, self.out, self.only, self.n = browser, out, only, 0
@@ -110,6 +115,7 @@ class Shots:
     def save(self, name, loc=None, upto=None, clip=None, page=None, pad=0):
         path = os.path.join(self.out, name + '.png')
         pg = page or loc.page
+        pg.evaluate(FREEZE_MS)
         if upto is not None and (not upto.count() or upto.bounding_box() is None or upto.bounding_box()['height'] == 0):
             upto = None   # no bookmark list under these waves: the whole viewer
         if clip is None and upto is None and pad == 0:
@@ -125,9 +131,30 @@ class Shots:
         self.n += 1
         print(f'  {name}.png  {os.path.getsize(path) / 1e3:.0f} kB')
 
-    def quiet(self, page):   # no focus ring, no hover, no toast of the step before
-        page.evaluate("document.activeElement && document.activeElement.blur(), document.querySelectorAll('.wv .bar .toast').forEach(t => t.textContent = '')")
+    def quiet(self, page, toast=False):   # no focus ring, no hover, no toast of the step before (toast: the one there kept)
+        page.evaluate("document.activeElement && document.activeElement.blur()" +
+                      ("" if toast else ", document.querySelectorAll('.wv .bar .toast').forEach(t => t.textContent = '')"))
         page.mouse.move(0, 0)
+
+
+def still(page, loc, tries=150):
+    """Until loc is still: its canvases' pixels and its text the same in three checks in a row, 100 ms apart (a page that
+    lays its waves out after something it waits for, the gaps after an expression's matches: not a sleep; review 2026-12-02 T-08)."""
+    last, same = None, 0
+    for _ in range(tries):
+        shots.settle(page)
+        now = loc.evaluate("e => [...e.querySelectorAll('canvas')].map(c => c.width + 'x' + c.height + c.toDataURL()).join('|') + e.innerText")
+        same = same + 1 if now == last else 0
+        if same >= 2:
+            return
+        last = now
+        page.wait_for_timeout(100)
+    raise SystemExit(f'guide_shots: {loc} never still in {tries / 10:.0f} s')
+
+
+# the rows scrolled so that u_master's line is the fifth (the testbench's last rows above it, u_slave under it)
+HL_SCROLL = ("(e => (v.bodyEl.scrollTop += e.getBoundingClientRect().top - v.bodyEl.getBoundingClientRect().top - 5 * e.offsetHeight, v.draw(), 0))"
+             "(v.root.querySelector('.names .row.grp[title=\"axi_lite_tb.u_master\"]'))")
 
 
 def union(*boxes):
@@ -278,9 +305,11 @@ def viewer(S, ex, build):
     page.keyboard.press('Escape'); page.mouse.up(); js('(v.arrange(false), 0)'); shots.settle(page)
     S.save('viewer-notes', v.locator('.notes'))
     # the box of the keys (?)
+    page.set_viewport_size({'width': 1280, 'height': 4000}); shots.settle(page)   # the box whole (84vh at most: cut at 1000; D-13)
     js('(v.help(true), 0)'); shots.settle(page)
     S.save('viewer-help', page.locator('.wv-help'))
     js('(v.help(false), 0)')
+    page.set_viewport_size({'width': 1280, 'height': 1000}); shots.settle(page)
     # the cursor on an edge, the value tooltip of PADDR
     js("(v.select('PADDR'), v.cursor = 105000, v.draw(), 0)")
     bb, lay = v.locator('canvas').bounding_box(), js("(v.lay || []).map(o => [o.row.name, o.y, o.h])")
@@ -300,21 +329,33 @@ def viewer(S, ex, build):
     # a measured range (ctrl+drag) on PADDR, then two cursors with an analog bus
     js("(v.setRange(45000, 105000, v.M.rows.find(r => r.name === 'PADDR')), v.select('PADDR'), 0)"); shots.settle(page)
     S.save('viewer-range', v, upto=v.locator('.notes'))
-    js(f"(v.menu({bb['x'] + 640}, {bb['y'] + y}, v.M.rows.find(r => r.name === 'PADDR'), v.range), 0)")
+    js('(v.setRange(null), 0)')
+    # the menu on the exact view (the dump's values: Radix and Analog are offered for a bus there, not on a clock-sampled view; D-13)
+    sy, hid = page.evaluate('scrollY'), page.evaluate('SVA.panels().map(p => p.el.hidden)')
+    v1, js1 = shots.view(page, 1), (lambda e: shots.js(page, 1, e))   # noqa: E731
+    js1("(v.setRange(45000, 105000, v.M.rows.find(r => r.name === 'PADDR')), v.select('PADDR'), 0)"); shots.settle(page)
+    b1 = v1.locator('canvas').bounding_box()   # (the menu from the top of its rows: this view is short, the menu in it)
+    js1(f"(v.menu({b1['x'] + 640}, {b1['y'] + 12}, v.M.rows.find(r => r.name === 'PADDR'), v.range), 0)")
     page.locator('.wv-menu .subv').hover(); shots.settle(page)   # Show as ▸ open
     S.save('viewer-menu', clip=union(page.locator('.wv-menu').bounding_box(), page.locator('.wv-menu .subv + .sub').bounding_box(),
-                                     {'x': bb['x'] - 160, 'y': bb['y'], 'width': 900, 'height': 10}),
+                                     {'x': b1['x'] - 160, 'y': b1['y'], 'width': 900, 'height': 10}),
            page=page, pad=6)
-    js('(v.closeMenu(), v.setRange(null), 0)')
+    js1('(v.closeMenu(), v.setRange(null), v.select(null), 0)'); page.evaluate(f'scrollTo(0, {sy})'); shots.settle(page)
+    page.evaluate("h => SVA.panels().forEach((p, i) => { p.el.hidden = h[i]; })", hid); shots.settle(page)   # (its selection showed them)
     js('(v.keyHintOn("g"), v.keyHintShow("g"), 0)'); shots.settle(page)
     S.save('viewer-keys', clip=page.locator('.wv-keys').bounding_box(), page=page, pad=6)
     js('(v.keyHintOff(), 0)')
     js("(v.select('PCLK'), v.cursor = 35000, v.setCursor2(115000), 0)"); shots.settle(page)
     S.save('viewer-cursors', v, upto=v.locator('.notes'))
     js("(v.setCycles({ cycles: true, cycleZero: v.cycData(true).ups[4] }), 0)"); shots.settle(page)   # the clock cycles: cycle 0 at the 5th edge
+    page.set_viewport_size({'width': 1440, 'height': 1000}); shots.settle(page)   # the title line whole: its cycle at the end (D-13)
     S.save('viewer-cycles', v, upto=v.locator('.notes'))
+    page.set_viewport_size({'width': 1280, 'height': 1000}); shots.settle(page)
     js("(v.setCycles(null), v.run([{ op: 'duplicate', signals: 'PADDR', bits: [7, 2] }]), v.cursor = 30000, v.setCursor2(150000), 0)"); shots.settle(page)
+    nw = page.evaluate("WaveLens.configure().nameWidth ?? null")
+    page.evaluate("WaveLens.configure({nameWidth: 300})"); shots.settle(page)   # the slice's name and the values' change readable (D-13)
     S.save('viewer-slice', v, upto=v.locator('.notes'))
+    page.evaluate(f"WaveLens.configure({{nameWidth: {json.dumps(nw)}}})"); shots.settle(page)
     js("(v.run([{ op: 'duplicate', signals: 'PADDR[7:2]', delete: true }]), v.cursor = 35000, v.setCursor2(115000), "
        "v.setCycles({ cycles: true, cycleZero: v.cycData(true).ups[4] }), 0)"); shots.settle(page)   # as the shots after it had it
     # the Δ of the markers in cycles, one over its bound (dmax) drawn red, the list saying so
@@ -331,6 +372,7 @@ def viewer(S, ex, build):
     v1 = shots.view(page, 1)
     shots.js(page, 1, "(v.setRadix(v.M.rows.find(r => r.name === 'PWDATA'), 'dec'), v.setRadix(v.M.rows.find(r => r.name === 'PRDATA'), 'bin'), "
                       "v.setRadix(v.M.rows.find(r => r.name === 'PADDR'), 'dec'), 0)")
+    shots.js(page, 1, "(v.sva && (v.sva.el.hidden = true), 0)"); shots.settle(page)   # (its panel shown again by the menu's selection above)
     S.quiet(page)
     S.save('viewer-radix', v1)
     v.scroll_into_view_if_needed()
@@ -402,8 +444,12 @@ def viewer(S, ex, build):
     S.save('viewer-hierarchy', v)
     js('(v.expandAll(), 0)')
     js("(v.toggleHighlight('axi_lite_tb.u_master'), v.toggleHighlight('axi_lite_tb.u_slave'), 0)")
+    # both instances in the crop (D-13): u_master folded, the rows from the testbench's last ones down
+    v.locator('.names .row.grp[title="axi_lite_tb.u_master"]').click(); shots.settle(page)
+    js(HL_SCROLL)
     S.quiet(page)
     S.save('viewer-highlight', v, clip=dict(v.bounding_box(), height=720))
+    js('(v.bodyEl.scrollTop = 0, v.expandAll(), v.draw(), 0)')   # (as the shots after it had it)
     v.locator('canvas').focus(); page.keyboard.press('Escape')
     v.locator('input.q').fill('awvd'); shots.settle(page)
     S.quiet(page)
@@ -488,7 +534,15 @@ def modules(S, ex, build):
        "v.mods.sigs.forEach((r, i) => /^(AW|W)(VALID|READY|ADDR|DATA)$/.test(r.name) && v.mods.pickSig(i, {ctrlKey: true})), 0)")
     shots.settle(page)
     js("(v.mods.sigAct('sadd'), 0)"); shots.settle(page); S.quiet(page)
-    S.save('modules-signals', v, clip=dict(v.bounding_box(), height=640))
+    # the viewer shorter now (its modules folded): the panel (fixed, where it was opened) put under the bar and as tall as the
+    # waves, the picture the viewer's height (review 2026-12-02 D-14: the panel's head above the crop, 130 px empty below)
+    y0 = page.evaluate('scrollY'); v.evaluate('e => e.scrollIntoView()'); shots.settle(page)
+    was = page.evaluate("""() => { const r = document.querySelector('.wv').getBoundingClientRect(), p = document.querySelector('.wv-mods');
+        const was = [p.style.top, p.style.height]; Object.assign(p.style, { top: (r.top + 150) + 'px', height: (r.bottom - r.top - 156) + 'px' }); return was; }""")
+    shots.settle(page)
+    S.save('modules-signals', v)
+    page.evaluate("([t, h, y]) => (Object.assign(document.querySelector('.wv-mods').style, { top: t, height: h }), scrollTo(0, y))", [*was, y0])
+    shots.settle(page)   # (the shots after it as they were)
     js("(v.run([{op: 'group', name: 'Picked', delete: true}]), v.mods.ssel.clear(), v.mods.render(true), 0)"); shots.settle(page)
     # a click goes there: u_master opened, its first signal selected in the middle
     js("(v.collapseAll(), v.goScope('axi_lite_tb.u_master'), 0)"); shots.settle(page); S.quiet(page)
@@ -697,6 +751,14 @@ def sva(S, ex, build):
       { op: 'expr', id: 2, measure: 'next', count: 'PCLK' }])"""); shots.settle(page); page.wait_for_timeout(200); shots.settle(page)
     S.quiet(page)
     S.save('sva-expr-measure', v, upto=v.locator('.notes'))
+    # ≡ on both lines: each match with its own measure (⟷), the list under its line (D-16)
+    for k in (0, 1):
+        v.locator('.xpanel ol.xl > li').nth(k).locator('[data-x=list]').click()
+    shots.settle(page); S.quiet(page)
+    S.save('sva-expr-measure-list', v.locator('.xpanel'))
+    for k in (0, 1):
+        v.locator('.xpanel ol.xl > li').nth(k).locator('[data-x=list]').click()
+    shots.settle(page)
     page.evaluate("""document.querySelector('.wv').waveView.run([{ op: 'expr', id: 1, measure: null, count: null, row: false },
       { op: 'expr', id: 2, measure: null, count: null }])"""); shots.settle(page)
     # the waves cut to the matches of the first
@@ -707,6 +769,10 @@ def sva(S, ex, build):
     page.evaluate("document.querySelector('.wv').waveView.run([{ op: 'expr', id: 'all', delete: true }])"); shots.settle(page)
     # the printable section of the page
     sec = page.locator('section.sva-report, #assertions, section:has(h2:text("Assertions"))').first
+    # its date and the CLI's version frozen (review 2026-12-02 T-07: the picture changed every day and with every version)
+    sec.evaluate("""s => s.querySelectorAll('.meta code').forEach(c => {
+        if (/^\\d{4}-\\d\\d-\\d\\d/.test(c.textContent)) c.textContent = '2026-12-02';
+        else if (/^sva report /.test(c.textContent)) c.textContent = 'sva report 0.73'; })""")
     S.quiet(page)
     S.save('sva-report', sec)
     page.close()
@@ -770,7 +836,7 @@ def sva_large(S, ex, build):
       const T = b.results.cycles; v.sva.open = true; v.sva.setFilter({ query: 'a_q' }); v.sva.render(); v.sva.reveal(b); v.sva.unselect();
       v.t0 = T[6100]; v.span = 300000; v.cursor = T[6100] + 150000; v.draw();
       for (let i = 0; i < 200 && !(b.cli && b.cli.win); i++) await new Promise(r => setTimeout(r, 50));
-      v.draw(); window.scrollTo(0, 0);
+      v.modules(false); v.draw(); window.scrollTo(0, 0);   // (the Modules panel of a lazy dump not over the line and the waves: D-14)
       return [b.via, b.error, b.results.assertions[0].stats, !!(b.cli && b.cli.win)]; }""", head)
     print('    sva-large:', got)
     if got[0] != 'cli' or not got[3]:
@@ -783,7 +849,9 @@ def sva_large(S, ex, build):
 # ---------------------------------------------------------------- the WaveDrom guide
 def wavedrom(S, ex, build):
     page = S.b.new_page(color_scheme='light', viewport={'width': 1280, 'height': 1000}, device_scale_factor=1)   # no IBM Plex there
-    page.goto((ROOT / 'tests' / 'conformance.html').as_uri()); page.wait_for_load_state('networkidle'); shots.fonts_in(page); shots.settle(page)
+    page.goto((ROOT / 'tests' / 'conformance.html').as_uri()); page.wait_for_load_state('networkidle'); shots.fonts_in(page)
+    page.add_style_tag(content='.wv .bar .ver { display: none !important; }')   # the version: a picture the same at every version (T-07)
+    shots.settle(page)
     S.quiet(page)
     S.save('wavedrom-conformance', page.locator('body'), clip={'x': 0, 'y': 0, 'width': 1280, 'height': 900}, page=page)
     page.close()
@@ -859,9 +927,10 @@ def types(S, ex, build):
     page.keyboard.press('Shift+T'); page.wait_for_timeout(200)
     page.locator('.wv-fsms button[data-a=only]').click(); page.wait_for_timeout(200)
     shots.js(page, 0, "(v.fsmP.el.style.left = (v.root.getBoundingClientRect().right - v.fsmP.el.offsetWidth - 16) + 'px', " +
-             "v.fsmP.el.style.top = (v.root.getBoundingClientRect().top + 182) + 'px', v.fsmP.el.style.height = '196px', 0)")
+             "v.fsmP.el.style.top = (v.root.getBoundingClientRect().top + 150) + 'px', v.fsmP.el.style.height = '250px', 0)")
     S.quiet(page)
-    S.save('types-fsm-panel', v, upto=v.locator('.notes'))
+    # the panel whole: both FSMs in its tree (D-13: cut at the notes, one of them in sight)
+    S.save('types-fsm-panel', clip=union(v.bounding_box(), page.locator('.wv-fsms').bounding_box()), page=page)
     # an FSM's details: the diagram of u_rx.state (its states, the changes seen with their counts), START at the cursor
     shots.js(page, 0, "(v.setFsm(null), v.cursor = 50000, v.draw(), v.fsmP.el.style.height = '520px', " +
              "v.fsmP.detail(v.fsms().find(r => r.full === 'fsm_tb.u_rx.state'), 'graph'), 0)")
@@ -883,16 +952,16 @@ def buses(S, ex, build):
     js('(v.expandAll(), 0)')
     S.quiet(page)
     S.save('buses-open', v, upto=v.locator('.notes'))
-    js("(p => (v.buses.select(p, p.D.tx[0]), 0))(v.buses.list()[0])"); shots.settle(page)
-    S.quiet(page)
+    js("(p => (v.buses.select(p, p.D.tx[0]), clearTimeout(v.toastT), 0))(v.buses.list()[0])"); shots.settle(page)
+    S.quiet(page, toast=True)   # its toast in the title line, as the caption quotes it (D-13)
     S.save('buses-selected', v, upto=v.locator('.notes'))
     page.close()
     page = S.page(apb)
     shots.no_sva(page)
     v = shots.view(page)
     shots.js(page, 0, '(v.expandAll(), 0)')
-    shots.js(page, 0, "(p => (p && v.buses.select(p, p.D.tx[2]), 0))(v.buses.list()[0])"); shots.settle(page)
-    S.quiet(page)
+    shots.js(page, 0, "(p => (p && v.buses.select(p, p.D.tx[2]), clearTimeout(v.toastT), 0))(v.buses.list()[0])"); shots.settle(page)
+    S.quiet(page, toast=True)
     S.save('buses-apb', v, upto=v.locator('.notes'))
     shots.js(page, 0, "(v.buses.txl.open = true, v.buses.txl.render(), v.buses.txl.mark(), 0)"); shots.settle(page)
     S.save('buses-list', v.locator('.txl'))
@@ -912,6 +981,7 @@ def cocotb(S, ex, build):
     S.save('cocotb-test', v, upto=v.locator('.notes'))
     page.locator('.tests button').nth(3).click()   # the test with a wl.measure: its pair of markers, the Δ between them
     v = page.locator('section[data-view=tc3] .wv')
+    v.evaluate("e => (e.waveView.setCycles({ cycles: true }), 0)")   # the cycles band on: the Δ in PCLK cycles too (D-13)
     shots.settle(page)
     S.quiet(page)
     S.save('cocotb-measure', page.locator('section[data-view=tc3]'))
@@ -955,8 +1025,10 @@ def mcp(S, ex, build):
            'before': 2, 'after': 2, 'format': 'none', 'out': str(d / 'mcp_events.html'), 'title': 'APB writes (wave_events)'}
     r = subprocess.run([sys.executable, '-I', str(ROOT / 'tools' / 'wavemcp.py'), '--call', 'wave_events', json.dumps(arg)], capture_output=True, text=True)
     print('   ', r.stdout.strip()[:200], r.stderr.strip()[:200])
-    page = S.page(d / 'mcp_events.html')   # (its expression list in sight: the line of the writes, ✂ on)
+    page = S.page(d / 'mcp_events.html')
     v = shots.view(page)
+    v.locator('.xpanel [data-x=tw]').click()   # its expression list open: the line of the writes, ✂ on (D-13)
+    still(page, v)   # the matches come, then the gaps are laid out: shot once the viewer no longer changes (T-08)
     S.quiet(page)
     S.save('mcp-events', v, upto=v.locator('.notes'))
     page.close()
@@ -1383,6 +1455,7 @@ def large(S, ex, build):
         p.select(b, b.results.assertions[0].attempts.findIndex(a => a.result === 'fail')); return 0; })(SVA.panels()[0])""")
     page.wait_for_timeout(400)
     shot('large-sva')
+    js("(v.modules(false), 0)")   # the Modules panel (open on a lazy dump) not over the line's right end (D-14)
     li = page.locator('.wv .sva:not(.xpanel) li[data-a="a_hold"]').first
     li.evaluate("e => e.scrollIntoView({ block: 'center' })")   # (not under the bar, sticky at the window's top)
     S.quiet(page)
@@ -1396,8 +1469,9 @@ def large(S, ex, build):
     T.until("!!v && v.root.querySelector('.bar .toast').textContent.includes('read whole')", 60000)
     shots.settle(T.page)
     T.page.mouse.move(0, 0)
-    box = T.page.locator('.wv').first.bounding_box()
-    S.save('large-nocli', page=T.page, clip={'x': box['x'], 'y': box['y'], 'width': box['width'], 'height': 52})
+    box, head = T.page.locator('.wv').first.bounding_box(), T.page.locator('.wv .bar .head').first.bounding_box()
+    # the bar's head whole: the note wraps to a second line (review 2026-12-02 D-14: cut at 52 px)
+    S.save('large-nocli', page=T.page, clip={'x': box['x'], 'y': box['y'], 'width': box['width'], 'height': head['y'] + head['height'] + 4 - box['y']})
     T.close()
 
 
@@ -1414,6 +1488,7 @@ def keys(S, ex, build):
         js(f"(v.keyHintOn({json.dumps(k)}), v.keyHintShow({json.dumps(k)}), 0)"); shots.settle(page)
         S.save(name, clip=page.locator('.wv-keys').bounding_box(), page=page, pad=6)
         js('(v.keyHintOff(), 0)')
+    v, js = shots.view(page, 1), (lambda e: shots.js(page, 1, e))   # noqa: E731  (the exact view: Radix, Analog for its buses; D-13)
     bb = v.locator('canvas').bounding_box()
     js("(v.setRange(45000, 105000, v.M.rows.find(r => r.name === 'PADDR')), v.select('PADDR'), 0)"); shots.settle(page)
     js(f"(v.menu({bb['x'] + 300}, {bb['y'] + 200}, v.M.rows.find(r => r.name === 'PADDR'), v.range), 0)")

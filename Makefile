@@ -232,20 +232,23 @@ guide-shots:
 
 # the guides' pictures made again into BUILD/guide-img and compared with docs/guides/img (review 2026-11-18 G-03): a picture
 # that changed, one no longer made or a new one not committed fails (vscode-fsm.png is made by hand: make vscode-e2e);
-# ONLY=: those guides' pictures. Not in make check (a minute; the guides are remade with a change of the look)
+# ONLY=: those guides' pictures. Not in make check (a minute; the guides are remade with a change of the look). At most 6
+# pixels may move (review 2026-12-02 T-07: pngdiff's 48 let 25 pictures through with a real change of up to 47; two runs
+# differ by 5 at most, in viewer-open-empty's hatched row)
 guide-shots-check:
 	@rm -rf $(B)/guide-img   # every picture made by this run: none left from an earlier one
 	$(PW) tests/guide_shots.py --build $(B) --out $(B)/guide-img $(if $(ONLY),--only $(ONLY)) > /dev/null
-	$(PY) tests/pngdiff.py docs/guides/img $(B)/guide-img --skip vscode-fsm.png --how 'make guide-shots' $(if $(ONLY),--made)
+	$(PY) tests/pngdiff.py docs/guides/img $(B)/guide-img --max 6 --skip vscode-fsm.png --how 'make guide-shots' $(if $(ONLY),--made)
 
 # every shot made again: a shot that no longer builds fails, and so does a picture that changed (the look changed: make
 # shots and commit the PNGs with the change); the pictures made again and compared with the committed ones, docs/img and the visual regression's tests/visual
-# (tests/pngdiff.py: a picture that changed fails; the differences in BUILD/img/diff, BUILD/visual/diff)
+# (tests/pngdiff.py: a picture that changed fails, more than 2 pixels moved: two runs give the same bytes; the differences in
+# BUILD/img/diff, BUILD/visual/diff)
 shots-check:
 	@rm -rf $(B)/img $(B)/visual   # every picture made by this run: none left from an earlier one
 	$(PW) tests/shots.py --build $(B) --out $(B)/img > /dev/null
 	$(PW) tests/shots.py --build $(B) --set visual --out $(B)/visual > /dev/null
-	@s=0; $(PY) tests/pngdiff.py docs/img $(B)/img || s=1; $(PY) tests/pngdiff.py tests/visual $(B)/visual || s=1; exit $$s
+	@s=0; $(PY) tests/pngdiff.py docs/img $(B)/img --max 2 || s=1; $(PY) tests/pngdiff.py tests/visual $(B)/visual --max 2 || s=1; exit $$s
 
 # Two views of one dump (see $(DEMO_CONFIG)): clock-sampled (real WaveDrom wave strings) and exact transitions ("tv").
 $(DEMO_JS): $(VCD) $(DEMO_CONFIG) tools/vcd2wavedrom.py tools/wavejson.py tools/embed.py
@@ -427,8 +430,9 @@ smoke:
 browsers:
 	$(PW) tests/smoke.py --build $(B) --out $(B)/shots --only browsers
 
-# wavelens/wavelens.js is the concatenation of wavelens/src/*.js (committed: a page needs one file and no build step)
-WAVELENS_SRC := $(addprefix wavelens/src/,model.js vcd.js paint.js bar.js names.js view.js menu.js look.js arrange.js warp.js edit.js diff.js modules.js fsm.js runs.js log.js svg.js boot.js)
+# wavelens/wavelens.js is the concatenation of wavelens/src/*.js (committed: a page needs one file and no build step); every
+# source a prerequisite (their order is tools/wavelenscat.py's PARTS)
+WAVELENS_SRC := $(wildcard wavelens/src/*.js)
 wavelens: wavelens/wavelens.js
 wavelens/wavelens.js: $(WAVELENS_SRC) tools/wavelenscat.py
 	$(PY) tools/wavelenscat.py

@@ -148,19 +148,24 @@ const WaveSVG = {
       // the texts over each gap: the time and the cycles under the axis, a counted signal's under it
       const lab = Object.assign({ anchor: 'middle', fill: 'muted' }, gapLab), cnt = Object.assign({}, lab, { size: 10, fill: 'fg' });
       if (ng && gc !== 'off') { P.rect(xL, infoY, waveW, 14, 'panel2', 0.6); for (const o of lay) if (o.row.gapOf) P.rect(xL, o.y, waveW, o.h, 'panel2', 0.6); }
-      // in the middle of each part its cycles (from the gap before to the gap after), where the gaps' texts leave room
-      const used = holes.map((h, i) => { const w = P.measure(h.info, gapLab) / 2 + 6, x = segX[i + 1] - GAP / 2; return [x - w, x + w]; });
+      // a gap's text where the one before left room (two gaps close together: the second has none; as the viewer's band, D-14),
+      // then in the middle of each part its cycles (from the gap before to the gap after), where the gaps' texts leave room
+      const used = [], fit = new Set();
+      holes.forEach((h, i) => { const w = P.measure(h.info, gapLab) / 2 + 6, x = segX[i + 1] - GAP / 2;
+        if (!used.length || x - w >= used[used.length - 1][1]) { used.push([x - w, x + w]); fit.add(i); } });
       if (ng && gc !== 'off') cuts.forEach(([p, q], i) => {
         const t = T.part(p, q), x = segX[i] + (q - p) * k / 2, w = P.measure(t, gapLab) / 2;
         if (x - w > segX[i] + 2 && x + w < segX[i] + (q - p) * k - 2 && !used.some(([a, b]) => x + w > a && x - w < b)) P.text(x, infoY + 7, t, lab);
       });
       if (ng && gc !== 'off') holes.forEach((h, i) => { const xm = segX[i + 1] - GAP / 2;
-        P.text(xm, infoY + 7, h.info, lab);
+        if (fit.has(i)) P.text(xm, infoY + 7, h.info, lab);
         for (const { row, y: ry, h: rh } of lay) { const t = row.gapOf && h.text.get(row.gapOf), tw = t && P.measure(t, cnt) + 6;
           if (t) { P.rect(xm - tw / 2, ry + 1, tw, rh - 2, 'panel2'); P.text(xm, ry + rh / 2, t, cnt); } }   // over the gap's line
       });
       const top = showAxis ? axisY + 20 : lay.length ? lay[0].y : y;
-      paintTimeMarks(P, timeMarks, X, from, to, top, bodyEnd, (to - from) / Math.max(1, xR - xL));
+      const l1 = lay.find(o => o.y + o.h > top);   // a lane of arrows at the top: the labels under it (I-04)
+      paintTimeMarks(P, timeMarks, X, from, to, top, bodyEnd, (to - from) / Math.max(1, xR - xL),
+        Math.max(l1 && l1.row.type === 'lane' && l1.y <= top + 1 ? l1.y + l1.h : top, top + spanLabelH(V ? V.spans : M.spans, from, to)));
       paintSpans(P, V ? V.spans : M.spans, X, from, to, lay, top, bodyEnd);
       paintMarkers(P, marks, X, from, to, top, bodyEnd, laneY(lay, S.laneHeight));
       if (V) paintDeltas(P, V.deltaList(), X, from, to, laneY(lay, S.laneHeight), top, d => V.deltaText(d));

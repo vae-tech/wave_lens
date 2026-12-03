@@ -203,7 +203,7 @@ no scope apb_tb.u_reg in the dump (near it: apb_tb.u_regs)</code></pre>
 <p>By an expression or a sequence, evaluated on every cycle of the clock by the sva engine:</p>
 <pre><code>--call wave_find '{"dump": "…/apb.vcd", "expr": "PSEL &amp;&amp; PENABLE &amp;&amp; !PREADY"}'
 {"unit":"ns","expr":"PSEL &amp;&amp; PENABLE &amp;&amp; !PREADY","clock":"apb_tb.PCLK","scope":"apb_tb","sampled":"just before the edge",
- "cycles":21,"matches":2,"columns":["cycle","t","end_cycle","end_t"],"rows":[[10,105],[11,115]]}
+ "cycles":21,"matches":2,"columns":["cycle","t","end_cycle","end_t"],"rows":[[10,105,10,105],[11,115,11,115]]}
 
 --call wave_find '{"dump": "…/apb.vcd", "expr": "PSEL &amp;&amp; !PENABLE ##1 PENABLE ##[0:3] PREADY"}'
 {… "matches":3,"columns":["cycle","t","end_cycle","end_t"],"rows":[[5,55,6,65],[9,95,12,125],[15,155,16,165]]}</code></pre>
@@ -228,7 +228,13 @@ no scope apb_tb.u_reg in the dump (near it: apb_tb.u_regs)</code></pre>
 {… "matches":2,"measures":{"kind":"each","n":1,"min":20,"max":20,"mean":20,"count":{…,"min":2,"max":2,"total":2}},
  "measure_rows":[[105,125,20,2]]}</code></pre>
 <p>Two wait cycles: two matches one after another, one stretch of 20 ns. A page made from the dump draws the same as arrows over the
-  expression's row (<code>view_edit</code> with <code>{"op": "expr", …, "measure": "each", "count": "PCLK"}</code>).</p>
+  expression's row (<code>view_edit</code> with <code>{"op": "expr", …, "measure": "each", "count": "PCLK"}</code>; a live page's
+  answer is in ns too).</p>
+<p>A window that cuts a stretch (<code>from</code> inside one, <code>to</code> or the dump's end before it ends) lists it but leaves it
+  out of <code>min</code>, <code>max</code>, <code>mean</code> and the count's numbers: <code>measures.cut</code> names it
+  (<code>[{"from": 145, "to": 160, "at": "end"}]</code>). The rows go on page by page from <code>measures_next_from</code> (the edge after
+  the last stretch listed: a stretch is never split); past the million matches the engine lists, <code>measures.truncated</code> says
+  of how many they are.</p>
 
 <h3 id="wave-events">wave_events — every occurrence, with cycles round it</h3>
 <p>One call over the whole dump: each occurrence of an event (here every APB write, as an expression) a window of
@@ -244,7 +250,8 @@ no scope apb_tb.u_reg in the dump (near it: apb_tb.u_regs)</code></pre>
  "columns":["n","cycle","t","len","shape","PSEL","PENABLE","PREADY","PADDR"],
  "windows":[[1,6,65,1,1,"01|100","00|100","00|100","0 4|4*3"],[2,16,165,1,1,"01|100","00|100","00|100","4 40|40*3"]]}</code></pre>
 <p>A bit is a character per cycle, a bus its values in hex run-length (<code>4*3</code>: three cycles of 4), <code>|</code> before the
-  occurrence's cycle. <code>cycle</code> is the occurrence's first cycle (the edge that samples it), <code>len</code> its cycles,
+  occurrence's cycle. An expression true on cycles on end is one occurrence of them (<code>"join": false</code>: each cycle one; a
+  sequence: each match). <code>cycle</code> is the occurrence's first cycle (the edge that samples it), <code>len</code> its cycles,
   <code>t</code> that edge's time (of a signal's edge or value: the change's own). The <em>shapes</em> count the 1-bit and enum strings
   over every occurrence: one shape here, both writes alike; a second shape is a write that behaved otherwise
   (<code>"pick": {"shape": 2}</code> lists its windows). More events in one call, each named:
@@ -315,8 +322,8 @@ no scope apb_tb.u_reg in the dump (near it: apb_tb.u_regs)</code></pre>
 {"page":"…/apb_page.html","view":"view","results":[{"op":"bookmark","n":1},{"op":"bookmark","n":2},…,{"op":"cursor","t":115}],
  "note":"written into the page: the person sees it when they open or reload it"}</code></pre>
 <figure><img src="img/mcp-markup.png" alt="The page of wave_page with the agent's bookmarks, arrow, marker, group and highlight" loading="lazy">
-<figcaption><b>The agent's explanation, on the waves.</b> The read with its two wait states: three bookmarks with their texts in the
-  list under the waves, the arrow with its label in a lane of its own, the marker where the read is done, the handshake signals as a
+<figcaption><b>The agent's explanation, on the waves.</b> The read with its two wait states — three bookmarks — and the write that
+  ends in PSLVERR — a fourth —, their texts in the list under the waves, the arrow with its label in a lane of its own, the marker where the read is done, the handshake signals as a
   group at the top, the address and the data highlighted. Everything stays editable: the person moves a circle, changes a text, adds
   their own.</figcaption></figure>
 <p id="exprs">An agent can also leave a person the conditions it looked for, on the page's <a href="sva.html#expressions">list of expressions</a>, marked on
@@ -452,7 +459,7 @@ make mcp-bench AGENT=codex TASKS=a1,b3                 <span class="c"># some ta
 </main>
 <nav class="toc" aria-label="Contents"><h2>Contents</h2><ol></ol></nav>
 </div>
-<footer>WaveLens 0.73 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
+<footer>WaveLens 0.74 · <a href="index.html">all guides</a> · the full list of settings and keys: <a href="../USAGE.md">USAGE.md</a>, live reference:
   <a href="../index.html">docs/index.html</a></footer>
 <script src="guide.js"></script>
 </body>

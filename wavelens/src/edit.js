@@ -40,6 +40,12 @@ const gluedPath = p => p.replace(/\.+\[/g, '[');
 // o.groups: modules and your groups too; o.scopes: the modules only (not a struct, your groups or a plugin's); o.one: one
 function pickRows(v, spec, o = {}) {
   if (spec && typeof spec === 'object' && !Array.isArray(spec)) return pickSet(v, spec, o);   // {exact} or {scope, own, pattern, width}
+  if (Array.isArray(spec) && spec.some(x => x && typeof x === 'object')) {   // names and sets together: each, in order, once (M-10)
+    const out = [], seen = new Set();
+    for (const x of spec) for (const r of pickRows(v, x, { ...o, one: false })) if (!seen.has(r)) { seen.add(r); out.push(r); }
+    if (o.one && out.length !== 1) fail(`one signal, not ${out.length} (${out.slice(0, 4).map(r => r.full).join(', ')})`);
+    return out;
+  }
   const list = prefixes(spec), M = v.M, what = o.scopes ? 'module' : o.groups ? 'signal or module' : 'signal';
   if (!list.length) fail(`no ${o.scopes ? 'modules' : o.groups ? 'signals or modules' : 'signals'} given`);
   // your groups as they are now (one made by a command before this one in the same run is there too)
@@ -65,6 +71,8 @@ function pickRows(v, spec, o = {}) {
         hit = at.filter(r => G(r).length === n); }
     }
     if (!hit.length && !o.scopes) { const b = v.sigByPath(s); if (b) hit = [b]; }   // a bit of a bus: "data[3]"
+    if (!hit.length && !o.scopes && s.startsWith('ƒ ')) {   // an expression's row ƒ by its whole name (review 2026-12-02 M-05)
+      hit = v.allRows(true).filter(r => r.plug && r.type === 'sig' && r.x && r.full === s); }
     if (!hit.length) {
       const low = s.toLowerCase().replace(/\*/g, ''), near = low ? pool.filter(r => r.name.toLowerCase().includes(low)).slice(0, 5).map(r => r.full) : [];
       fail(`no ${what} "${s}"${near.length ? '; similar: ' + near.join(', ') : ''}`);
@@ -97,10 +105,18 @@ function widthTest(x) {
   const n = +m[2];
   return { '>=': w => w >= n, '<=': w => w <= n, '>': w => w > n, '<': w => w < n }[m[1]] || (w => w === n);
 }
+// a listing's limit (a whole number, 1 or more; default n) and offset (0 or more) -> [offset, limit]; else an error (review
+// 2026-12-02 M-10: 0, "x" and -2 were the defaults)
+function pageArgs(a, op, n = 200) {
+  for (const [k, lo] of [['limit', 1], ['offset', 0]]) {
+    if (a[k] != null && !(Number.isInteger(a[k]) && a[k] >= lo)) fail(`${op}: ${k} is a whole number, ${lo} or more, not ${JSON.stringify(a[k])}`); }
+  return [a.offset || 0, a.limit || n];
+}
 function pickSet(v, a, o) {
   if (o.scopes) fail('modules: names, * patterns or a list of them, not an object');
   const bad = Object.keys(a).filter(k => !SET_KEYS.includes(k));
   if (bad.length) fail(`a signal set takes ${SET_KEYS.join(', ')}, not ${bad.join(', ')}`);
+  if (a.own != null && typeof a.own !== 'boolean') fail(`a signal set: own is true or false, not ${JSON.stringify(a.own)}`);   // (M-10)
   let rows;
   if (a.exact != null) {
     if (SET_KEYS.slice(1).some(k => a[k] != null)) fail('exact: the paths alone, not with scope, own, pattern or width');
@@ -368,11 +384,12 @@ command('expr', 'id? text? scope? label? color? on? row? mark? gap? follow? meas
   'band (a pale band where it holds), line (where it starts) or strip (only the strip at the top), row: drawn as a signal too; gap: the waves cut to the ' +
   'matches of the expressions that have it (idle and keep of the gaps command; the gaps on, on the waves, for as long as one has it); follow: the ' +
   'gaps follow its changes as a signal\'s (gaps signals: its row ƒ, drawn; the gaps on, on the waves; gap or follow); measure: next (an arrow from ' +
-  'each match to the next one\'s start) or each (over each match), null: none — in a lane over its row ƒ (drawn), with the time; count: a signal ' +
-  'whose edges each arrow counts in (start, end], "clk", "clk:fall" or {signal, edge: rise | fall | edge | change} (left out: rise of a bit, ' +
-  'change of a bus; names from scope up), null: none; the dump\'s times, the gaps cut the arrows only; radix, analog (rows, ' +
+  'each match to the next one\'s start) or each (over each match), null: none — in a lane over its row ƒ (drawn; row false turns it off), with ' +
+  'the time; count: a signal whose edges each arrow counts in (start, end], "clk", "clk:fall" or {signal, edge: rise | fall | edge | change} (left ' +
+  'out: rise of a bit, change of a bus or a value; names from scope up), null: none; the dump\'s times, the gaps cut the arrows only; radix, analog (rows, ' +
   'null: none): of its row, a bus when the value is wider than a bit ({a, b}, addr - base); delete: id or "all"; ' +
-  '-> what it found (n, time, share, first, last, min, max), measures {n, min, max, mean, count {signal, edge, min, max, total}}, with gap or ' +
+  '-> what it found (n, time, share, first, last, min, max), measures {n, min, max, mean, count {signal, edge, min, max, total}, count_error?, ' +
+  'cut?} (a large dump: the counted signal read first), with gap or ' +
   'follow what the waves leave (cut)', (v, a) => {
   idOk(a.id, 'expression'); cmdColor(a);
   if (a.radix != null && !isRadix(a.radix)) fail(`radix: one of ${RADIX.join(', ')}, q8, sq15 …, not ${JSON.stringify(a.radix)}`);
@@ -383,7 +400,8 @@ command('expr_go', 'id? dir? n?', 'the cursor to the next (dir 1) or previous (-
   '(n 0: never true)', (v, a) => { idOk(a.id, 'expression'); return exprs(v).goTo(a); });
 command('expr_matches', 'id? from? to? limit? offset?', 'what the expressions found: without id every one\'s numbers (exprs: [{id, expr, n, time, share, ' +
   'first, last, min, max, measures?} | {… error}]), with id its stretches in [from, to] too (matches: [[from, to], …], limit default 100, ' +
-  'next_offset) and, measured, its arrows (measures: [[from, to, dt, count?], …], measures_total)', (v, a) => {
+  'next_offset) and, measured, its arrows (measures: [[from, to, dt, count?], …], measures_total; count null: not counted, count_error says ' +
+  'why)', (v, a) => {
   idOk(a.id, 'expression');
   return exprs(v).matchesOf(a, a.from != null ? cmdTime(v, a.from) : v.M.t0, a.to != null ? cmdTime(v, a.to) : v.M.t1);
 });
@@ -568,6 +586,7 @@ command('modules', 'open? off? module? go? filter? signals? submodules? sort? pi
   'the answer only -> {open, module, kind, own, all, filter, submodules, sort, only, tree: {modules, shown}, signals: {filter, total, rows: ' +
   '[[name under the module, width | "struct" | "union", mark?]]}, picked, next_offset?}; mark: the first of picked, hidden, out (left out by ' +
   'Only), missing, ≠ (a dump compared), lazy (not read yet). The panel is in the state ("modules"); the picked are not', async (v, a) => {
+  pageArgs(a, 'modules');   // (checked whether the panel is open or not)
   if (!v.scopes().length) fail('no modules on these waves');
   const sets = MOD_SETS.filter(k => a[k] !== undefined), off = a.off === true || a.open === false;
   if (a.sort !== undefined && !SIG_SORTS.includes(a.sort)) fail(`sort: ${SIG_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
@@ -613,7 +632,7 @@ function modsAnswer(v, a) {
   const m = v.mods, only = v.onlyState(), n = v.scopes().length;
   if (!m) return { open: false, modules: n, only };
   const { nd, all } = m.sigList(), H = v.hiddenRows;
-  const off = Math.max(0, Math.trunc(+a.offset) || 0), lim = Math.max(1, Math.trunc(+a.limit) || 200);
+  const [off, lim] = pageArgs(a, 'modules');
   const hid = r => H.has(v.hidKey(r)) || r.anc.some(id => H.has((v.M.groups[id] || {}).path));
   const mark = r => { const c = r.type === 'sig' ? v.cmpOf(r) : null;
     const k = m.ssel.has(r) ? 'picked' : hid(r) ? 'hidden' : !v.shown(r) ? 'out' : c && (c.missing || c.omitted) ? 'missing' : c && c.spans.length ? '≠' :
@@ -913,6 +932,7 @@ command('rows', 'pattern? limit? offset? scope? own? kind? sort? view?', 'the si
   '(left out by Only), "folded" (under a folded module or group), none: in the view — and in_view (their count) -> {total, rows, in_view?, ' +
   'next_offset?}', (v, a) => {
   if (a.kind != null && !ROW_KINDS.includes(a.kind)) fail(`kind: ${ROW_KINDS.join(', ')}, not ${JSON.stringify(a.kind)}`);
+  if (a.own != null && typeof a.own !== 'boolean') fail(`rows: own is true or false, not ${JSON.stringify(a.own)}`);   // (as a set's: M-10)
   if (a.sort != null && !ROW_SORTS.includes(a.sort)) fail(`sort: ${ROW_SORTS.join(', ')}, not ${JSON.stringify(a.sort)}`);
   const sc = a.scope != null ? pickRows(v, a.scope, { scopes: true }) : null;
   if (sc && sc.length !== 1) fail(`scope: one module, not ${sc.length} (${sc.slice(0, 4).map(g => g.path).join(', ')})`);
@@ -922,12 +942,13 @@ command('rows', 'pattern? limit? offset? scope? own? kind? sort? view?', 'the si
   const what = r => (r.type !== 'group' ? 'signal' : r.user ? 'group' : isStruct(r) ? 'struct' : 'module');
   let all = v.allRows(true)   // the hidden ones too (a signal under a hidden module), where they would be
     .filter(r => (r.type === 'sig' && r.tr && !r.ug && !(r.bit != null && r.orig)) || (r.type === 'group' && r.full))   // a bit of your group's copy: its bus's
+    .filter(r => !r.plug)   // a plugin's rows (a bus decoder's ports and channels, the rows ƒ) are no signals or modules of the page (M-06)
     .filter(r => !a.pattern || (rx ? rx.test(r.full) : r.full.toLowerCase().includes(low)))
     .filter(r => (!g || (!r.user && under(r))) && (a.kind == null || what(r) === a.kind));
   if (a.sort === 'name') { const C = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
     all = all.slice().sort((x, y) => C.compare(x.full, y.full)); }
   else if (a.sort === 'width') all = all.slice().sort((x, y) => (y.type === 'sig' ? y.width || 1 : -1) - (x.type === 'sig' ? x.width || 1 : -1));
-  const off = Math.max(0, Math.trunc(+a.offset) || 0), n = Math.max(1, Math.trunc(+a.limit) || 200), page = all.slice(off, off + n);   // whole (B-50)
+  const [off, n] = pageArgs(a, 'rows'), page = all.slice(off, off + n);   // whole (B-50)
   const mark = r => { const c = v.cmpOf(r); return !c ? [] : c.spans.length ? ['≠'] : c.missing || c.omitted ? ['missing'] : []; };
   const state = a.view ? r => { const s = v.rowWhere(r); return s === 'in' ? [] : [s]; } : () => [];
   return { total: all.length, rows: page.map(r => (r.bit != null ? [r.full, 1, 'bit', ...state(r)] :   // a bus's bits shown (bits; review 2026-11-05 B-20)

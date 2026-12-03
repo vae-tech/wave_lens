@@ -183,8 +183,8 @@ def pick(pool, s, full=None, name=None, exact=None, bit=None, scope='', tails=Tr
 
 
 def add_sva_bin_arg(ap):
-    ap.add_argument('--sva-bin', help='the sva CLI (default: $WAVELENS_SVA, out/sva-target/release/sva, the prebuilt '
-                    'bin/<os>-x86_64/sva, sva on PATH)')
+    ap.add_argument('--sva-bin', help='the sva CLI (default: $WAVELENS_SVA, out/sva-target/release/sva or the prebuilt '
+                    'bin/<os>-x86_64/sva — the newer first —, sva on PATH)')
 
 
 def config_keys():

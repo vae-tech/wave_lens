@@ -249,7 +249,10 @@ parentheses (not SystemVerilog, taken for `@(posedge clk)`); `##0`, `[*0]`, `[->
 *Semantics*); `macromodule` (a module).
 
 **Elsewhere**: an expression of `wave_find` (MCP), of a bookmark's `"at": {"expr": …}` (a config) and of the page's
-list of expressions (a clock prefix `@(edge clk)` cut off first) is this language, nothing more: it is put into `cover property (@(posedge clock) …)` and evaluated by the same engine.
+list of expressions (a clock prefix `@(edge clk)` cut off first) is this language, nothing more. `wave_find` and a
+bookmark's `"at"` put it into `cover property (@(posedge clock) …)` and evaluate it with the CLI (`tools/wavefind.py`), a
+sequence (`##`) too. The page's list values it with the same engine as an expression, not a property: after every change
+of its signals, or at each edge of its clock (`@(posedge clk) …`); a sequence (`##`) is refused there.
 
 **Limits**: the operand of `not`, `nexttime`, `and`, `or` and the like cannot start with `always`, `eventually`,
 `s_eventually` or `if` without parentheses (`not (always a)`); a clock with an index (`@(posedge g[0].clk)`) is not

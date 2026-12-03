@@ -332,6 +332,7 @@ function withExtra(rows, fns, M, owner = M) {
     const out = [];
     for (const f of fns) if (!!f.head === head) for (const r of plugSafe(f, owner, 'a plugin\'s rows', null, g) || []) {
       if (!r.anc) { r.anc = g ? g.anc.concat(g.id) : []; r.depth = g ? g.depth + 1 : 0; }
+      if (!head) r.plug = true;   // a plugin's (a bus decoder's, the assertions', the rows ƒ): no signal of the dump (review 2026-12-02 M-06)
       if (r.type === 'group' && r.id != null) { M.groups[r.id] = r; ids.add(r.id); }
       out.push(r);
     }
@@ -528,8 +529,11 @@ function cursorDiff(s, a, b, radix, both = false) {
   if (!a || !b) return '?';
   if (a.k !== '=' || b.k !== '=') { if (a.k === b.k && a.k !== 'x' && a.k !== 'z') return '=';
     return a.k === '0' && b.k === '1' ? '↑' : a.k === '1' && b.k === '0' ? '↓' : '?'; }
-  if (a.raw == null || b.raw == null) { const x = parseFloat(a.v), y = parseFloat(b.v);   // a real, a string
-    return a.v === b.v ? '=' : isFinite(x) && isFinite(y) ? (y - x >= 0 ? '+' : '−') + trimNum(Math.abs(y - x), 6) : '≠'; }
+  if (a.raw == null || b.raw == null) {   // a real, a string, a WaveJSON data value ("0x40": a hex number, not 0; review 2026-12-02)
+    const hx = v => /^0x[0-9a-f_]+$/i.test(String(v)), num = v => (hx(v) ? parseInt(String(v).slice(2).replace(/_/g, ''), 16) : parseFloat(v));
+    const x = num(a.v), y = num(b.v), h = hx(a.v) && hx(b.v);
+    const d = Math.abs(y - x);
+    return a.v === b.v ? '=' : isFinite(x) && isFinite(y) ? (y - x >= 0 ? '+' : '−') + (h ? '0x' + d.toString(16) : trimNum(d, 6)) : '≠'; }
   if (/[xz]/i.test(a.raw + b.raw)) return '?';
   if (a.raw === b.raw) return '=';
   const e = s.enum || ENUMS[s.full] || ENUMS[s.name], r = s.radix || radix || 'auto';
@@ -855,7 +859,10 @@ function parse(src) {
 // dense span (more changes than the reader kept) only its last change; the summary over the whole dump kept as r.sum
 // only: rows read again (a detail window of part rows), lazy or not; asked: the id codes read (a row with a code not among
 // them is not filled: an answer holds every $var of a code asked, a bus declared bit by bit one of whose bits is an alias of
-// a signal asked holds that bit only, review 2026-11-28 B-05)
+// a signal asked holds that bit only, review 2026-11-28 B-05).
+// A rule of the model: a row's changes are never changed in place — whoever gives a row other changes (this, compare's B,
+// a window read) gives it a new array r.tr; the caches keyed by that array (sva.js EDGE_TIMES, the measures, riseTimes)
+// rely on it (review 2026-12-02 A-06)
 function fillRows(M, sigs, win = null, only = null, asked = null) {
   const by = new Map(sigs.filter(s => s && s.path && s.tv).map(s => [s.path, s])), got = new Set();
   // a packed struct of the types (.sv, the config): its signal is its group's, not a row of the list (review 2026-11-13 B-03)
